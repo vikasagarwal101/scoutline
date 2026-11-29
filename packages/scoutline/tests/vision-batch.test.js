@@ -338,6 +338,57 @@ describe("vision batch prompt templates", () => {
     // insert the basename literally.
     assert.strictEqual(zai.invokes[0].instruction, "Describe weird$&name.png");
   });
+
+  it("resolves placeholders from the original template: `{filepath}` inside a filename stays literal (#352)", async () => {
+    // The basename inserted for {filename} itself contains an
+    // `{filepath}` token. A sequential second replaceAll pass would
+    // expand that token INSIDE the inserted basename (turning
+    // "nested-{filepath}.png" into "nested-<source>.png.png"); the
+    // single pass over the ORIGINAL template leaves it verbatim.
+    const dir = makeMediaDir(["nested-{filepath}.png"]);
+    const zai = makeVisionDescriptor("zai");
+    const { adapter, stdout } = fakeInvocation();
+
+    const status = await main(
+      [
+        "vision",
+        "batch",
+        path.join(dir, "*"),
+        "--prompt",
+        "Describe {filename} @ {filepath} — again {filename}",
+      ],
+      vbatchDeps(adapter, [zai]),
+    );
+
+    assert.strictEqual(status, 0);
+    parseEnvelope(stdout);
+    assert.strictEqual(zai.invokes.length, 1);
+    const source = path.join(dir, "nested-{filepath}.png");
+    assert.strictEqual(
+      zai.invokes[0].instruction,
+      `Describe nested-{filepath}.png @ ${source} — again nested-{filepath}.png`,
+    );
+  });
+
+  it("keeps `$&` literal and token order irrelevant in the same template (#352)", async () => {
+    const dir = makeMediaDir(["cash$&-{filepath}.png"]);
+    const zai = makeVisionDescriptor("zai");
+    const { adapter, stdout } = fakeInvocation();
+
+    const status = await main(
+      ["vision", "batch", path.join(dir, "*"), "--prompt", "{filepath} then {filename}"],
+      vbatchDeps(adapter, [zai]),
+    );
+
+    assert.strictEqual(status, 0);
+    parseEnvelope(stdout);
+    assert.strictEqual(zai.invokes.length, 1);
+    const source = path.join(dir, "cash$&-{filepath}.png");
+    // {filepath} (template token) expands first; the placeholder-shaped
+    // text inside the substituted basename never re-expands, and `$&`
+    // is inserted literally rather than as a replacement token.
+    assert.strictEqual(zai.invokes[0].instruction, `${source} then cash$&-{filepath}.png`);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -448,6 +499,36 @@ describe("vision batch manifest input mode", () => {
     assert.strictEqual(envelope.results[0].ok, true);
     assert.strictEqual(zai.invokes.length, 1);
     assert.strictEqual(zai.invokes[0].instruction, "Compare the two screenshots pixel by pixel");
+  });
+
+  it("keeps manifest source verbatim and placeholder-shaped text literal in promptTemplate (#352)", async () => {
+    const dir = makeMediaDir(["nested-{filepath}.png"]);
+    // Unnormalized `./` segment pins the contract: the manifest's own
+    // `source` string lands in the instruction verbatim, never re-resolved.
+    const source = `${dir}/./nested-{filepath}.png`;
+    const manifest = {
+      schemaVersion: 1,
+      promptTemplate: "Describe {filename} at {filepath} ({filename})",
+      operations: [
+        { name: "nested", command: "vision", input: { subcommand: "analyze", source } },
+      ],
+    };
+    const zai = makeVisionDescriptor("zai");
+    const { adapter, stdout } = fakeInvocation();
+
+    const status = await main(
+      ["vision", "batch", writeManifestFile(manifest)],
+      vbatchDeps(adapter, [zai]),
+    );
+
+    assert.strictEqual(status, 0);
+    const envelope = parseEnvelope(stdout);
+    assert.strictEqual(envelope.results[0].ok, true);
+    assert.strictEqual(zai.invokes.length, 1);
+    assert.strictEqual(
+      zai.invokes[0].instruction,
+      `Describe nested-{filepath}.png at ${source} (nested-{filepath}.png)`,
+    );
   });
 
   it("rejects a 2-op manifest and a non-vision manifest at the wrapper", async () => {

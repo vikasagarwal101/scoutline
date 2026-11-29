@@ -613,14 +613,17 @@ async function expandVisionBatchGlob(glob: string): Promise<readonly VisionBatch
 /**
  * `{filename}` → basename, `{filepath}` → the op's source path (an
  * absolute path in glob mode; the manifest's own `source` verbatim in
- * manifest mode). Callback replacements insert the source text
- * LITERALLY — a replacement string would treat `$&`, `$\``, or `$'` in
- * a filename as replacement tokens and corrupt the prompt.
+ * manifest mode). ONE pass over the ORIGINAL template, callback
+ * replacements: inserted source text is never rescanned, so a filename
+ * or path that itself contains `{filename}`/`{filepath}` survives
+ * LITERALLY (#352), and a replacement string would treat `$&`, `$\``,
+ * or `$'` in a filename as replacement tokens and corrupt the prompt.
  */
 function substituteVisionBatchPrompt(template: string, source: string): string {
-  return template
-    .replaceAll("{filename}", () => path.basename(source))
-    .replaceAll("{filepath}", () => source);
+  const basename = path.basename(source);
+  return template.replace(/\{filename\}|\{filepath\}/g, (token) =>
+    token === "{filename}" ? basename : source,
+  );
 }
 
 /**

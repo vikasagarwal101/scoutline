@@ -746,6 +746,40 @@ describe("Parallel AI Descriptor & Adapter", () => {
     assert.ok(calls.every(call => call.method === "GET"));
   });
 
+  it("recreates once if an adopted successor also returns 404", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "adopt then recreate" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    const state = id => ({ requestId: id, identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    await stateFile.write(identityHash, state("old"));
+    const calls = [];
+    const fetch = async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET" });
+      if (calls.length === 1) {
+        await stateFile.remove(identityHash);
+        await stateFile.write(identityHash, state("successor"));
+        return { ok: false, status: 404, text: async () => "{}" };
+      }
+      if (calls.length === 2) return { ok: false, status: 404, text: async () => "{}" };
+      if (init?.method === "POST") {
+        return { ok: true, status: 202, text: async () => JSON.stringify({ run_id: "replacement", status: "queued" }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(COMPLETED_RESULT.body) };
+    };
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    const result = await adapter.research.run.invoke(request);
+    assert.equal(result.report, "## Deep Research Report\n\nMulti-step synthesized analysis.");
+    assert.deepEqual(calls.map(call => call.method), ["GET", "GET", "POST", "GET"]);
+    assert.ok(calls[1].url.includes("/successor/result"));
+    assert.ok(calls[3].url.includes("/replacement/result"));
+  });
+
   it("delivers a completed report while a 404 recreation holds the lock", async () => {
     const stateFile = createInMemoryAsyncJobStateFile();
     const request = { query: "completion during recreation" };

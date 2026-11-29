@@ -712,7 +712,6 @@ export class ParallelAdapter implements ProviderAdapter {
                   await removeOwnedState(runId);
                   throw new ApiError("Parallel AI research task not found after creation", 500);
                 }
-                recreatedAfterNotFound = true;
                 // Another poller may already have replaced this run.
                 runId = await withResearchLock(researchStateDir, identityHash, async () => {
                   if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
@@ -726,6 +725,7 @@ export class ParallelAdapter implements ProviderAdapter {
                     }
                     throw new TimeoutError(0, "Research polling aborted");
                   }
+                  recreatedAfterNotFound = true;
                   return createParallelResearchTask(
                     apiKey, request, taskParams, identityHash, researchStateFile, transport, signal,
                   );

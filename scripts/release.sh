@@ -36,11 +36,11 @@ step() { echo "== $* =="; }
 NOTES_FILE=""
 PRECONDITIONS_PASSED=0
 cleanup() {
-  if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
-    rm -f "$NOTES_FILE"
-  fi
   if [ "$DRY_RUN" = "--dry-run" ] && [ "$PRECONDITIONS_PASSED" -eq 1 ]; then
     git -C "$ROOT" checkout -- CHANGELOG.md packages/scoutline/package.json packages/scoutline/package-lock.json
+  fi
+  if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
+    rm -f "$NOTES_FILE" || true
   fi
 }
 trap cleanup EXIT
@@ -84,13 +84,24 @@ LOCAL_TAG="$(git -C "$ROOT" tag -l "v$VERSION")" || {
 }
 [ -z "$LOCAL_TAG" ] || { echo "tag v$VERSION already exists locally" >&2; exit 1; }
 
-REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags origin "refs/tags/v$VERSION")" || {
-  echo "failed to query remote tags on origin" >&2
+PUSH_URLS="$(git -C "$ROOT" remote get-url --push --all origin)" || {
+  echo "failed to resolve push destination for origin" >&2
   exit 1
 }
-if [ -n "$REMOTE_TAGS" ] && printf '%s\n' "$REMOTE_TAGS" | grep -Eq "(^|[[:space:]])refs/tags/v${VERSION//./\\.}(\^\{\})?$"; then
-  echo "tag v$VERSION already exists on origin" >&2; exit 1
-fi
+[ -n "$PUSH_URLS" ] || {
+  echo "no push destination configured for origin" >&2
+  exit 1
+}
+while IFS= read -r PUSH_URL; do
+  [ -n "$PUSH_URL" ] || continue
+  REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags "$PUSH_URL" "refs/tags/v$VERSION")" || {
+    echo "failed to query remote tags on $PUSH_URL" >&2
+    exit 1
+  }
+  if [ -n "$REMOTE_TAGS" ] && printf '%s\n' "$REMOTE_TAGS" | grep -Eq "(^|[[:space:]])refs/tags/v${VERSION//./\\.}(\^\{\})?$"; then
+    echo "tag v$VERSION already exists on $PUSH_URL" >&2; exit 1
+  fi
+done <<< "$PUSH_URLS"
 
 # Dry-run safety net (#170): retitle+bump mutate the tree and the old
 # happy-path-only restore stranded them on any gate failure under set -e.
@@ -160,7 +171,15 @@ MAIN_COMMIT="$(git -C "$ROOT" rev-parse --verify refs/heads/main)" || {
   echo "refs/heads/main ($MAIN_COMMIT) does not match release commit ($RELEASE_COMMIT)" >&2
   exit 1
 }
-git -C "$ROOT" tag "v$VERSION" "$RELEASE_COMMIT"
+git -C "$ROOT" tag --no-sign "v$VERSION" "$RELEASE_COMMIT"
+TAG_OBJECT="$(git -C "$ROOT" rev-parse --verify "refs/tags/v$VERSION")" || {
+  echo "failed to resolve tag object for v$VERSION" >&2
+  exit 1
+}
+[ "$TAG_OBJECT" = "$RELEASE_COMMIT" ] || {
+  echo "tag v$VERSION ($TAG_OBJECT) is not a lightweight tag on release commit ($RELEASE_COMMIT)" >&2
+  exit 1
+}
 TAG_COMMIT="$(git -C "$ROOT" rev-parse --verify "refs/tags/v$VERSION^{commit}")" || {
   echo "failed to resolve tag v$VERSION" >&2
   exit 1
@@ -179,7 +198,7 @@ printf '%s\n' "$POINTS_AT_RELEASE" | grep -Fxq "v$VERSION" || {
 }
 
 step "push branch + tag"
-git -C "$ROOT" push --atomic origin "$RELEASE_COMMIT:refs/heads/main" "refs/tags/v$VERSION"
+git -C "$ROOT" push --atomic origin "$RELEASE_COMMIT:refs/heads/main" "$TAG_OBJECT:refs/tags/v$VERSION"
 
 step "github release"
 gh release create "v$VERSION" --title "$VERSION" --notes-file "$NOTES_FILE"

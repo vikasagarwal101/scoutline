@@ -53,10 +53,16 @@ const INITIAL_PACKAGE_LOCK = JSON.stringify(
 ) + "\n";
 
 function runCmd(cmd, args, options = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     execFile(cmd, args, options, (err, stdout, stderr) => {
-      const code = err && typeof err.code === "number" ? err.code : err ? 1 : 0;
-      resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+      if (!err) {
+        resolve({ code: 0, signal: null, error: null, stdout: String(stdout), stderr: String(stderr) });
+        return;
+      }
+      const code = typeof err.code === "number" ? err.code : null;
+      const signal = err.signal ?? null;
+      const error = code === null && !signal ? err : null;
+      resolve({ code, signal, error, stdout: String(stdout), stderr: String(stderr) });
     });
   });
 }
@@ -121,7 +127,12 @@ if (sub === "rev-parse") {
     process.exit(0);
   }
   if (target && target.startsWith("refs/tags/")) {
+    const isPeel = target.endsWith("^{commit}");
     const tagName = target.slice("refs/tags/".length).replace(/\\^\\{commit\\}$/, "");
+    if (!isPeel && state.annotatedTagObjectSha) {
+      process.stdout.write(state.annotatedTagObjectSha + "\\n");
+      process.exit(0);
+    }
     if (state.tags && state.tags[tagName]) {
       process.stdout.write(state.tags[tagName] + "\\n");
       process.exit(0);
@@ -129,6 +140,17 @@ if (sub === "rev-parse") {
     fail("fatal: Needed a single revision");
   }
   fail("fatal: unknown ref " + target);
+}
+
+if (sub === "remote") {
+  if (args[1] === "get-url") {
+    if (failOn === "remote-get-url") fail("error: No such remote 'origin'");
+    const urls = state.pushUrls ?? ["https://example.invalid/origin.git"];
+    if (urls.length > 0) {
+      process.stdout.write(urls.join("\\n") + "\\n");
+    }
+    process.exit(0);
+  }
 }
 
 if (sub === "status") {
@@ -159,8 +181,9 @@ if (sub === "tag") {
     process.exit(0);
   }
   if (failOn === "tag-create") fail("fatal: tag creation failed", 1);
-  const tagName = args[1];
-  const targetSha = state.divergeTagSha || args[2] || state.headSha;
+  const tagArgs = args[1] === "--no-sign" ? args.slice(2) : args.slice(1);
+  const tagName = tagArgs[0];
+  const targetSha = state.divergeTagSha || tagArgs[1] || state.headSha;
   state.tags = state.tags || {};
   state.tags[tagName] = targetSha;
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
@@ -169,8 +192,10 @@ if (sub === "tag") {
 
 if (sub === "ls-remote") {
   if (failOn === "ls-remote") fail("fatal: could not read from remote repository");
+  const target = args[args.length - 2] || "";
   const refArg = args[args.length - 1] || "";
-  const matches = Object.entries(state.remoteTags || {}).filter(([ref]) => {
+  const table = (state.remoteTagsByTarget && state.remoteTagsByTarget[target]) || state.remoteTags || {};
+  const matches = Object.entries(table).filter(([ref]) => {
     const baseRef = ref.replace(/\\^\\{\\}$/, "");
     return ref === refArg || baseRef === refArg;
   });
@@ -390,31 +415,43 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
       name: "non-main feature branch",
       state: { branch: "feat/unreleased-work" },
       args: ["0.25.0"],
+      expectedErr: /release must run from main \(current branch: feat\/unreleased-work\)/,
     },
     {
       name: "detached HEAD",
       state: { detached: true },
       args: ["0.25.0"],
+      expectedErr: /release must run from main \(detached HEAD or git error\)/,
     },
     {
       name: "failed branch query",
       state: { failOn: "symbolic-ref" },
       args: ["0.25.0"],
+      expectedErr: /release must run from main \(detached HEAD or git error\)/,
     },
     {
       name: "dirty working tree (dry-run preserves tree)",
       state: { statusOutput: " M CHANGELOG.md\n" },
       args: ["0.25.0", "--dry-run"],
+      expectedErr: /working tree must be clean/,
     },
     {
       name: "failed git status --porcelain query (no stdout)",
       state: { failOn: "status" },
       args: ["0.25.0"],
+      expectedErr: /failed to check working tree status/,
+    },
+    {
+      name: "failed push destination resolution",
+      state: { failOn: "remote-get-url" },
+      args: ["0.25.0"],
+      expectedErr: /failed to resolve push destination for origin/,
     },
     {
       name: "failed git ls-remote --tags query (no stdout)",
       state: { failOn: "ls-remote" },
       args: ["0.25.0"],
+      expectedErr: /failed to query remote tags on/,
     },
     {
       name: "existing lightweight remote tag",
@@ -424,6 +461,7 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         },
       },
       args: ["0.25.0"],
+      expectedErr: /tag v0\.25\.0 already exists on/,
     },
     {
       name: "existing annotated remote tag",
@@ -434,6 +472,21 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         },
       },
       args: ["0.25.0"],
+      expectedErr: /tag v0\.25\.0 already exists on/,
+    },
+    {
+      name: "existing tag on pushurl distinct from fetch URL",
+      state: {
+        pushUrls: ["https://example.invalid/push-only.git"],
+        remoteTagsByTarget: {
+          "https://example.invalid/origin.git": {},
+          "https://example.invalid/push-only.git": {
+            "refs/tags/v0.25.0": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          },
+        },
+      },
+      args: ["0.25.0"],
+      expectedErr: /tag v0\.25\.0 already exists on https:\/\/example\.invalid\/push-only\.git/,
     },
     {
       name: "existing local tag",
@@ -443,11 +496,13 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         },
       },
       args: ["0.25.0"],
+      expectedErr: /tag v0\.25\.0 already exists locally/,
     },
     {
       name: "failed local tag query",
       state: { failOn: "tag-l" },
       args: ["0.25.0"],
+      expectedErr: /failed to query local tags/,
     },
   ];
 
@@ -460,7 +515,10 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
           cwd: fx.repoDir,
           env: fx.env,
         });
-        assert.notEqual(res.code, 0, `expected non-zero exit for ${tc.name}; stdout=${res.stdout}`);
+        assert.equal(res.error, null, `unexpected spawn error: ${res.error}`);
+        assert.equal(res.signal, null, `unexpected signal termination: ${res.signal}`);
+        assert.equal(res.code, 1, `expected exit 1 for ${tc.name}; stdout=${res.stdout}\nstderr=${res.stderr}`);
+        assert.match(res.stderr, tc.expectedErr, `expected diagnostic for ${tc.name}`);
         const after = await readRepoFiles(fx.repoDir);
         const calls = await readCalls(fx.logPath);
         assertNoMutationOrSideEffects(before, after, calls);
@@ -475,14 +533,22 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
       {
         name: "tag points to wrong commit",
         state: { divergeTagSha: "9999999999999999999999999999999999999999" },
+        expectedErr: /not a lightweight tag on release commit|does not point to release commit/,
+      },
+      {
+        name: "tag is an annotated tag object rather than lightweight commit ref",
+        state: { annotatedTagObjectSha: "8888888888888888888888888888888888888888" },
+        expectedErr: /is not a lightweight tag on release commit/,
       },
       {
         name: "main ref did not advance to release commit",
         state: { divergeMainOnCommit: true },
+        expectedErr: /refs\/heads\/main .* does not match release commit/,
       },
       {
         name: "git tag --points-at fails",
         state: { failOn: "tag-points-at" },
+        expectedErr: /failed to inspect tags on release commit/,
       },
     ];
 
@@ -493,7 +559,10 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
           cwd: fx.repoDir,
           env: fx.env,
         });
-        assert.notEqual(res.code, 0, `expected failure for ${tc.name}`);
+        assert.equal(res.error, null, `unexpected spawn error: ${res.error}`);
+        assert.equal(res.signal, null, `unexpected signal termination: ${res.signal}`);
+        assert.equal(res.code, 1, `expected exit 1 for ${tc.name}`);
+        assert.match(res.stderr, tc.expectedErr, `expected diagnostic for ${tc.name}`);
         const calls = await readCalls(fx.logPath);
         const pushedOrPublished = calls.filter(
           (c) =>
@@ -528,6 +597,12 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
       assert.equal(JSON.parse(files.pkgJson).version, "0.25.0");
 
       const calls = await readCalls(fx.logPath);
+      const tagCalls = calls.filter(
+        (c) => c.cmd === "git" && c.args.includes("tag") && !c.args.includes("-l") && !c.args.includes("--points-at"),
+      );
+      assert.equal(tagCalls.length, 1);
+      assert.ok(tagCalls[0].args.includes("--no-sign"), "git tag must pass --no-sign to keep tag lightweight");
+
       const pushCalls = calls.filter((c) => c.cmd === "git" && c.args.includes("push"));
       assert.equal(pushCalls.length, 1, "expected one atomic push of main + release tag");
       const pushArgs = pushCalls[0].args.filter((a, i, arr) => a !== "-C" && arr[i - 1] !== "-C");
@@ -536,7 +611,7 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         "--atomic",
         "origin",
         `${releaseSha}:refs/heads/main`,
-        "refs/tags/v0.25.0",
+        `${releaseSha}:refs/tags/v0.25.0`,
       ]);
 
       const state = JSON.parse(await fs.readFile(fx.statePath, "utf8"));
@@ -801,7 +876,36 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
         [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"],
         { cwd: fx.workDir, env: fx.env },
       );
-      assert.notEqual(badRemote.code, 0);
+      assert.equal(badRemote.error, null);
+      assert.equal(badRemote.signal, null);
+      assert.equal(badRemote.code, 1);
+      assert.match(badRemote.stderr, /failed to query remote tags on/);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+
+      // Push URL distinct from fetch URL carrying an existing tag must fail before mutating
+      const pushOnlyBare = path.join(fx.baseDir, "push-only.git");
+      assert.equal((await runCmd("git", ["init", "--bare", pushOnlyBare], { env: fx.env })).code, 0);
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "remote", "set-url", "origin", fx.bareDir], { env: fx.env })).code,
+        0,
+      );
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "remote", "set-url", "--push", "origin", pushOnlyBare], { env: fx.env })).code,
+        0,
+      );
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "push", pushOnlyBare, "HEAD:refs/tags/v0.25.0"], { env: fx.env })).code,
+        0,
+      );
+      const pushUrlConflict = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.equal(pushUrlConflict.error, null);
+      assert.equal(pushUrlConflict.signal, null);
+      assert.equal(pushUrlConflict.code, 1);
+      assert.match(pushUrlConflict.stderr, /tag v0\.25\.0 already exists on/);
       assert.deepEqual(await readRepoFiles(fx.workDir), before);
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });

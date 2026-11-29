@@ -292,7 +292,7 @@ Cache - Inspect, clear, or prune the local cache
 
 Usage:
   scoutline cache stats                       # show inventory of both cache subdirectories
-  scoutline cache clear                       # delete every file in both cache subdirectories
+  scoutline cache clear                       # clear entries from both cache subdirectories
   scoutline cache prune [--older-than <D>] [--provider <id>] [--capability <id>]
 
 Subcommands:
@@ -300,10 +300,12 @@ Subcommands:
           cap), and per-subdirectory entry count and total size for both
           the response cache (~/.scoutline/cache/) and the tool cache
           (~/.scoutline/tools/).
-  clear   Delete every file under <root>/cache/ and <root>/tools/. The
+  clear   Best-effort removal of entries under <root>/cache/ and <root>/tools/. The
           directories themselves are preserved so the next invocation
           recreates entries without a directory-creation race. The
           orphaned legacy ~/.cache/zai-cli/ directory is never touched.
+          Skipped removals can still exit 0; counts and bytes include only
+          files actually removed. Response clearing waits for the write lock.
   prune   Delete expired entries from both caches by stored timestamp
           (DESIGN D1: ts, never mtime). Without flags, prune uses the
           effective TTL; with --older-than, that duration replaces the
@@ -330,9 +332,10 @@ no --older-than under a disabled cache, prune reports zeros (TTL of 0
 means "no freshness rule", not "delete everything").
 
 Exit codes:
-  0  Success.
+  0  Success, including best-effort clear with skipped removals.
   1  Validation error (bad or valueless --older-than / --provider /
-     --capability, unknown subcommand) or I/O error including a
+     --capability, unknown subcommand) or an I/O error from other
+     operations, including a
      cache-write lock timeout (DESIGN D5: the prune scan serializes on
      the response-dir lock a concurrent write holds; a lock-acquire
      timeout throws and is reported as a sanitized FILE_ERROR JSON

@@ -382,7 +382,7 @@ directory.
 
 ```bash
 scoutline cache stats   # inventory both cache/ and tools/ subdirectories
-scoutline cache clear   # delete every file in both subdirectories
+scoutline cache clear   # clear entries from both subdirectories
 ```
 
 `cache stats` prints the cache root, status (enabled/disabled, TTL, size
@@ -392,8 +392,10 @@ responseCache: {entries, totalBytes}, toolCache: {entries, totalBytes}}`
 in `data` mode and a multi-line inventory in any text-oriented mode
 (`tty`, `compact`, `markdown`, `refs`).
 
-`cache clear` deletes every file under `<root>/cache/` and
-`<root>/tools/`. The directories themselves are preserved so the next
+`cache clear` attempts to remove entries under `<root>/cache/` and
+`<root>/tools/`. It is best effort: skipped removals can still exit 0,
+and counts and bytes reflect only files actually removed. Response clearing
+waits for the response write lock. The directories themselves are preserved so the next
 invocation recreates entries without a directory-creation race. It
 never touches the orphaned legacy `~/.cache/zai-cli/` directory. The
 default cache root is `~/.scoutline/` on every platform; override it

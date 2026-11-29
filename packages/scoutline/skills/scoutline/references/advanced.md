@@ -276,12 +276,15 @@ lower precedence).
 
 ```bash
 scoutline cache stats   # inventory both subdirectories (live/expired, byProvider, byCapability)
-scoutline cache clear   # delete every file in both subdirectories
+scoutline cache clear   # best-effort removal from both subdirectories
 scoutline cache prune [--older-than <D>] [--provider <id>] [--capability <id>]
                         # delete expired entries by the stored envelope timestamp
                         # (`ts` or `timestamp`; never mtime);
                         # selectors AND together and match v2 filenames only
 ```
+
+Clear can exit 0 even when removals are skipped; counts and bytes reflect
+only files removed. Response clearing waits for the response write lock.
 
 `scoutline doctor` embeds a one-line cache summary in its
 `DiagnosticsReport` under `cache.summary` (formatted by the dispatcher;

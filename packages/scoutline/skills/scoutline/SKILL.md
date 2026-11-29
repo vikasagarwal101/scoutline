@@ -1018,7 +1018,9 @@ The local cache lives at `~/.scoutline/` on every platform with two
 sibling subdirectories: `cache/` (Provider responses) and `tools/`
 (MCP tool discovery). Inspect, clear, or prune it with
 `scoutline cache stats`, `scoutline cache clear`, and
-`scoutline cache prune`. Prune deletes expired entries by stored
+`scoutline cache prune`. `cache clear` is best effort: skipped removals can
+still exit 0, and counts and bytes include only files removed. Response clearing
+waits for the write lock. Prune deletes expired entries by stored
 timestamp: `--older-than <D>` (`24h`, `90m`, `30s`, or bare seconds)
 replaces the TTL threshold; `--provider`/`--capability` selectors AND
 together and match v2 filenames only (legacy files are age-selected,

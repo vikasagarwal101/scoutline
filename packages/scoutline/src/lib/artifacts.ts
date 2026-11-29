@@ -594,8 +594,11 @@ export async function appendLogEntry(
   return notice;
 }
 
+/** A requested ID is already occupied in the artifact history namespace. */
+export class ArtifactIdCollisionError extends FileError {}
+
 /**
- * The save hook's ONE critical section (PR #111 review batch 1, cubic P2):
+ * Publish a master and history entry in one critical section:
  * master write + log append under a single `artifacts-write` hold. The old
  * writeArtifact → appendLogEntry sequence took the lock twice, leaving a
  * crash/kill window between the holds — a written master with no log
@@ -609,9 +612,9 @@ export async function appendLogEntry(
  * existence refusal keeps its {@link FileError} contract; the append
  * mirrors {@link appendLogEntry} exactly (same fail-open read, same
  * notice, same 2-space JSON shape). An I/O failure INSIDE the section can
- * still leave the master written and unlogged — it surfaces as the save
- * hook's FILE_ERROR and a retry rewrites both; the closed window is the
- * crash between the two old lock holds.
+ * still leave the master written and unlogged, as can a crash between the
+ * file writes. The lock serializes a successful pair with a full clear; it
+ * does not provide rollback.
  */
 export async function writeArtifactWithLogEntry(
   dir: string,
@@ -623,7 +626,7 @@ export async function writeArtifactWithLogEntry(
   const extension = options.format === "markdown" ? "md" : "json";
   const target = path.join(dir, `${requestId}.${extension}`);
   const refuse = (): FileError =>
-    new FileError(
+    new ArtifactIdCollisionError(
       `Refusing to overwrite existing artifact: ${target}`,
       "Pass --save-force to overwrite the existing artifact.",
     );
@@ -632,9 +635,13 @@ export async function writeArtifactWithLogEntry(
     dir,
     ARTIFACTS_LOG_LOCK_IDENTITY,
     async () => {
-      if (!options.force && (await entryExists(target))) throw refuse();
-      await atomicReplaceFile(target, content);
       const current = await readLog(dir);
+      if (!options.force && (
+        current.log.entries.some((row) => row.requestId === requestId) ||
+        (await entryExists(path.join(dir, `${requestId}.json`))) ||
+        (await entryExists(path.join(dir, `${requestId}.md`)))
+      )) throw refuse();
+      await atomicReplaceFile(target, content);
       notice = current.notice;
       const next: ArtifactsLog = {
         version: ARTIFACTS_LOG_VERSION,

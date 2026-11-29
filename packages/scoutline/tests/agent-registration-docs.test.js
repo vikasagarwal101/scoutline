@@ -141,7 +141,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #295: the requirements subsection gained the after-result
 // due-quota-refresh disclosure. No other body copy changed.
 // Current-prefix merge preserves provider/docs additions and settled caller response/paging rules.
-const SKILL_BODY_SHA256 = "f08b8313beb9a11afea150a44a30bcadecd43c771ff9b10451b3dc459ab2d818";
+const SKILL_BODY_SHA256 = "dbc0a57635fd5302a1d20de783190e0f8e52b65f4577b9457695efb221812a26";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

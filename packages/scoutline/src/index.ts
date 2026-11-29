@@ -7075,7 +7075,8 @@ export async function main(
   // any disk or network work (the agent-registration check below), so a
   // doomed run costs nothing. Bare `--help`/`--version` already
   // returned above.
-  if (!isCommandHelpInvocation(commandArgs)) {
+  const isHelpInvocation = isCommandHelpInvocation(commandArgs);
+  if (!isHelpInvocation) {
     try {
       validateEnvDoors(env, command, provider);
     } catch (error) {
@@ -7107,6 +7108,24 @@ export async function main(
     }
   }
 
+  // #358: `init --unregister` is a bare switch. Reject valued `--unregister`
+  // spellings (`--unregister=false`, `--unregister false`, or any nonempty
+  // value, including when followed by a bare `--unregister` that would mask
+  // it under last-value parsing) BEFORE any lazy registration refresh,
+  // reversal, or wizard prompt. Help precedence (`isHelpInvocation`) and the
+  // #263 empty-equals (`--unregister=`) valueless normalization stay intact.
+  if (command === "init" && !isHelpInvocation) {
+    const unregisterValues = collectLongFlagValues(commandArgs, "unregister");
+    if (unregisterValues.some((value) => value !== true)) {
+      const error = new ValidationError(
+        "--unregister is a boolean flag and takes no value",
+        "Pass the bare --unregister switch to reverse agent registration, or omit it.",
+      );
+      invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
+      return getErrorExitCode(error);
+    }
+  }
+
   // Lazy agent-registration stamp check (agent registration D5/D6):
   // fires exactly once per CLI run, before command dispatch. Stamp-absent
   // runs are zero-cost no-ops; drift refreshes the registered tools. A
@@ -7130,12 +7149,6 @@ export async function main(
       } (command continues)\n`,
     );
   }
-  // Hoisted above the save guards and the credential-free short-circuits:
-  // a command-help invocation (`<cmd> --help`) is documentation, not a
-  // run, so the pre-dispatch save guards must not refuse it even when the
-  // `--save` export target already exists. The credentialed section below
-  // reuses this binding.
-  const isHelpInvocation = isCommandHelpInvocation(commandArgs);
 
   // ADR-0007 D5 — rejection matrix, fired at parse time before any
   // dispatch: a command without an Output Budget ladder that carries

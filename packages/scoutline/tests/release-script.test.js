@@ -200,6 +200,7 @@ if (sub === "tag") {
 
 if (sub === "ls-remote") {
   if (args[1] === "--get-url") {
+    if (failOn === "ls-remote-get-url") fail("fatal: probe URL lookup failed");
     process.stdout.write(process.env["GIT_CONFIG_VALUE_" + (Number(process.env.GIT_CONFIG_COUNT) - 1)] + "\\n");
     process.exit(0);
   }
@@ -464,6 +465,13 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
       expectedErr: /failed to resolve push destination for origin/,
     },
     {
+      name: "failed probe URL resolution",
+      state: { failOn: "ls-remote-get-url" },
+      args: ["0.25.0"],
+      expectedErr: /failed to query remote tags on/,
+      failedProbeUrl: true,
+    },
+    {
       name: "failed git ls-remote --tags query (no stdout)",
       state: { failOn: "ls-remote" },
       args: ["0.25.0"],
@@ -562,6 +570,10 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         }
         const after = await readRepoFiles(fx.repoDir);
         const calls = await readCalls(fx.logPath);
+        if (tc.failedProbeUrl) {
+          assert.ok(calls.some((c) => c.cmd === "git" && c.args.includes("--get-url")));
+          assert.ok(!calls.some((c) => c.cmd === "git" && c.args.includes("ls-remote") && c.args.includes("--tags")));
+        }
         if (tc.forbiddenErr) {
           for (const c of calls) {
             assert.doesNotMatch(

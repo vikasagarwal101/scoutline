@@ -465,11 +465,26 @@ export async function appendJournalEntry(
   entry: JournalLogEntry | JournalRepeatMarker,
   options: AppendJournalEntryOptions = {},
 ): Promise<string | undefined> {
-  return appendUnderArtifactsLock(
+  const { notice } = await appendUnderArtifactsLock(
     dir,
     (current) => remintJournalCollision(current, entry),
     options,
   );
+  return notice;
+}
+
+/** Append an explicit note and return the identity actually committed under the lock. */
+export async function appendJournalNote(
+  dir: string,
+  entry: JournalLogEntry,
+): Promise<JournalLogEntry> {
+  const { entry: committed } = await appendUnderArtifactsLock(dir, (current) => {
+    const resolved = remintJournalCollision(current, entry) as JournalLogEntry;
+    return resolved.requestId === entry.requestId
+      ? resolved
+      : { ...resolved, cacheKey: `note:${resolved.requestId}` };
+  }, {});
+  return committed as JournalLogEntry;
 }
 
 /**
@@ -488,8 +503,9 @@ async function appendUnderArtifactsLock(
     current: Awaited<ReturnType<typeof readLog>>,
   ) => JournalLogEntry | JournalRepeatMarker,
   options: AppendJournalEntryOptions,
-): Promise<string | undefined> {
+): Promise<{ notice: string | undefined; entry: JournalLogEntry | JournalRepeatMarker }> {
   let notice: string | undefined;
+  let committed!: JournalLogEntry | JournalRepeatMarker;
   await withAsyncFileLock(
     dir,
     ARTIFACTS_LOG_LOCK_IDENTITY,
@@ -505,6 +521,7 @@ async function appendUnderArtifactsLock(
         join(dir, ARTIFACTS_LOG_FILENAME),
         `${JSON.stringify(next, null, 2)}\n`,
       );
+      committed = resolved;
     },
     {
       timeoutMs: options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS,
@@ -513,7 +530,7 @@ async function appendUnderArtifactsLock(
       timeoutLabel: "Artifacts log write",
     },
   );
-  return notice;
+  return { notice, entry: committed };
 }
 
 /**
@@ -596,7 +613,7 @@ export async function appendJournalEntryMaybeRepeat(
   makeMarker: (repeatOf: string) => JournalRepeatMarker,
   options: AppendJournalEntryOptions = {},
 ): Promise<string | undefined> {
-  return appendUnderArtifactsLock(
+  const { notice } = await appendUnderArtifactsLock(
     dir,
     (current) => {
       const map = buildJournalCacheKeyMapFromLog(current.log);
@@ -609,6 +626,7 @@ export async function appendJournalEntryMaybeRepeat(
     },
     options,
   );
+  return notice;
 }
 
 export interface JournalInput {

@@ -68,6 +68,8 @@
 
 - **Concurrent caller rounds:** start and continue return the round they committed, even if another caller commits a newer revision before the response is assembled.
 
+- **History note collisions (#347):** note output now identifies the committed entry after an ID collision, and its note cache key follows the committed ID.
+
 - **Artifact history publication (#359, #361):** saves and output compaction reserve request IDs against existing history rows and JSON or Markdown masters. Compaction publishes its master and history entry under the same lock as full history clear, so a concurrent clear either removes both or finishes before the new pair is published.
 
 - **Direct TypeSafe judge retry (#299):** the opt-in transient retry treated an empty or whitespace-only `Retry-After` as an explicit zero and retried a 429/529 immediately. A blank value is now an absent hint, so the retry waits the ordinary backoff. Explicit `0`, positive seconds, HTTP-dates, retry limits and the default single-attempt profile are unchanged.

@@ -150,6 +150,7 @@ import {
   buildReadSkeleton,
   buildResearchSkeleton,
   appendJournalEntry,
+  appendJournalNote,
   appendJournalEntryMaybeRepeat,
   type JournalableCapability,
   type JournalSkeleton,
@@ -4656,7 +4657,7 @@ async function handleHistoryNote(
   return invokeCommand(
     deps.invocation,
     () =>
-      appendJournalEntry(dir, entry).then((notice) => ({
+      appendJournalNote(dir, entry).then((entry) => ({
         kind: "data" as const,
         data: {
           schemaVersion: 1,

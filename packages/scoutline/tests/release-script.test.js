@@ -1,0 +1,810 @@
+/**
+ * Release preflight, postcondition binding, and manual checklist tests
+ * for issues #339 and #351.
+ *
+ * Uses synthetic command recording in isolated temporary workspaces for
+ * precondition/postcondition and dry-run verification, plus real local Git
+ * and disposable bare targets for manual push dry-run verification. Never
+ * touches real remotes, GitHub, or npm.
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const REAL_RELEASE_SH = path.join(REPO_ROOT, "scripts", "release.sh");
+const REAL_RELEASING_MD = path.join(REPO_ROOT, "RELEASING.md");
+
+const INITIAL_CHANGELOG = `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- Fix release preflight checks.
+
+## [0.24.2] - 2026-11-01
+
+- Previous release.
+`;
+
+const INITIAL_PACKAGE_JSON = JSON.stringify(
+  {
+    name: "scoutline",
+    version: "0.24.2",
+  },
+  null,
+  2,
+) + "\n";
+
+const INITIAL_PACKAGE_LOCK = JSON.stringify(
+  {
+    name: "scoutline",
+    version: "0.24.2",
+    lockfileVersion: 3,
+  },
+  null,
+  2,
+) + "\n";
+
+function runCmd(cmd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, options, (err, stdout, stderr) => {
+      const code = err && typeof err.code === "number" ? err.code : err ? 1 : 0;
+      resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+}
+
+function buildStubEnv(baseDir, binDir, statePath, logPath, extra = {}) {
+  const env = {
+    PATH: `${binDir}:/usr/bin:/bin`,
+    HOME: path.join(baseDir, "home"),
+    TMPDIR: path.join(baseDir, "tmp"),
+    SCOUTLINE_CONFIG_DIR: path.join(baseDir, "scoutline-config"),
+    SCOUTLINE_ARTIFACTS_DIR: path.join(baseDir, "scoutline-artifacts"),
+    RELEASE_STUB_STATE: statePath,
+    RELEASE_STUB_LOG: logPath,
+    RELEASE_FIXTURE_ROOT: path.join(baseDir, "repo"),
+    ...extra,
+  };
+  return env;
+}
+
+const GIT_STUB_SOURCE = `#!/usr/bin/env node
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const statePath = process.env.RELEASE_STUB_STATE;
+const logPath = process.env.RELEASE_STUB_LOG;
+const root = process.env.RELEASE_FIXTURE_ROOT;
+const cleanDir = path.join(path.dirname(statePath), "clean");
+
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const rawArgs = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify({ cmd: "git", args: rawArgs }) + "\\n");
+
+const args = [...rawArgs];
+while (args[0] === "-C") {
+  args.splice(0, 2);
+}
+
+const sub = args[0] || "";
+const failOn = state.failOn || "";
+
+function fail(msg, code = 128) {
+  if (msg) process.stderr.write(msg + "\\n");
+  process.exit(code);
+}
+
+if (sub === "symbolic-ref") {
+  if (failOn === "symbolic-ref") fail("fatal: unable to read HEAD");
+  if (state.detached) process.exit(1);
+  process.stdout.write((state.branch || "main") + "\\n");
+  process.exit(0);
+}
+
+if (sub === "rev-parse") {
+  if (failOn === "rev-parse") fail("fatal: rev-parse failed");
+  const target = args[args.length - 1];
+  if (target === "HEAD") {
+    process.stdout.write(state.headSha + "\\n");
+    process.exit(0);
+  }
+  if (target === "refs/heads/main") {
+    process.stdout.write(state.mainSha + "\\n");
+    process.exit(0);
+  }
+  if (target && target.startsWith("refs/tags/")) {
+    const tagName = target.slice("refs/tags/".length).replace(/\\^\\{commit\\}$/, "");
+    if (state.tags && state.tags[tagName]) {
+      process.stdout.write(state.tags[tagName] + "\\n");
+      process.exit(0);
+    }
+    fail("fatal: Needed a single revision");
+  }
+  fail("fatal: unknown ref " + target);
+}
+
+if (sub === "status") {
+  if (failOn === "status") fail("fatal: status query failed");
+  process.stdout.write(state.statusOutput || "");
+  process.exit(0);
+}
+
+if (sub === "tag") {
+  if (args[1] === "-l") {
+    if (failOn === "tag-l") fail("fatal: tag lookup failed");
+    const pat = args[2];
+    if (state.tags && state.tags[pat]) {
+      process.stdout.write(pat + "\\n");
+    }
+    process.exit(0);
+  }
+  if (args[1] === "--points-at") {
+    if (failOn === "tag-points-at") fail("fatal: tag points-at failed");
+    const rawTarget = args[2];
+    const target = rawTarget === "HEAD" ? state.headSha : rawTarget;
+    const matches = Object.entries(state.tags || {})
+      .filter(([, sha]) => sha === target)
+      .map(([name]) => name);
+    if (matches.length > 0) {
+      process.stdout.write(matches.join("\\n") + "\\n");
+    }
+    process.exit(0);
+  }
+  if (failOn === "tag-create") fail("fatal: tag creation failed", 1);
+  const tagName = args[1];
+  const targetSha = state.divergeTagSha || args[2] || state.headSha;
+  state.tags = state.tags || {};
+  state.tags[tagName] = targetSha;
+  fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+  process.exit(0);
+}
+
+if (sub === "ls-remote") {
+  if (failOn === "ls-remote") fail("fatal: could not read from remote repository");
+  const refArg = args[args.length - 1] || "";
+  const matches = Object.entries(state.remoteTags || {}).filter(([ref]) => {
+    const baseRef = ref.replace(/\\^\\{\\}$/, "");
+    return ref === refArg || baseRef === refArg;
+  });
+  for (const [ref, sha] of matches) {
+    process.stdout.write(sha + "\\t" + ref + "\\n");
+  }
+  process.exit(0);
+}
+
+if (sub === "add") {
+  process.exit(0);
+}
+
+if (sub === "commit") {
+  if (!state.noAdvanceCommit) {
+    state.headSha = state.releaseCommitSha;
+    if (state.branch === "main" && !state.detached && !state.divergeMainOnCommit) {
+      state.mainSha = state.releaseCommitSha;
+    }
+    fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+  }
+  process.exit(0);
+}
+
+if (sub === "push") {
+  if (failOn === "push") fail("error: failed to push some refs", 1);
+  process.exit(0);
+}
+
+if (sub === "checkout") {
+  fs.copyFileSync(path.join(cleanDir, "CHANGELOG.md"), path.join(root, "CHANGELOG.md"));
+  fs.copyFileSync(
+    path.join(cleanDir, "package.json"),
+    path.join(root, "packages", "scoutline", "package.json"),
+  );
+  fs.copyFileSync(
+    path.join(cleanDir, "package-lock.json"),
+    path.join(root, "packages", "scoutline", "package-lock.json"),
+  );
+  process.exit(0);
+}
+
+fail("unexpected git subcommand in stub: " + rawArgs.join(" "), 2);
+`;
+
+const FNM_STUB_SOURCE = `#!/usr/bin/env node
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const state = JSON.parse(fs.readFileSync(process.env.RELEASE_STUB_STATE, "utf8"));
+const logPath = process.env.RELEASE_STUB_LOG;
+const root = process.env.RELEASE_FIXTURE_ROOT;
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify({ cmd: "fnm", args }) + "\\n");
+
+// Expected: fnm exec --using 24 <tool> ...
+const idx = args.indexOf("24");
+const rest = idx >= 0 ? args.slice(idx + 1) : args;
+const tool = rest[0] || "";
+
+if (tool === "npm" && rest[1] === "version") {
+  const version = rest[2];
+  for (const file of ["package.json", "package-lock.json"]) {
+    const filePath = path.join(root, "packages", "scoutline", file);
+    const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    data.version = version;
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\\n");
+  }
+  process.exit(0);
+}
+
+if (tool === "npm" && rest[1] === "run" && rest[2] === "test:offline") {
+  if (state.failOn === "test:offline") {
+    process.stderr.write("offline gate failed\\n");
+    process.exit(1);
+  }
+  process.stdout.write("ℹ tests 1\\nℹ pass 1\\nℹ fail 0\\n");
+  process.exit(0);
+}
+
+if (tool === "node" && rest[1] === "--test") {
+  if (state.failOn === "node-test") {
+    process.stderr.write("glob test failed\\n");
+    process.exit(1);
+  }
+  process.stdout.write("ℹ tests 1\\nℹ pass 1\\nℹ fail 0\\n");
+  process.exit(0);
+}
+
+if (tool === "npm" && rest[1] === "publish") {
+  if (state.failOn === "publish") {
+    process.stderr.write("publish failed\\n");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+process.stderr.write("unexpected fnm command: " + args.join(" ") + "\\n");
+process.exit(2);
+`;
+
+const GENERIC_STUB_SOURCE = (cmdName) => `#!/usr/bin/env node
+import * as fs from "node:fs";
+
+const state = JSON.parse(fs.readFileSync(process.env.RELEASE_STUB_STATE, "utf8"));
+const logPath = process.env.RELEASE_STUB_LOG;
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify({ cmd: ${JSON.stringify(cmdName)}, args }) + "\\n");
+
+if (${JSON.stringify(cmdName)} === "npm" && args[0] === "view") {
+  process.stdout.write((state.registryVersion || "0.25.0") + "\\n");
+}
+process.exit(0);
+`;
+
+async function createSyntheticFixture(initialState = {}) {
+  const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-rel-synth-"));
+  const repoDir = path.join(baseDir, "repo");
+  const pkgDir = path.join(repoDir, "packages", "scoutline");
+  const binDir = path.join(baseDir, "bin");
+  const cleanDir = path.join(baseDir, "clean");
+  const statePath = path.join(baseDir, "state.json");
+  const logPath = path.join(baseDir, "calls.jsonl");
+
+  await fs.mkdir(path.join(repoDir, "scripts"), { recursive: true });
+  await fs.mkdir(path.join(pkgDir, "tests"), { recursive: true });
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.mkdir(cleanDir, { recursive: true });
+  await fs.mkdir(path.join(baseDir, "home"), { recursive: true });
+  await fs.mkdir(path.join(baseDir, "tmp"), { recursive: true });
+
+  await fs.copyFile(REAL_RELEASE_SH, path.join(repoDir, "scripts", "release.sh"));
+  await fs.chmod(path.join(repoDir, "scripts", "release.sh"), 0o755);
+
+  await fs.writeFile(path.join(repoDir, "CHANGELOG.md"), INITIAL_CHANGELOG, "utf8");
+  await fs.writeFile(path.join(pkgDir, "package.json"), INITIAL_PACKAGE_JSON, "utf8");
+  await fs.writeFile(path.join(pkgDir, "package-lock.json"), INITIAL_PACKAGE_LOCK, "utf8");
+  await fs.writeFile(path.join(pkgDir, "tests", "stub.test.js"), "// stub\n", "utf8");
+
+  await fs.writeFile(path.join(cleanDir, "CHANGELOG.md"), INITIAL_CHANGELOG, "utf8");
+  await fs.writeFile(path.join(cleanDir, "package.json"), INITIAL_PACKAGE_JSON, "utf8");
+  await fs.writeFile(path.join(cleanDir, "package-lock.json"), INITIAL_PACKAGE_LOCK, "utf8");
+
+  const defaultState = {
+    branch: "main",
+    detached: false,
+    headSha: "1111111111111111111111111111111111111111",
+    mainSha: "1111111111111111111111111111111111111111",
+    releaseCommitSha: "2222222222222222222222222222222222222222",
+    statusOutput: "",
+    tags: {},
+    remoteTags: {},
+    failOn: "",
+    registryVersion: "0.25.0",
+    ...initialState,
+  };
+  await fs.writeFile(statePath, JSON.stringify(defaultState, null, 2), "utf8");
+  await fs.writeFile(logPath, "", "utf8");
+
+  const writeExecutable = async (name, content) => {
+    const target = path.join(binDir, name);
+    await fs.writeFile(target, content, "utf8");
+    await fs.chmod(target, 0o755);
+  };
+
+  // Symlink python3, grep, awk, date, wc, rm, mktemp, dirname, pwd into binDir
+  // or write stubs using absolute node binary path so PATH doesn't need system node
+  const nodeShebang = `#!${process.execPath}\n`;
+  await writeExecutable("git", GIT_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang));
+  await writeExecutable("fnm", FNM_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang));
+  await writeExecutable("gh", GENERIC_STUB_SOURCE("gh").replace("#!/usr/bin/env node\n", nodeShebang));
+  await writeExecutable("npm", GENERIC_STUB_SOURCE("npm").replace("#!/usr/bin/env node\n", nodeShebang));
+  await writeExecutable("sleep", GENERIC_STUB_SOURCE("sleep").replace("#!/usr/bin/env node\n", nodeShebang));
+
+  // Ensure python3 is reachable in PATH for release.sh's inline python retitle
+  const pythonPath = "/usr/bin/python3";
+  await fs.symlink(pythonPath, path.join(binDir, "python3"));
+
+  const env = buildStubEnv(baseDir, binDir, statePath, logPath);
+  return { baseDir, repoDir, pkgDir, statePath, logPath, env };
+}
+
+async function readCalls(logPath) {
+  const raw = await fs.readFile(logPath, "utf8");
+  return raw
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+async function readRepoFiles(repoDir) {
+  const pkgDir = path.join(repoDir, "packages", "scoutline");
+  return {
+    changelog: await fs.readFile(path.join(repoDir, "CHANGELOG.md"), "utf8"),
+    pkgJson: await fs.readFile(path.join(pkgDir, "package.json"), "utf8"),
+    pkgLock: await fs.readFile(path.join(pkgDir, "package-lock.json"), "utf8"),
+  };
+}
+
+function assertNoMutationOrSideEffects(before, after, calls) {
+  assert.deepEqual(after, before, "CHANGELOG/package files must stay untouched");
+  const forbidden = calls.filter(
+    (c) =>
+      c.cmd === "fnm" ||
+      c.cmd === "gh" ||
+      c.cmd === "npm" ||
+      (c.cmd === "git" &&
+        c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a))),
+  );
+  assert.deepEqual(forbidden, [], "no mutation, checkout, push, or publish commands may run");
+}
+
+describe("scripts/release.sh synthetic preflight and postcondition binding (#339)", () => {
+  const rejectCases = [
+    {
+      name: "non-main feature branch",
+      state: { branch: "feat/unreleased-work" },
+      args: ["0.25.0"],
+    },
+    {
+      name: "detached HEAD",
+      state: { detached: true },
+      args: ["0.25.0"],
+    },
+    {
+      name: "failed branch query",
+      state: { failOn: "symbolic-ref" },
+      args: ["0.25.0"],
+    },
+    {
+      name: "dirty working tree (dry-run preserves tree)",
+      state: { statusOutput: " M CHANGELOG.md\n" },
+      args: ["0.25.0", "--dry-run"],
+    },
+    {
+      name: "failed git status --porcelain query (no stdout)",
+      state: { failOn: "status" },
+      args: ["0.25.0"],
+    },
+    {
+      name: "failed git ls-remote --tags query (no stdout)",
+      state: { failOn: "ls-remote" },
+      args: ["0.25.0"],
+    },
+    {
+      name: "existing lightweight remote tag",
+      state: {
+        remoteTags: {
+          "refs/tags/v0.25.0": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+      },
+      args: ["0.25.0"],
+    },
+    {
+      name: "existing annotated remote tag",
+      state: {
+        remoteTags: {
+          "refs/tags/v0.25.0": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "refs/tags/v0.25.0^{}": "1111111111111111111111111111111111111111",
+        },
+      },
+      args: ["0.25.0"],
+    },
+    {
+      name: "existing local tag",
+      state: {
+        tags: {
+          "v0.25.0": "1111111111111111111111111111111111111111",
+        },
+      },
+      args: ["0.25.0"],
+    },
+    {
+      name: "failed local tag query",
+      state: { failOn: "tag-l" },
+      args: ["0.25.0"],
+    },
+  ];
+
+  for (const tc of rejectCases) {
+    it(`refuses ${tc.name} before mutating changelog or version files`, async () => {
+      const fx = await createSyntheticFixture(tc.state);
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), ...tc.args], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.notEqual(res.code, 0, `expected non-zero exit for ${tc.name}; stdout=${res.stdout}`);
+        const after = await readRepoFiles(fx.repoDir);
+        const calls = await readCalls(fx.logPath);
+        assertNoMutationOrSideEffects(before, after, calls);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("refuses postcondition divergence between main and tag before push/release/publish", async () => {
+    const divergeCases = [
+      {
+        name: "tag points to wrong commit",
+        state: { divergeTagSha: "9999999999999999999999999999999999999999" },
+      },
+      {
+        name: "main ref did not advance to release commit",
+        state: { divergeMainOnCommit: true },
+      },
+      {
+        name: "git tag --points-at fails",
+        state: { failOn: "tag-points-at" },
+      },
+    ];
+
+    for (const tc of divergeCases) {
+      const fx = await createSyntheticFixture(tc.state);
+      try {
+        const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), "0.25.0"], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.notEqual(res.code, 0, `expected failure for ${tc.name}`);
+        const calls = await readCalls(fx.logPath);
+        const pushedOrPublished = calls.filter(
+          (c) =>
+            c.cmd === "gh" ||
+            (c.cmd === "npm" && c.args[0] === "view") ||
+            (c.cmd === "fnm" && c.args.includes("publish")) ||
+            (c.cmd === "git" && c.args.includes("push")),
+        );
+        assert.deepEqual(
+          pushedOrPublished,
+          [],
+          `${tc.name} must abort before git push, gh release, or npm publish`,
+        );
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("binds pushed main branch and lightweight tag to the same validated release commit", async () => {
+    const releaseSha = "2222222222222222222222222222222222222222";
+    const fx = await createSyntheticFixture({ releaseCommitSha: releaseSha });
+    try {
+      const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), "0.25.0"], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+
+      const files = await readRepoFiles(fx.repoDir);
+      assert.match(files.changelog, /^# Changelog\n\n## \[Unreleased\]\n\n## \[0\.25\.0\] - /);
+      assert.equal(JSON.parse(files.pkgJson).version, "0.25.0");
+
+      const calls = await readCalls(fx.logPath);
+      const pushCalls = calls.filter((c) => c.cmd === "git" && c.args.includes("push"));
+      assert.equal(pushCalls.length, 1, "expected one atomic push of main + release tag");
+      const pushArgs = pushCalls[0].args.filter((a, i, arr) => a !== "-C" && arr[i - 1] !== "-C");
+      assert.deepEqual(pushArgs, [
+        "push",
+        "--atomic",
+        "origin",
+        `${releaseSha}:refs/heads/main`,
+        "refs/tags/v0.25.0",
+      ]);
+
+      const state = JSON.parse(await fs.readFile(fx.statePath, "utf8"));
+      assert.equal(state.mainSha, releaseSha);
+      assert.equal(state.tags["v0.25.0"], releaseSha);
+
+      const pushIdx = calls.findIndex((c) => c.cmd === "git" && c.args.includes("push"));
+      const ghIdx = calls.findIndex((c) => c.cmd === "gh" && c.args[0] === "release");
+      const pubIdx = calls.findIndex((c) => c.cmd === "fnm" && c.args.includes("publish"));
+      assert.ok(pushIdx >= 0 && ghIdx > pushIdx && pubIdx > ghIdx);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves clean-main --dry-run behavior and restores mutated files on success or gate failure", async () => {
+    for (const failOn of ["", "test:offline"]) {
+      const fx = await createSyntheticFixture({ failOn });
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd(
+          "bash",
+          [path.join(fx.repoDir, "scripts", "release.sh"), "0.25.0", "--dry-run"],
+          { cwd: fx.repoDir, env: fx.env },
+        );
+        if (failOn === "") {
+          assert.equal(res.code, 0, `dry-run should pass: stderr=${res.stderr}`);
+        } else {
+          assert.notEqual(res.code, 0, "gate failure should fail dry-run");
+        }
+        const after = await readRepoFiles(fx.repoDir);
+        assert.deepEqual(after, before, "dry-run must restore CHANGELOG and package files");
+
+        const calls = await readCalls(fx.logPath);
+        const shipped = calls.filter(
+          (c) =>
+            c.cmd === "gh" ||
+            (c.cmd === "fnm" && c.args.includes("publish")) ||
+            (c.cmd === "git" && c.args.some((a) => ["commit", "push"].includes(a))),
+        );
+        assert.deepEqual(shipped, [], "dry-run must never commit, push, or publish");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+describe("RELEASING.md and real-git bare target validation (#339, #351)", () => {
+  async function createRealGitFixture() {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-rel-git-"));
+    const bareDir = path.join(baseDir, "origin.git");
+    const workDir = path.join(baseDir, "work");
+    const pkgDir = path.join(workDir, "packages", "scoutline");
+    const binDir = path.join(baseDir, "bin");
+    const statePath = path.join(baseDir, "state.json");
+    const logPath = path.join(baseDir, "calls.jsonl");
+
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(path.join(baseDir, "home"), { recursive: true });
+    await fs.mkdir(path.join(baseDir, "tmp"), { recursive: true });
+
+    const gitEnv = {
+      ...process.env,
+      HOME: path.join(baseDir, "home"),
+      TMPDIR: path.join(baseDir, "tmp"),
+      GIT_AUTHOR_NAME: "Test Releaser",
+      GIT_AUTHOR_EMAIL: "releaser@example.test",
+      GIT_COMMITTER_NAME: "Test Releaser",
+      GIT_COMMITTER_EMAIL: "releaser@example.test",
+    };
+
+    const initRes = await runCmd("git", ["init", "--bare", bareDir], { env: gitEnv });
+    assert.equal(initRes.code, 0, initRes.stderr);
+
+    const cloneRes = await runCmd("git", ["clone", bareDir, workDir], { env: gitEnv });
+    assert.equal(cloneRes.code, 0, cloneRes.stderr);
+
+    const checkoutRes = await runCmd("git", ["-C", workDir, "checkout", "-b", "main"], { env: gitEnv });
+    assert.equal(checkoutRes.code, 0, checkoutRes.stderr);
+
+    await fs.mkdir(path.join(workDir, "scripts"), { recursive: true });
+    await fs.mkdir(path.join(pkgDir, "tests"), { recursive: true });
+    await fs.copyFile(REAL_RELEASE_SH, path.join(workDir, "scripts", "release.sh"));
+    await fs.chmod(path.join(workDir, "scripts", "release.sh"), 0o755);
+    await fs.writeFile(path.join(workDir, "CHANGELOG.md"), INITIAL_CHANGELOG, "utf8");
+    await fs.writeFile(path.join(pkgDir, "package.json"), INITIAL_PACKAGE_JSON, "utf8");
+    await fs.writeFile(path.join(pkgDir, "package-lock.json"), INITIAL_PACKAGE_LOCK, "utf8");
+    await fs.writeFile(path.join(pkgDir, "tests", "stub.test.js"), "// stub\n", "utf8");
+
+    for (const args of [
+      ["add", "."],
+      ["commit", "-m", "initial commit"],
+      ["push", "-u", "origin", "main"],
+    ]) {
+      const r = await runCmd("git", ["-C", workDir, ...args], { env: gitEnv });
+      assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
+    }
+
+    await fs.writeFile(statePath, JSON.stringify({ failOn: "" }), "utf8");
+    await fs.writeFile(logPath, "", "utf8");
+    const nodeShebang = `#!${process.execPath}\n`;
+    await fs.writeFile(
+      path.join(binDir, "fnm"),
+      FNM_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang),
+      "utf8",
+    );
+    await fs.chmod(path.join(binDir, "fnm"), 0o755);
+
+    const env = {
+      ...gitEnv,
+      PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+      SCOUTLINE_CONFIG_DIR: path.join(baseDir, "scoutline-config"),
+      SCOUTLINE_ARTIFACTS_DIR: path.join(baseDir, "scoutline-artifacts"),
+      RELEASE_STUB_STATE: statePath,
+      RELEASE_STUB_LOG: logPath,
+      RELEASE_FIXTURE_ROOT: workDir,
+    };
+
+    return { baseDir, bareDir, workDir, env };
+  }
+
+  it("RELEASING.md documents lightweight tag creation with an explicit branch+tag push (not --follow-tags)", async () => {
+    const doc = await fs.readFile(REAL_RELEASING_MD, "utf8");
+    assert.match(doc, /\bmain\b/, "RELEASING.md must require main branch");
+    assert.match(doc, /git tag vX\.Y\.Z/, "RELEASING.md must create plain vX.Y.Z tag");
+    const pushBlockMatch = doc.match(/```bash\s+([^`]*git push[^`]*)\s+```/);
+    assert.ok(pushBlockMatch, "RELEASING.md must contain a git push code block");
+    const pushCmd = pushBlockMatch[1].trim();
+    assert.ok(!pushCmd.includes("--follow-tags"), `push command must not rely on --follow-tags: ${pushCmd}`);
+    assert.match(pushCmd, /\bmain\b/, "documented push must name main");
+    assert.match(pushCmd, /vX\.Y\.Z/, "documented push must name vX.Y.Z tag");
+  });
+
+  it("disposable bare-target dry-run pushes both main and the lightweight vX.Y.Z tag together", async () => {
+    const doc = await fs.readFile(REAL_RELEASING_MD, "utf8");
+    const pushCmd = doc.match(/```bash\s+([^`]*git push[^`]*)\s+```/)[1].trim();
+    const docArgs = pushCmd
+      .replace(/^git\s+/, "")
+      .replace(/origin/g, "target")
+      .replace(/vX\.Y\.Z/g, "v0.25.0")
+      .split(/\s+/);
+
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-bare-push-"));
+    try {
+      const bareDir = path.join(baseDir, "target.git");
+      const workDir = path.join(baseDir, "work");
+      const gitEnv = {
+        ...process.env,
+        HOME: path.join(baseDir, "home"),
+        TMPDIR: path.join(baseDir, "tmp"),
+        GIT_AUTHOR_NAME: "Test Releaser",
+        GIT_AUTHOR_EMAIL: "releaser@example.test",
+        GIT_COMMITTER_NAME: "Test Releaser",
+        GIT_COMMITTER_EMAIL: "releaser@example.test",
+      };
+      await fs.mkdir(gitEnv.HOME, { recursive: true });
+      await fs.mkdir(gitEnv.TMPDIR, { recursive: true });
+
+      assert.equal((await runCmd("git", ["init", "--bare", bareDir], { env: gitEnv })).code, 0);
+      assert.equal((await runCmd("git", ["init", "-b", "main", workDir], { env: gitEnv })).code, 0);
+      await fs.writeFile(path.join(workDir, "README.md"), "hello\n", "utf8");
+      assert.equal((await runCmd("git", ["-C", workDir, "add", "README.md"], { env: gitEnv })).code, 0);
+      assert.equal((await runCmd("git", ["-C", workDir, "commit", "-m", "release"], { env: gitEnv })).code, 0);
+      assert.equal((await runCmd("git", ["-C", workDir, "tag", "v0.25.0"], { env: gitEnv })).code, 0);
+      assert.equal(
+        (await runCmd("git", ["-C", workDir, "remote", "add", "target", bareDir], { env: gitEnv })).code,
+        0,
+      );
+
+      // Control: --follow-tags omits the lightweight tag
+      const followDry = await runCmd(
+        "git",
+        ["-C", workDir, "push", "--dry-run", "--porcelain", "--follow-tags", "target", "main"],
+        { env: gitEnv },
+      );
+      assert.equal(followDry.code, 0, followDry.stderr);
+      assert.match(followDry.stdout, /refs\/heads\/main/);
+      assert.doesNotMatch(followDry.stdout, /refs\/tags\/v0\.25\.0/);
+
+      // Documented command dry-run: lists both main and lightweight v0.25.0 tag
+      const pushIdx = docArgs.indexOf("push");
+      assert.notEqual(pushIdx, -1);
+      const dryRunArgs = [
+        "-C",
+        workDir,
+        ...docArgs.slice(0, pushIdx + 1),
+        "--dry-run",
+        "--porcelain",
+        ...docArgs.slice(pushIdx + 1),
+      ];
+      const docDry = await runCmd("git", dryRunArgs, { env: gitEnv });
+      assert.equal(docDry.code, 0, docDry.stderr);
+      assert.match(docDry.stdout, /refs\/heads\/main:refs\/heads\/main/);
+      assert.match(docDry.stdout, /refs\/tags\/v0\.25\.0:refs\/tags\/v0\.25\.0/);
+
+      // Verify bare target remained completely empty
+      const bareRefs = await runCmd("git", ["--git-dir", bareDir, "show-ref"], { env: gitEnv });
+      assert.equal(bareRefs.stdout.trim(), "");
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real git refuses feature branch, detached HEAD, and unreachable origin, while clean main --dry-run passes", async () => {
+    const fx = await createRealGitFixture();
+    try {
+      const before = await readRepoFiles(fx.workDir);
+
+      // Clean feature branch must fail before mutating
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "checkout", "-b", "feat/branch"], { env: fx.env })).code,
+        0,
+      );
+      const featRes = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0", "--dry-run"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.notEqual(featRes.code, 0);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+
+      // Detached HEAD must fail before mutating
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "checkout", "--detach", "main"], { env: fx.env })).code,
+        0,
+      );
+      const detachRes = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0", "--dry-run"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.notEqual(detachRes.code, 0);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+
+      // Clean main --dry-run with reachable bare origin must succeed and restore tree
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "checkout", "main"], { env: fx.env })).code,
+        0,
+      );
+      const okDry = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0", "--dry-run"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.equal(okDry.code, 0, `${okDry.stderr}\n${okDry.stdout}`);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+
+      // Unreachable origin causes real git ls-remote failure -> must fail before mutating
+      assert.equal(
+        (
+          await runCmd(
+            "git",
+            ["-C", fx.workDir, "remote", "set-url", "origin", path.join(fx.baseDir, "missing.git")],
+            { env: fx.env },
+          )
+        ).code,
+        0,
+      );
+      const badRemote = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.notEqual(badRemote.code, 0);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+});

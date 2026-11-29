@@ -79,6 +79,8 @@ export interface WatchRegistry {
   readonly targets: readonly WatchTarget[];
   /** Retired ids (default removal leaves the dir): ids are never reused. */
   readonly retiredIds?: readonly string[];
+  /** Retired targets whose requested purge has not completed. */
+  readonly pendingPurges?: readonly WatchTarget[];
 }
 
 /** Environment keys {@link resolveWatchDir} reads. */
@@ -279,7 +281,8 @@ function validateTargetRow(row: unknown, index: number): WatchTarget {
 function validateRegistry(candidate: {
   targets: readonly unknown[];
   retiredIds?: readonly unknown[];
-}): { targets: WatchTarget[]; retiredIds?: string[] } {
+  pendingPurges?: readonly unknown[];
+}): WatchRegistry {
   const targets = candidate.targets.map((row, index) => validateTargetRow(row, index));
   const retiredIds = candidate.retiredIds?.map((id, index) => {
     if (typeof id !== "string" || !TARGET_ID_PATTERN.test(id)) {
@@ -290,9 +293,17 @@ function validateRegistry(candidate: {
     }
     return id;
   });
+  const pendingPurges = candidate.pendingPurges?.map((row, index) => validateTargetRow(row, index));
+  if (pendingPurges?.some((target, index) =>
+    !retiredIds?.includes(target.id) || targets.some((live) => live.id === target.id) ||
+    pendingPurges.findIndex((pending) => pending.id === target.id) !== index
+  )) {
+    throw new ValidationError("watch targets.json has invalid pending purges.");
+  }
   return {
     targets,
     ...(retiredIds !== undefined ? { retiredIds } : {}),
+    ...(pendingPurges !== undefined ? { pendingPurges } : {}),
   };
 }
 
@@ -318,19 +329,20 @@ async function readRegistry(root: string): Promise<WatchRegistry> {
       "Fix or remove the file in the watch directory.",
     );
   }
-  const candidate = parsed as { targets?: unknown; retiredIds?: unknown };
+  const candidate = parsed as { targets?: unknown; retiredIds?: unknown; pendingPurges?: unknown };
   if (
     typeof candidate !== "object" ||
     candidate === null ||
     !Array.isArray(candidate.targets) ||
-    (candidate.retiredIds !== undefined && !Array.isArray(candidate.retiredIds))
+    (candidate.retiredIds !== undefined && !Array.isArray(candidate.retiredIds)) ||
+    (candidate.pendingPurges !== undefined && !Array.isArray(candidate.pendingPurges))
   ) {
     throw new ValidationError(
       "watch targets.json has an unrecognized shape",
       'Expected {"targets":[...]} — fix or remove the file in the watch directory.',
     );
   }
-  return validateRegistry(candidate as { targets: readonly unknown[]; retiredIds?: readonly unknown[] });
+  return validateRegistry(candidate as { targets: readonly unknown[]; retiredIds?: readonly unknown[]; pendingPurges?: readonly unknown[] });
 }
 
 async function writeRegistry(root: string, registry: WatchRegistry): Promise<void> {
@@ -430,6 +442,7 @@ export async function addTarget(
         ...(registry.retiredIds !== undefined
           ? { retiredIds: registry.retiredIds }
           : {}),
+        ...(registry.pendingPurges !== undefined ? { pendingPurges: registry.pendingPurges } : {}),
       });
       return target;
     },
@@ -506,14 +519,27 @@ export async function removeTarget(
     REGISTRY_LOCK,
     async () => {
       const registry = await readRegistry(root);
-      const target =
-        registry.targets.find((candidate) => candidate.id === ref) ??
+      const liveById = registry.targets.find((candidate) => candidate.id === ref);
+      const pending = options.purge
+        ? registry.pendingPurges?.find((candidate) => candidate.id === ref)
+        : undefined;
+      // A retired ID identifies only its pending purge, never a new target
+      // whose name happens to equal that ID, including after cleanup finishes.
+      if (options.purge && !liveById && !pending && registry.retiredIds?.includes(ref)) {
+        throw unknownTargetError(ref);
+      }
+      const target = liveById ?? pending ??
         registry.targets.find((candidate) => candidate.name === ref);
       if (!target) throw unknownTargetError(ref);
-      await writeRegistry(root, {
-        targets: registry.targets.filter((candidate) => candidate.id !== target.id),
-        retiredIds: [...(registry.retiredIds ?? []), target.id],
-      });
+      if (!pending) {
+        await writeRegistry(root, {
+          targets: registry.targets.filter((candidate) => candidate.id !== target.id),
+          retiredIds: [...(registry.retiredIds ?? []), target.id],
+          ...(options.purge || registry.pendingPurges !== undefined
+            ? { pendingPurges: [...(registry.pendingPurges ?? []), ...(options.purge ? [target] : [])] }
+            : {}),
+        });
+      }
       if (options.purge) {
         // Serialize with the tick lock (watch-tick-<id>) AND the store's
         // append lock (watch-target-<id>): rm only after every in-flight
@@ -561,6 +587,11 @@ export async function removeTarget(
           }, lockOpts);
         await withAsyncFileLock(targetDir, "watch-tick-" + target.id, rmContents, lockOpts);
         await fs.rm(targetDir, { recursive: true, force: true });
+        const retired = await readRegistry(root);
+        await writeRegistry(root, {
+          ...retired,
+          pendingPurges: (retired.pendingPurges ?? []).filter((candidate) => candidate.id !== target.id),
+        });
       }
       return target;
     },

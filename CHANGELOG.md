@@ -62,6 +62,8 @@
 
 - **Fact monitoring:** A cancelled tick stops waiting for a pending validation check and leaves the stored state unchanged. Tick timestamps consistently use the configured clock.
 
+- **Watch purge recovery (#368):** If evidence deletion fails after a target is retired, retry `watch remove <original-id> --purge` after correcting the error. The retired target remains unavailable to ticks while cleanup is pending.
+
 - **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
 
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.

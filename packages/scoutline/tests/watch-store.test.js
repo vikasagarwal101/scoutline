@@ -214,6 +214,40 @@ describe("registry CRUD", () => {
         });
     });
 
+    it("validates pending purges and accepts legacy registries", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/", now: NOW_1 });
+            const file = path.join(root, WATCH_REGISTRY_FILENAME);
+            const legacy = JSON.parse(await fs.readFile(file, "utf8"));
+            assert.equal(legacy.pendingPurges, undefined);
+            assert.equal((await listTargets(root)).length, 1);
+            const invalid = [
+                { targets: [], retiredIds: [target.id], pendingPurges: [target, target] },
+                { targets: [], retiredIds: [target.id], pendingPurges: [{ ...target, id: "../escape" }] },
+                { targets: [], retiredIds: [], pendingPurges: [target] },
+                { targets: [target], retiredIds: [target.id], pendingPurges: [target] },
+                { targets: [], pendingPurges: {} },
+            ];
+            for (const registry of invalid) {
+                await fs.writeFile(file, JSON.stringify(registry));
+                await assert.rejects(listTargets(root), ValidationError);
+            }
+        });
+    });
+
+    it("finishes a pending purge whose evidence directory is already absent", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/", now: NOW_1 });
+            const file = path.join(root, WATCH_REGISTRY_FILENAME);
+            await fs.writeFile(file, JSON.stringify({ targets: [], retiredIds: [target.id], pendingPurges: [target] }));
+            assert.equal((await removeTarget(root, target.id, { purge: true })).id, target.id);
+            const registry = JSON.parse(await fs.readFile(file, "utf8"));
+            assert.deepEqual(registry.pendingPurges, []);
+            assert.deepEqual(registry.retiredIds, [target.id]);
+            await assert.rejects(fs.access(path.join(root, target.id)), { code: "ENOENT" });
+        });
+    });
+
     it("removeTarget resolves by exact id, else by exact name; unknown → ValidationError naming what was requested", async (t) => {
         await withTempDir(t, async (root) => {
             const added = await addTarget(root, { url: "https://example.com/", name: "docs", now: NOW_1 });

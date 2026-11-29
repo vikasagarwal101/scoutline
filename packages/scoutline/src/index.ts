@@ -3819,6 +3819,7 @@ async function handleCall(
   args: string[],
   outputMode: OutputMode,
   deps: HandlerDependencies,
+  hasBareDryRun: boolean,
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
 
@@ -3836,7 +3837,7 @@ async function handleCall(
           json: flags.json as string,
           file: flags.file as string,
           stdin: flags.stdin === true,
-          dryRun: flags["dry-run"] === true,
+          dryRun: hasBareDryRun || flags["dry-run"] === true,
           enableVision: flags.vision !== false,
           env: deps.env,
         },
@@ -6910,12 +6911,18 @@ export async function main(
   while (args.some((arg) => normalizeEqualsFormFlags([arg]).includes(rawCallMarker))) {
     rawCallMarker += "-";
   }
+  let rawCallBareMarker = `${rawCallMarker}-bare`;
+  while (args.some((arg) => normalizeEqualsFormFlags([arg]).includes(rawCallBareMarker))) {
+    rawCallBareMarker += "-";
+  }
   const normalizeWithOrigins = (preserveUnregister: boolean, preserveRawCall = false) => {
     const tokens: string[] = [];
     const separatedFormatOptions = new Set<number>();
-    for (const arg of args) {
+    for (const [index, arg] of args.entries()) {
       if (arg === "--output-format" || arg === "-O") separatedFormatOptions.add(tokens.length);
-      tokens.push(...(preserveRawCall && arg.startsWith("--dry-run=")
+      tokens.push(...(preserveRawCall && arg === "--dry-run"
+        ? [args[index + 1] !== undefined && !args[index + 1]!.startsWith("-") ? rawCallMarker : rawCallBareMarker]
+        : preserveRawCall && arg.startsWith("--dry-run=")
         ? [rawCallMarker]
         : preserveUnregister && arg.startsWith("--unregister=") && arg.length > "--unregister=".length
         ? [arg]
@@ -6933,7 +6940,7 @@ export async function main(
     // equals-form semantics. A unique marker distinguishes a real argv
     // token from identical text produced by splitting another option.
     let rawCallExtracted: ReturnType<typeof extractGlobalOptions> | undefined;
-    if (args.some((arg) => arg.startsWith("--dry-run="))) {
+    if (args.some((arg) => arg === "--dry-run" || arg.startsWith("--dry-run="))) {
       const aligned = normalizeWithOrigins(false, true);
       try {
         const candidate = extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions);
@@ -7088,15 +7095,14 @@ export async function main(
   }
 
   const command = effectiveRest[0] ?? "";
-  const commandArgs = effectiveRest.slice(1);
+  const rawCommandArgs = effectiveRest.slice(1);
+  const commandArgs = command === "call"
+    ? rawCommandArgs.filter((arg) => arg !== rawCallBareMarker)
+    : rawCommandArgs;
 
-  // Check every occurrence before registration/config work: parseArgs
-  // retains only the last one, and must not hide an earlier value.
-  if (command === "call" && (
-    commandArgs.includes(rawCallMarker) ||
-    collectLongFlagValues(commandArgs, "dry-run").some((value) => value !== true)
-  )) {
-    if (isCommandHelpInvocation(commandArgs)) {
+  // Reject any valued occurrence before registration/config work.
+  if (command === "call" && rawCommandArgs.includes(rawCallMarker)) {
+    if (isCommandHelpInvocation(commandArgs) && (args.includes("--help") || args.includes("-h"))) {
       invocation.writeStdout(CALL_HELP);
       return 0;
     }
@@ -8310,7 +8316,7 @@ export async function main(
         break;
       case "call":
         commandRecognized = true;
-        exitCode = await handleCall(commandArgs, outputMode, handlerDepsWithSelection);
+        exitCode = await handleCall(commandArgs, outputMode, handlerDepsWithSelection, rawCommandArgs.includes(rawCallBareMarker));
         break;
       case "doctor":
         commandRecognized = true;

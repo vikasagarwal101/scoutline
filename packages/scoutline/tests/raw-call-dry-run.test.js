@@ -22,11 +22,13 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
   };
   ZaiMcpClient.prototype.close = async () => {};
 
-  async function run(args, strict = false) {
+  async function run(args, strict = false, badConfig = false) {
     resolved.length = 0;
     invoked.length = 0;
     const stdout = [];
     const stderr = [];
+    let registrationChecks = 0;
+    let configLoads = 0;
     const invocation = {
       stdoutIsTTY: false, stdinIsTTY: true,
       readStdin: async () => "", writeStdout: (v) => stdout.push(v),
@@ -36,9 +38,15 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
     const code = await main(args, hermeticMainDeps({
       invocation, env: strict ? { SCOUTLINE_STRICT_FLAGS: "1" } : {},
       now: () => 0,
+      agentRegistrationCheck: async () => { registrationChecks += 1; },
+      loadScoutlineConfig: async () => {
+        configLoads += 1;
+        if (badConfig) throw new Error("synthetic config failure");
+        return { version: 1, providers: {} };
+      },
     }));
     return { code, stdout: stdout.join(""), stderr: stderr.join(""),
-      resolved: [...resolved], invoked: [...invoked] };
+      resolved: [...resolved], invoked: [...invoked], registrationChecks, configLoads };
   }
 
   try {
@@ -48,9 +56,11 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
         ["--dry-run=--output-format"], ["--dry-run=--provider"],
         ["--dry-run", "false", "--dry-run"]]) {
         await t.test(`reject ${JSON.stringify(flags)} strict=${strict}`, async () => {
-          const result = await run(["call", "synthetic.tool", ...flags], strict);
+          const result = await run(["call", "synthetic.tool", ...flags], strict, true);
           assert.notEqual(result.code, 0, JSON.stringify({ strict, flags, result }));
           assert.equal(JSON.parse(result.stderr).code, "VALIDATION_ERROR");
+          assert.equal(result.registrationChecks, 0);
+          assert.equal(result.configLoads, 0);
           assert.deepEqual(result.resolved, []);
           assert.deepEqual(result.invoked, []);
         });
@@ -63,6 +73,8 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
       assert.deepEqual(preview.invoked, []);
       const normal = await run(["call", "synthetic.tool", "--json", '{"x":1}'], strict);
       assert.equal(normal.code, 0);
+      assert.equal(normal.registrationChecks, 1);
+      assert.equal(normal.configLoads, 1);
       assert.deepEqual(normal.resolved, ["synthetic.tool"]);
       assert.deepEqual(normal.invoked, [{ name: "synthetic.resolved", args: { x: 1 } }]);
       const help = await run(["call", "--help"], strict);

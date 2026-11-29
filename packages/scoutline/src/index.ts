@@ -3822,21 +3822,7 @@ async function handleCall(
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
 
-  if (flags.help || flags.h) {
-    deps.invocation.writeStdout(CALL_HELP);
-    return 0;
-  }
-
-  // Check every occurrence: parseArgs retains only the last value, so a
-  // later bare flag must not hide an earlier valued safety flag.
-  if (collectLongFlagValues(args, "dry-run").some((value) => value !== true)) {
-    throw new ValidationError(
-      "--dry-run is a boolean flag and takes no value",
-      "Pass the bare --dry-run to enable it, or omit it.",
-    );
-  }
-
-  if (positional.length === 0) {
+  if (flags.help || flags.h || positional.length === 0) {
     deps.invocation.writeStdout(CALL_HELP);
     return 0;
   }
@@ -7104,7 +7090,12 @@ export async function main(
   const command = effectiveRest[0] ?? "";
   const commandArgs = effectiveRest.slice(1);
 
-  if (command === "call" && commandArgs.includes(rawCallMarker)) {
+  // Check every occurrence before registration/config work: parseArgs
+  // retains only the last one, and must not hide an earlier value.
+  if (command === "call" && (
+    commandArgs.includes(rawCallMarker) ||
+    collectLongFlagValues(commandArgs, "dry-run").some((value) => value !== true)
+  )) {
     if (isCommandHelpInvocation(commandArgs)) {
       invocation.writeStdout(CALL_HELP);
       return 0;

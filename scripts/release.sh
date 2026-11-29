@@ -96,7 +96,12 @@ PUSH_IDX=0
 while IFS= read -r PUSH_URL; do
   [ -n "$PUSH_URL" ] || continue
   PUSH_IDX=$((PUSH_IDX + 1))
-  REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags "$PUSH_URL" "refs/tags/v$VERSION" 2>/dev/null)" || {
+  REMOTE_TAGS="$(
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="remote.__scoutline_push_probe.url" \
+    GIT_CONFIG_VALUE_0="$PUSH_URL" \
+    git -C "$ROOT" ls-remote --tags __scoutline_push_probe "refs/tags/v$VERSION" 2>/dev/null
+  )" || {
     echo "failed to query remote tags on origin (push destination #$PUSH_IDX)" >&2
     exit 1
   }

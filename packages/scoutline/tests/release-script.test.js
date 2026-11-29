@@ -196,7 +196,11 @@ if (sub === "tag") {
 
 if (sub === "ls-remote") {
   if (failOn === "ls-remote") fail("fatal: could not read from remote repository");
-  const target = args[args.length - 2] || "";
+  const rawTarget = args[args.length - 2] || "";
+  const target =
+    rawTarget === "__scoutline_push_probe"
+      ? process.env.GIT_CONFIG_VALUE_0 || ""
+      : rawTarget;
   const refArg = args[args.length - 1] || "";
   const table = (state.remoteTagsByTarget && state.remoteTagsByTarget[target]) || state.remoteTags || {};
   const matches = Object.entries(table).filter(([ref]) => {
@@ -550,6 +554,15 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         }
         const after = await readRepoFiles(fx.repoDir);
         const calls = await readCalls(fx.logPath);
+        if (tc.forbiddenErr) {
+          for (const c of calls) {
+            assert.doesNotMatch(
+              c.args.join(" "),
+              tc.forbiddenErr,
+              `secret must not appear in process args for ${tc.name}`,
+            );
+          }
+        }
         assertNoMutationOrSideEffects(before, after, calls);
       } finally {
         await fs.rm(fx.baseDir, { recursive: true, force: true });

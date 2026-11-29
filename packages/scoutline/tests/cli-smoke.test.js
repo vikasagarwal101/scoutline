@@ -34,7 +34,7 @@ describe("scoutline executable smoke", () => {
       writeFileSync(path.join(dist, "node-command-invocation-adapter.js"),
         "export function createNodeCommandInvocationAdapter() { return { setExitCode() {} }; }");
       for (const tempRoot of [root, `${root}/.`]) {
-        const env = { ...process.env, TMPDIR: tempRoot };
+        const env = { ...process.env, TMPDIR: tempRoot, TEMP: tempRoot, TMP: tempRoot };
         delete env.NODE_TEST_CONTEXT;
         const result = spawnSync(process.execPath,
           ["--test", "--test-name-pattern=load failure", fileURLToPath(import.meta.url)],

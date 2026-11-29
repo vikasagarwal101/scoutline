@@ -348,6 +348,19 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     assert.equal(topHelpRun.stderr, "");
     assert.match(topHelpRun.stdout, /Usage:/);
     await assertSnapshotByteIdentical(topHelpFixture.snapshot, "top-level help with attached unregister");
+
+    const searchHelpFixture = await setupRegisteredFixture(t);
+    const searchHelpRun = await runProcess(
+      ["search", "--unregister=--output-format", "--provider", "--output-format", "json", "--help"],
+      {
+        configDir: searchHelpFixture.configRoot,
+        env: { HOME: searchHelpFixture.home },
+      },
+    );
+    assert.equal(searchHelpRun.code, 0, `search help must succeed (stderr=${searchHelpRun.stderr})`);
+    assert.equal(searchHelpRun.stderr, "");
+    assert.match(searchHelpRun.stdout, /--count/);
+    await assertSnapshotByteIdentical(searchHelpFixture.snapshot, "non-init command help with attached unregister");
   });
 
   it("preserves bare init --unregister reversal and empty-equals init --unregister= normalization", async (t) => {

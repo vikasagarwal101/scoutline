@@ -6893,20 +6893,23 @@ export async function main(
       (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
     );
     const firstRest = extracted.rest[0];
-    initAlignedRest =
-      hasValuedEqualsUnregisterInArgs &&
-      firstRest !== "--help" &&
-      firstRest !== "-h" &&
-      firstRest !== "--version" &&
-      firstRest !== "-v"
-        ? extractGlobalOptions(
-            args.flatMap((arg) =>
-              arg.startsWith("--unregister=") && arg.length > "--unregister=".length
-                ? [arg]
-                : normalizeEqualsFormFlags([arg]),
-            ),
-          ).rest
-        : extracted.rest;
+    const buildArgsForInit = () =>
+      args.flatMap((arg) =>
+        arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+          ? [arg]
+          : normalizeEqualsFormFlags([arg]),
+      );
+    if (hasValuedEqualsUnregisterInArgs && firstRest === "init") {
+      initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+    } else if (hasValuedEqualsUnregisterInArgs && extracted.rest.includes("init")) {
+      try {
+        initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+      } catch {
+        initAlignedRest = extracted.rest;
+      }
+    } else {
+      initAlignedRest = extracted.rest;
+    }
   } catch (error) {
     invocation.writeStderr(
       formatErrorOutput(error, bestEffortOutputMode(normalizedArgs, invocation), envSecrets),

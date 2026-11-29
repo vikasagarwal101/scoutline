@@ -346,3 +346,112 @@ test("local consumption and failed refresh do not advance the successful cadence
   const snapshot = (await store.read()).quota.tavily;
   assert.equal(snapshot.lastProviderObservedAt, 800); assert.equal(snapshot.decrementedSinceObserved.search, 2);
 });
+
+test("sequential cross-owner consumption at the same millisecond is retained", async () => {
+  const { createInMemoryQuotaStore } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const store = createInMemoryQuotaStore({ version: 1, quota: { tavily: { observedAt: 1000, credentialFingerprint: a, categories: [] } } });
+  await store.writeConsumption("tavily", { category: "search", unit: "requests", amount: { kind: "exact", value: 1 } }, 1000, b);
+  const actual = (await store.read()).quota.tavily;
+  assert.equal(actual.credentialFingerprint, b); assert.equal(actual.decrementedSinceObserved.search, 1);
+});
+
+test("a refresh cannot overwrite a different owner recorded at its start millisecond", async () => {
+  const { createInMemoryQuotaStore, refreshQuotaSnapshots } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const store = createInMemoryQuotaStore({ version: 1, quota: { tavily: { observedAt: 900, credentialFingerprint: a, categories: [] } } });
+  let clock = 1000;
+  const descriptor = { id: "tavily", isConfigured: () => true, capabilities: () => new Set(["quota"]), create: () => ({ quota: { invoke: async () => {
+    await store.writeConsumption("tavily", { category: "search", unit: "requests", amount: { kind: "exact", value: 1 } }, 1000, b);
+    clock = 1001; return { categories: [] };
+  } } }) };
+  await refreshQuotaSnapshots({ descriptors: [descriptor], env: { TAVILY_API_KEY: "synthetic-account-a" }, store, force: true, now: () => clock });
+  const actual = (await store.read()).quota.tavily;
+  assert.equal(actual.credentialFingerprint, b); assert.equal(actual.decrementedSinceObserved.search, 1);
+});
+
+test("a delayed Brave harvest cannot replace a newer different-owner observation", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises"); const { tmpdir } = await import("node:os"); const { join } = await import("node:path");
+  const { createBraveDescriptor } = await import("../dist/providers/brave/adapter.js");
+  const { createDefaultQuotaStore } = await import("../dist/lib/quota-store.js");
+  const dir = await mkdtemp(join(tmpdir(), "brave-owner-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const previous = process.env.SCOUTLINE_CONFIG_DIR, realNow = Date.now; let clock = 1000;
+  process.env.SCOUTLINE_CONFIG_DIR = dir; Date.now = () => clock;
+  try {
+    let release, entered; const arrived = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
+    const descriptor = createBraveDescriptor({ transport: { fetch: async () => { entered(); await gate; return Response.json({ web: { results: [] } }, { headers: { "X-RateLimit-Limit": "10", "X-RateLimit-Policy": "10;w=86400", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "100" } }); } } });
+    const task = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a" } }).search.invoke({ query: "synthetic" });
+    await arrived; const store = createDefaultQuotaStore({ filePath: join(dir, "state.json") });
+    const b = fingerprint("synthetic-account-b"); clock = 1001;
+    await store.writeObserved("brave", { observedAt: clock, credentialFingerprint: b, categories: [{ name: "daily", unit: "requests", current: { used: 2, limit: 10 } }] });
+    clock = 1002; release(); await task;
+    const snapshot = (await store.read()).quota.brave;
+    assert.equal(snapshot.credentialFingerprint, b); assert.equal(snapshot.observedAt, 1001); assert.equal(snapshot.categories[0].current.used, 2);
+    let release2, entered2; const arrived2 = new Promise(resolve => { entered2 = resolve; }); const gate2 = new Promise(resolve => { release2 = resolve; });
+    const descriptor2 = createBraveDescriptor({ transport: { fetch: async () => { entered2(); await gate2; return Response.json({ web: { results: [] } }, { headers: { "X-RateLimit-Limit": "10", "X-RateLimit-Policy": "10;w=86400", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "100" } }); } } });
+    const task2 = descriptor2.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a" } }).search.invoke({ query: "synthetic" });
+    await arrived2; clock = 1003;
+    await store.writeConsumption("brave", { category: "daily", unit: "requests", amount: { kind: "exact", value: 1 } }, clock, b);
+    clock = 1004; release2(); await task2;
+    const after = (await store.read()).quota.brave;
+    assert.equal(after.credentialFingerprint, b); assert.equal(after.observedAt, 1001);
+    assert.equal(after.decrementedSinceObserved.daily, 1); assert.equal(after.lastProviderObservedAt, 1004);
+
+  } finally { Date.now = realNow; if (previous === undefined) delete process.env.SCOUTLINE_CONFIG_DIR; else process.env.SCOUTLINE_CONFIG_DIR = previous; }
+});
+
+test("a same-millisecond forced refresh replaces an unchanged prior owner", async () => {
+  const { createInMemoryQuotaStore, refreshQuotaSnapshots } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const store = createInMemoryQuotaStore({ version: 1, quota: { tavily: { observedAt: 1000, credentialFingerprint: a, categories: [] } } });
+  const descriptor = { id: "tavily", isConfigured: () => true, capabilities: () => new Set(["quota"]), create: () => ({ quota: { invoke: async () => ({ categories: [{ name: "search", unit: "requests", current: { used: 1, limit: 10 } }] }) } }) };
+  await refreshQuotaSnapshots({ descriptors: [descriptor], env: { TAVILY_API_KEY: "synthetic-account-b" }, store, force: true, now: () => 1000 });
+  const actual = (await store.read()).quota.tavily;
+  assert.equal(actual.credentialFingerprint, b); assert.equal(actual.categories[0].current.used, 1);
+});
+
+test("legacy and missing snapshots gain ordering versions on the first write", async () => {
+  const { createInMemoryQuotaStore, quotaObservationToken } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  for (const initial of [{ version: 1, quota: {} }, { version: 1, quota: { tavily: { observedAt: 1, categories: [] } } }]) {
+    const store = createInMemoryQuotaStore(initial);
+    const token = quotaObservationToken(await store.read(), "tavily");
+    await store.writeConsumption("tavily", { category: "search", unit: "requests", amount: { kind: "exact", value: 1 } }, 1000, b);
+    await store.writeObserved("tavily", { observedAt: 1000, credentialFingerprint: a, categories: [] }, 1000, token);
+    const snapshot = (await store.read()).quota.tavily;
+    assert.equal(snapshot.credentialFingerprint, b); assert.equal(snapshot.decrementedSinceObserved.search, 1);
+    assert.match(snapshot.snapshotVersion, /^[0-9a-f-]{36}$/);
+  }
+});
+
+test("cadence-only publication does not change a captured provider-state version", async () => {
+  const { createInMemoryQuotaStore, quotaObservationToken } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const store = createInMemoryQuotaStore();
+  await store.writeConsumption("tavily", { category: "search", unit: "requests", amount: { kind: "exact", value: 1 } }, 1000, b);
+  const before = quotaObservationToken(await store.read(), "tavily");
+  await store.writeObserved("tavily", { observedAt: 1001, credentialFingerprint: a, categories: [] }, 999, { present: false });
+  const after = quotaObservationToken(await store.read(), "tavily");
+  assert.deepEqual(after, before);
+  await store.writeObserved("tavily", { observedAt: 1002, credentialFingerprint: a, categories: [] }, 1001, before);
+  assert.equal((await store.read()).quota.tavily.credentialFingerprint, a);
+});
+
+test("a live quota fallback cannot publish over a newer different-owner consumption", async () => {
+  const { createInMemoryQuotaStore } = await import("../dist/lib/quota-store.js");
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const store = createInMemoryQuotaStore({ version: 1, quota: { tavily: { observedAt: 1, credentialFingerprint: a, categories: [] } } });
+  let entered, release; const arrived = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
+  const descriptor = { id: "tavily", isConfigured: () => true, capabilities: () => new Set(["quota"]), create: () => ({ quota: { invoke: async () => {
+    entered(); await gate; return { provider: "tavily", status: "ok", categories: [] };
+  } } }) };
+  const task = buildQuotaDashboard({ allProviders: false, effectiveProvider: "tavily", descriptors: [descriptor], env: { TAVILY_API_KEY: "synthetic-account-a" }, sleep: async () => {}, random: () => 0, now: () => 1000, thresholdMs: 100,
+    quotaSnapshot: await store.read(), quotaStore: store });
+  await arrived;
+  await store.writeConsumption("tavily", { category: "search", unit: "requests", amount: { kind: "exact", value: 1 } }, 1000, b);
+  release(); const dashboard = await task;
+  assert.equal(dashboard.providers[0].quotaSource.source, "live");
+  const snapshot = (await store.read()).quota.tavily;
+  assert.equal(snapshot.credentialFingerprint, b); assert.equal(snapshot.observedAt, 0);
+  assert.equal(snapshot.decrementedSinceObserved.search, 1);
+});

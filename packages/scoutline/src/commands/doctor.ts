@@ -105,7 +105,8 @@ export interface DoctorDiagnosticsDependencies {
    * Optional quota snapshot for the per-Provider `quota` summary
    * (PB-T5 — Plan B). When supplied, each Provider entry embeds a
    * `{ source, observedAt?, authoritative }` summary derived from its
-   * snapshot entry. When omitted, the `quota` field is omitted on
+   * snapshot entry only when its owner matches the effective credential.
+   * Unowned and mismatched entries are ignored. When omitted, the `quota` field is omitted on
    * every entry (backward-compatible with pre-PB-T5 callers). Doctor
    * NEVER live-probes quota — it only reads the snapshot; the live
    * probe belongs to the `quota` command. Under `--no-tools` the

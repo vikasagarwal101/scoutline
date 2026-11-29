@@ -35,11 +35,12 @@ test("compiled quota isolates stored and environment account ownership", async (
     const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, SCOUTLINE_CONFIG_DIR: home,
       SCOUTLINE_CACHE_DIR: join(home, "cache"), SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
       TEST_TRAFFIC: join(home, "traffic.log"), TEST_ACCOUNT: account, TEST_FAIL: fail ? "1" : "0", ...(account === "b" ? { TAVILY_API_KEY: "synthetic-account-b" } : {}) };
-    return execute(process.execPath, ["--import", preload, bin, ...args], { env }).catch(error => error);
+    return execute(process.execPath, ["--import", preload, bin, ...args], { env })
+      .then(result => ({ ...result, code: 0 })).catch(error => error);
   }
   const old = await setup("old"), empty = await setup("empty");
   const seeded = await run(old, ["quota", "--provider", "tavily"], "a");
-  assert.equal(seeded.code ?? 0, 0, seeded.stderr);
+  assert.equal(seeded.code, 0, seeded.stderr);
   const before = await readFile(join(old, "state.json"), "utf8");
   assert.ok(!before.includes("synthetic-account-a"));
   const mismatch = await run(old, ["quota", "--provider", "tavily"], "b", true);
@@ -62,17 +63,17 @@ test("compiled quota isolates stored and environment account ownership", async (
   assert.equal(tavily.availability, baseline.availability);
   assert.deepEqual(tavily.quota, baseline.quota);
   const same = await run(old, ["quota", "--provider", "tavily"], "a", true);
-  assert.equal(same.code ?? 0, 0, same.stderr);
+  assert.equal(same.code, 0, same.stderr);
   assert.equal(JSON.parse(same.stdout).providers[0].quotaSource.source, "snapshot");
   const healthy = await run(old, ["quota", "--provider", "tavily"], "b");
-  assert.equal(healthy.code ?? 0, 0, healthy.stderr);
+  assert.equal(healthy.code, 0, healthy.stderr);
   assert.equal(JSON.parse(healthy.stdout).providers[0].categories.find(c => c.name === "requests").current.used, 9);
   assert.ok(!(await readFile(join(old, "state.json"), "utf8")).includes("synthetic-account-b"));
   const cadence = await setup("cadence");
-  assert.equal((await run(cadence, ["quota", "--provider", "tavily"], "a")).code ?? 0, 0);
+  assert.equal((await run(cadence, ["quota", "--provider", "tavily"], "a")).code, 0);
   const priorCalls = await readFile(join(cadence, "traffic.log"), "utf8");
   const searched = await run(cadence, ["search", "synthetic", "--provider", "tavily", "--no-cache"], "b");
-  assert.equal(searched.code ?? 0, 0, searched.stderr);
+  assert.equal(searched.code, 0, searched.stderr);
   const calls = (await readFile(join(cadence, "traffic.log"), "utf8")).slice(priorCalls.length).trim().split("\n");
   assert.deepEqual(calls, ["/search"], "fresh A observation suppresses only the automatic B refresh");
   const pending = JSON.parse(await readFile(join(cadence, "state.json"), "utf8")).quota.tavily;

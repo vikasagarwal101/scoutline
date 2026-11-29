@@ -41,6 +41,7 @@ import { compareAvailabilityRows } from "../lib/availability.js";
 import {
   DEFAULT_QUOTA_STALE_THRESHOLD_MS,
   isQuotaSnapshotStale,
+  quotaObservationToken,
   type ProviderQuotaSnapshot,
   type QuotaState,
   type QuotaStore,
@@ -206,18 +207,29 @@ async function resolveQuotaRow(
 
   // Step 3 — live probe (snapshot disabled, stale, missing, or corrupt).
   try {
+    // Capture the store version immediately before admission. Failure to
+    // read leaves the live result usable but prevents an unsafe write.
+    let token: ReturnType<typeof quotaObservationToken> | undefined;
+    if (snapshotEnabled && deps.quotaStore) {
+      try {
+        token = quotaObservationToken(await deps.quotaStore.read(), descriptor.id);
+      } catch {
+        // The live result remains usable without persistence.
+      }
+    }
+    const startedAt = Date.now();
     const success = await invokeProviderQuota(descriptor, env, deps.sleep, deps.random);
     // Awaited write-through so the next dashboard reflects fresh data.
     // Only attempted when the snapshot path is enabled (pre-PB-T5
     // callers that did not inject a snapshot have no store contract
     // either — write-through would surprise them).
-    if (snapshotEnabled && deps.quotaStore) {
+    if (snapshotEnabled && deps.quotaStore && token) {
       try {
         await deps.quotaStore.writeObserved(descriptor.id, {
           observedAt: now,
           credentialFingerprint: quotaCredentialFingerprint(descriptor, env),
           categories: success.categories,
-        });
+        }, startedAt, token);
       } catch {
         // Best-effort: a store write failure does not turn a
         // successful live probe into a dashboard failure. The

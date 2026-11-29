@@ -1,0 +1,215 @@
+/**
+ * Compiled-CLI regression for the Firecrawl crawl create lock (#334).
+ *
+ * `crawl --provider firecrawl` resumes a persisted running job and runs
+ * list-active → create → persist behind a per-request file lock, so two
+ * identical invocations do not both POST (and pay for) a job. The waiter
+ * read its state file BEFORE waiting. Admitted, it went straight to the
+ * active list, which can leave out a job created moments earlier, and
+ * created a second one.
+ *
+ * Each row runs the built `bin/scoutline.js` twice over the fake transport
+ * in `./helpers/firecrawl-crawl-lock-transport.mjs`. Both processes share
+ * one disposable cache root, which holds the crawl state and the create
+ * lock. Every other store is separate: HOME, config (so watch and
+ * investigation records), artifacts and history.
+ *
+ * The rows advance on ledger lines, never on a timer. The creator is held
+ * inside its lock until the other process has been refused the lock, and no
+ * job completes until both have polled. The last row drops the job on the
+ * server side, so two runs that resumed it both recreate it under the lock.
+ */
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const TESTS = join(dirname(fileURLToPath(import.meta.url)), "..");
+const BIN = join(TESTS, "bin", "scoutline.js");
+const TRANSPORT = join(TESTS, "tests", "helpers", "firecrawl-crawl-lock-transport.mjs");
+const ARGS = ["crawl", "https://offline.test", "--provider", "firecrawl", "--no-fallback", "--no-cache", "--depth", "2", "--limit", "3"];
+
+const SCRATCH = await mkdtemp(join(tmpdir(), "scoutline-crawl-lock-"));
+after(() => rm(SCRATCH, { recursive: true, force: true }));
+
+/** Two compiled crawls over one shared fake server and one shared cache root. */
+async function openPair(t) {
+  const root = await mkdtemp(join(SCRATCH, "pair-"));
+  const ledger = join(root, "ledger");
+  await writeFile(ledger, "");
+  const children = new Map();
+  const stderrOf = {};
+  t.after(() => children.forEach((child) => child.kill()));
+  const lines = async () => (await readFile(ledger, "utf8")).split("\n").filter(Boolean);
+  const report = async () => `ledger:\n${(await lines()).join("\n")}\nstderr:\n${Object.values(stderrOf).join("")}`;
+  return {
+    root,
+    lines,
+    /** One crawl. Resolves to `{ code, stdout, stderr }`. `hold` leaves its
+     *  create POST unanswered until `release`; `active` selects what
+     *  `/crawl/active` lists. */
+    start(role, { hold = false, active = "empty" } = {}) {
+      const home = join(root, `home-${role}`);
+      const env = {
+        PATH: process.env.PATH, HOME: home, TMPDIR: home, LANG: "C.UTF-8",
+        SCOUTLINE_CONFIG_DIR: join(home, "config"),
+        SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
+        SCOUTLINE_CACHE_DIR: join(root, "cache"),
+        FIRECRAWL_API_KEY: "synthetic-firecrawl",
+        FIRECRAWL_CRAWL_POLL_INTERVAL_MS: "25",
+        SCOUTLINE_TEST_ROOT: root,
+        SCOUTLINE_TEST_LEDGER: ledger,
+        SCOUTLINE_TEST_ROLE: role,
+        SCOUTLINE_TEST_ACTIVE: active,
+        ...(hold ? { SCOUTLINE_TEST_HOLD: "1" } : {}),
+      };
+      return mkdir(home).then(() => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--import", TRANSPORT, BIN, ...ARGS], { env, stdio: ["ignore", "pipe", "pipe"] });
+        children.set(role, child);
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => { stdout += chunk; });
+        child.stderr.on("data", (chunk) => { stderr += chunk; stderrOf[role] = stderr; });
+        child.on("error", reject);
+        const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        });
+      }));
+    },
+    /** Resolves once a ledger line starts with `want` or matches it as a pattern. */
+    async see(want) {
+      const hit = typeof want === "string" ? (line) => line.startsWith(want) : (line) => want.test(line);
+      for (const deadline = Date.now() + 15_000; ; await delay(10)) {
+        if ((await lines()).some(hit)) return;
+        if (Date.now() > deadline) throw new Error(`never saw "${want}"\n${await report()}`);
+      }
+    },
+    open: (gate, text = "") => writeFile(join(root, gate), text),
+    kill: (role) => children.get(role).kill("SIGKILL"),
+  };
+}
+
+/** Per role, the non-poll events in order with repeats collapsed, and the
+ *  polled job ids. `creates` is every create POST as `<role> <id>`. */
+function readLedger(raw) {
+  const lines = raw.map((line) => {
+    const [role, event, id] = line.split(" ");
+    return { role, event, id };
+  });
+  const ofRole = (role) => lines.filter((line) => line.role === role);
+  const events = (role) => ofRole(role)
+    .filter((line) => line.event !== "poll")
+    .map((line) => [line.event, line.id].filter(Boolean).join(" "))
+    .filter((event, index, all) => event !== all[index - 1]);
+  return {
+    events,
+    creates: lines.filter((line) => line.event === "create").map((line) => `${line.role} ${line.id}`),
+    polled: (role) => [...new Set(ofRole(role).filter((line) => line.event === "poll").map((line) => line.id))],
+    stray: lines.filter((line) => line.event === "unexpected").length,
+  };
+}
+
+const pages = (run) => JSON.parse(run.stdout).pages.map((page) => page.content);
+
+/** Both crawls exited 0 and the fake server was asked nothing outside its model. */
+function settled(runs, ledger) {
+  assert.deepEqual(runs.map((run) => run.code), [0, 0],
+    `child exit codes (null means killed or timed out)\n${runs.map((run) => run.stderr).join("")}`);
+  assert.equal(ledger.stray, 0, "no request outside the fake server's model");
+}
+
+/** The creator is held inside the create lock until the other process has
+ *  been refused that lock, then both poll the one job. */
+async function overlap(t, active) {
+  const pair = await openPair(t);
+  const winner = pair.start("winner", { hold: true, active });
+  await pair.see("winner create");
+  const waiter = pair.start("waiter", { active });
+  await pair.see("waiter lock-contended");
+  await pair.open("release");
+  await pair.see("waiter poll");
+  await pair.open("complete");
+  const runs = await Promise.all([winner, waiter]);
+  return { runs, ledger: readLedger(await pair.lines()) };
+}
+
+test("a waiting Firecrawl crawl resumes the job the lock holder persisted instead of creating one, even when /crawl/active is empty (#334)", async (t) => {
+  const { runs: [winner, waiter], ledger } = await overlap(t, "empty");
+  settled([winner, waiter], ledger);
+  assert.deepEqual(ledger.events("winner"), ["lock-acquired", "active", "create job-winner-1"]);
+  assert.deepEqual(ledger.events("waiter"), ["lock-contended", "lock-acquired"],
+    "the waiter resumes the persisted job: no active listing, no create POST");
+  assert.deepEqual([winner, waiter].map(pages), [["# job-winner-1"], ["# job-winner-1"]]);
+  assert.deepEqual([ledger.polled("winner"), ledger.polled("waiter")], [["job-winner-1"], ["job-winner-1"]]);
+});
+
+test("control: the same overlap sends one create POST when /crawl/active lists the holder's job", async (t) => {
+  const { runs: [winner, waiter], ledger } = await overlap(t, "matching");
+  settled([winner, waiter], ledger);
+  assert.deepEqual(ledger.events("waiter").slice(0, 2), ["lock-contended", "lock-acquired"], "the second invocation waited for the lock");
+  assert.deepEqual(ledger.creates, ["winner job-winner-1"]);
+  assert.deepEqual([winner, waiter].map(pages), [["# job-winner-1"], ["# job-winner-1"]]);
+});
+
+test("control: a crawl that finds the running job already persisted resumes it without the lock, a listing or a create", async (t) => {
+  const pair = await openPair(t);
+  const first = pair.start("first");
+  await pair.see("first poll");
+  const second = pair.start("second");
+  await pair.see("second poll");
+  await pair.open("complete");
+  const runs = [await first, await second];
+  const ledger = readLedger(await pair.lines());
+  settled(runs, ledger);
+  assert.deepEqual(ledger.events("second"), [], "state present up front: straight to polling");
+  assert.deepEqual(runs.map(pages), [["# job-first-1"], ["# job-first-1"]]);
+});
+
+test("control: a crawl started after the first job completed and its state was dropped still creates its own job", async (t) => {
+  const pair = await openPair(t);
+  const first = pair.start("first", { active: "matching" });
+  await pair.see("first poll");
+  await pair.open("complete");
+  const second = await pair.start("second", { active: "matching" });
+  const runs = [await first, await second];
+  const ledger = readLedger(await pair.lines());
+  settled(runs, ledger);
+  assert.deepEqual(await readdir(join(pair.root, "cache", "crawl")), [], "the completed job left no state");
+  assert.deepEqual(ledger.creates, ["first job-first-1", "second job-second-1"]);
+  assert.deepEqual([ledger.polled("first"), ledger.polled("second")], [["job-first-1"], ["job-second-1"]]);
+  assert.deepEqual(runs.map(pages), [["# job-first-1"], ["# job-second-1"]]);
+});
+
+test("after a resumed job vanishes, the runs recreating it share one replacement and never return to the dead job", async (t) => {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll");
+  const runs = { a: pair.start("a", { hold: true }), b: pair.start("b", { hold: true }) };
+  await pair.see("a poll");
+  await pair.see("b poll");
+  pair.kill("seeder"); // the run that created the job dies mid-poll
+  await pair.open("vanish", "job-seeder-1");
+  await pair.see(/^[ab] create /);
+  await pair.see(/^[ab] lock-contended/);
+  const other = (await pair.lines()).find((line) => /^[ab] lock-contended/.test(line)).split(" ")[0];
+  await pair.open("release");
+  await pair.see(new RegExp(`^${other} poll job-(?!seeder)`));
+  await pair.open("complete");
+  const [a, b] = await Promise.all([runs.a, runs.b]);
+  const ledger = readLedger(await pair.lines());
+  settled([a, b], ledger);
+  const maker = other === "a" ? "b" : "a";
+  assert.deepEqual(ledger.creates, ["seeder job-seeder-1", `${maker} job-${maker}-1`]);
+  assert.deepEqual(ledger.events(maker), ["lock-acquired", "active", `create job-${maker}-1`]);
+  assert.deepEqual(ledger.events(other), ["lock-contended", "lock-acquired"],
+    "the other run resumes the replacement: no active listing, no create POST");
+  assert.deepEqual([a, b].map(pages), [[`# job-${maker}-1`], [`# job-${maker}-1`]]);
+  assert.deepEqual([ledger.polled("a"), ledger.polled("b")],
+    [["job-seeder-1", `job-${maker}-1`], ["job-seeder-1", `job-${maker}-1`]]);
+});

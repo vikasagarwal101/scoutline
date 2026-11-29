@@ -497,6 +497,7 @@ export async function executeSearch(
     dependencies.consume !== undefined
       ? {
           provider: identity.provider,
+          credentialFingerprint: identity.credentialFingerprint,
           capabilityId: "search",
           category: resolveConsumptionCategory(identity.provider, "search"),
           unit: "requests",
@@ -649,6 +650,7 @@ export async function executeRepositoryOperation<Request, Result>(
     dependencies.consume !== undefined
       ? {
           provider: identity.provider,
+          credentialFingerprint: identity.credentialFingerprint,
           capabilityId: "repository-exploration",
           category: resolveConsumptionCategory(identity.provider, "repository-exploration"),
           unit: "requests",
@@ -804,6 +806,7 @@ export async function executeReaderOperation(
     dependencies.consume !== undefined
       ? {
           provider: identity.provider,
+          credentialFingerprint: identity.credentialFingerprint,
           capabilityId: "reader",
           category: resolveConsumptionCategory(identity.provider, "reader"),
           unit: "requests",
@@ -991,6 +994,7 @@ export async function executeCachedOperation<Request, Result>(
     dependencies.consume !== undefined
       ? {
           provider: identity.provider,
+          credentialFingerprint: identity.credentialFingerprint,
           capabilityId,
           category: resolveConsumptionCategory(identity.provider, capabilityId),
           ...(capabilityId === "crawl"

@@ -57,7 +57,13 @@ import {
 import { createBraveDiagnosticsCapability } from "./diagnostics.js";
 import { createBraveQuotaCapability, normalizeBraveQuota } from "./quota.js";
 import type { BraveRateLimitHeaders } from "./client.js";
-import { writeQuotaSnapshot, type ProviderQuotaSnapshot } from "../../lib/quota-store.js";
+import {
+  createDefaultQuotaStore,
+  quotaObservationToken,
+  type QuotaStore,
+  type QuotaObservationToken,
+  type ProviderQuotaSnapshot,
+} from "../../lib/quota-store.js";
 
 /**
  * Dependencies the Brave Adapter accepts. The unified `transport`
@@ -68,7 +74,7 @@ import { writeQuotaSnapshot, type ProviderQuotaSnapshot } from "../../lib/quota-
  * with Brave's `X-RateLimit-*` headers after every successful web
  * search. Production wires a default that normalizes the headers via
  * `normalizeBraveQuota` and writes a raw-category snapshot to
- * `~/.scoutline/state.json` through `writeQuotaSnapshot`; the write is
+ * `~/.scoutline/state.json` through the quota store; the write is
  * awaited (so it survives the bin's immediate `process.exit`) and
  * fail-open (a write error is isolated to a stderr warning and never
  * converts the search success into a fallback). Tests inject a double
@@ -564,6 +570,21 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
         // rather than silently dropping them (consistent with the other
         // paths). See fetchBraveLlmContext for the live gate on whether
         // LLM Context honors these.
+        // Only the default web-search harvest consults the quota store.
+        // Capture its visible version before transport, never on cache hits
+        // or when a caller supplied (including isolated) harvest callback.
+        let harvest = onRateLimitHarvest;
+        if (!isVideo && !isHigh && !isNews && harvest === undefined) {
+          try {
+            const store = createDefaultQuotaStore({ env });
+            const token = quotaObservationToken(await store.read(), "brave");
+            harvest = createDefaultBraveHarvest(
+              credentialFingerprint(apiKey), store, token, Date.now(),
+            );
+          } catch {
+            // A state read must not affect the search itself.
+          }
+        }
         const raw = isVideo
           ? await fetchBraveVideoSearch(apiKey, effectiveQuery, params, transport)
           : isHigh
@@ -575,7 +596,7 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
                   effectiveQuery,
                   params,
                   transport,
-                  onRateLimitHarvest,
+                  harvest,
                 );
         return isVideo
           ? normalizeBraveTopLevelResults(raw)
@@ -603,7 +624,7 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
  * `normalizeBraveQuota` the explicit quota probe uses (so the
  * harvested snapshot matches the probed snapshot's category shape
  * exactly), then writes a raw-category snapshot to the quota store
- * through {@link writeQuotaSnapshot}. The write advances `observedAt`
+ * through the quota store. The write advances `observedAt`
  * only; `locallyUpdatedAt` is preserved by the store (PB-T2 advances
  * it).
  *
@@ -617,6 +638,10 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
  * `resetsAt` values without touching `Date.now`.
  */
 function createDefaultBraveHarvest(
+  fingerprint: string,
+  store: QuotaStore,
+  token: QuotaObservationToken,
+  startedAt: number,
   now: () => number = Date.now,
 ): (headers: BraveRateLimitHeaders) => Promise<void> {
   return async (headers) => {
@@ -636,9 +661,10 @@ function createDefaultBraveHarvest(
       const result = normalizeBraveQuota(headers, now);
       const snapshot: ProviderQuotaSnapshot = {
         observedAt: now(),
+        credentialFingerprint: fingerprint,
         categories: result.categories,
       };
-      await writeQuotaSnapshot("brave", snapshot);
+      await store.writeObserved("brave", snapshot, startedAt, token);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`scoutline: brave quota harvest failed: ${message}\n`);
@@ -669,7 +695,7 @@ function createDefaultBraveHarvest(
  */
 export function createBraveDescriptor(dependencies?: BraveAdapterDependencies): ProviderDescriptor {
   const transport = dependencies?.transport;
-  const onRateLimitHarvest = dependencies?.onRateLimitHarvest ?? createDefaultBraveHarvest();
+  const onRateLimitHarvest = dependencies?.onRateLimitHarvest;
 
   return {
     id: "brave",

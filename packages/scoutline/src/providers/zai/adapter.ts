@@ -736,12 +736,13 @@ function createZaiVisionCapability(options: ZaiVisionCapabilityOptions): VisionC
   // fallback attempt). No-op when the seam is unwired (tests that
   // don't care; the executor emission then stays active because the
   // descriptor is not seam-marked).
-  const ocrLedger = async (attempt: number): Promise<void> => {
+  const ocrLedger = async (attempt: number, apiKey: string): Promise<void> => {
     if (options.layoutParsingConsume === undefined) return;
     await emitConsumption(
       options.layoutParsingConsume,
       {
         provider: "zai",
+        credentialFingerprint: credentialFingerprint(apiKey),
         capabilityId: "vision.extract-text",
         category: "vision",
         unit: "tokens",
@@ -777,13 +778,14 @@ function createZaiVisionCapability(options: ZaiVisionCapabilityOptions): VisionC
       // other operation dispatches through the MCP path unchanged.
       if (request.operation === "extract-text") {
         try {
+          const ocrApiKey = resolveApiKey();
           return await invokeZaiExtractTextOcrArm(
             request,
-            resolveApiKey(),
+            ocrApiKey,
             notice,
             options.layoutParsingFetch,
             options.layoutParsingCacheEnv,
-            ocrLedger,
+            (attempt) => ocrLedger(attempt, ocrApiKey),
             env,
           );
         } catch (error) {
@@ -806,7 +808,9 @@ function createZaiVisionCapability(options: ZaiVisionCapabilityOptions): VisionC
             // 1113 + fallback run = 2 rows). Emitted here because the
             // executor emission is suppressed on this seam-marked
             // path (the adapter owns extract-text rows).
-            await ocrLedger(2);
+            if (options.layoutParsingConsume !== undefined) {
+              await ocrLedger(2, resolveApiKey());
+            }
             // Fall through to the pre-lane MCP path (no rethrow).
           } else {
             throw error;

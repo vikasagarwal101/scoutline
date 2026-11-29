@@ -24,6 +24,8 @@
  *     before the dashboard returns.
  */
 import { describe, it } from "node:test";
+import { createHash } from "node:crypto";
+const OWNED_KEY = createHash("sha256").update("k").digest("hex");
 import assert from "node:assert/strict";
 
 import { buildQuotaDashboard, quota } from "../dist/commands/quota.js";
@@ -115,9 +117,10 @@ const MINIMAX_SUCCESS = {
 };
 
 /** Build a snapshot entry at `observedAt = NOW - ageMs`. */
-function snapshotAt(ageMs, categories, { locallyUpdatedAt } = {}) {
+function ownedSnapshotAt(ageMs, categories, { locallyUpdatedAt } = {}) {
   const entry = {
     observedAt: NOW - ageMs,
+    credentialFingerprint: OWNED_KEY,
     categories,
   };
   if (locallyUpdatedAt !== undefined) entry.locallyUpdatedAt = locallyUpdatedAt;
@@ -147,7 +150,7 @@ describe("PB-T5 quota — fresh snapshot short-circuits the transport", () => {
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -180,8 +183,8 @@ describe("PB-T5 quota — fresh snapshot short-circuits the transport", () => {
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
-        minimax: snapshotAt(FRESH_MS, MINIMAX_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        minimax: ownedSnapshotAt(FRESH_MS, MINIMAX_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -214,7 +217,7 @@ describe("PB-T5 quota — stale/missing snapshot falls back to live probe", () =
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(STALE_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(STALE_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -255,7 +258,7 @@ describe("PB-T5 quota — stale/missing snapshot falls back to live probe", () =
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(STALE_MS, ZAI_SUCCESS.categories, {
+        zai: ownedSnapshotAt(STALE_MS, ZAI_SUCCESS.categories, {
           locallyUpdatedAt: NOW - 1000, // 1s ago — fresh
         }),
       }),
@@ -276,8 +279,8 @@ describe("PB-T5 quota — stale/missing snapshot falls back to live probe", () =
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
-        minimax: snapshotAt(STALE_MS, MINIMAX_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        minimax: ownedSnapshotAt(STALE_MS, MINIMAX_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -326,7 +329,7 @@ describe("PB-T5 quota — live-probe write-through is awaited", () => {
     assert.deepStrictEqual(writeSpy, [
       {
         providerId: "zai",
-        snapshot: { observedAt: NOW, categories: ZAI_SUCCESS.categories },
+        snapshot: { observedAt: NOW, credentialFingerprint: OWNED_KEY, categories: ZAI_SUCCESS.categories },
       },
     ]);
     // Persisted: the next read sees the fresh snapshot.
@@ -378,8 +381,8 @@ describe("PB-T5 quota — live-probe write-through is awaited", () => {
         ],
       },
     ];
-    await store.writeObserved("zai", { observedAt: NOW, categories });
-    await store.writeConsumption("zai", { category: "requests", amount: { kind: "estimate", value: 3 } }, NOW);
+    await store.writeObserved("zai", { observedAt: NOW, credentialFingerprint: OWNED_KEY, categories });
+    await store.writeConsumption("zai", { category: "requests", amount: { kind: "estimate", value: 3 } }, NOW, OWNED_KEY);
     const zai = makeQuotaDescriptor("zai", { result: ZAI_SUCCESS });
     const dashboard = await buildQuotaDashboard({
       allProviders: false,
@@ -434,7 +437,7 @@ describe("PB-T5 quota — Exa no-signal row (no quota capability)", () => {
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -552,7 +555,7 @@ describe("PB-T5 quota — failure isolation under snapshot path", () => {
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        minimax: snapshotAt(FRESH_MS, MINIMAX_SUCCESS.categories),
+        minimax: ownedSnapshotAt(FRESH_MS, MINIMAX_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -622,7 +625,7 @@ describe("PB-T5 quota — Brave rate-limit caveat", () => {
           random,
           // Stale snapshot → live probe → warnings surface.
           quotaSnapshot: stateFrom({
-            brave: snapshotAt(STALE_MS, braveSuccess.categories),
+            brave: ownedSnapshotAt(STALE_MS, braveSuccess.categories),
           }),
           now: fixedNow,
         }),
@@ -665,7 +668,7 @@ describe("PB-T5 quota — Brave rate-limit caveat", () => {
           sleep,
           random,
           quotaSnapshot: stateFrom({
-            brave: snapshotAt(FRESH_MS, braveSuccess.categories),
+            brave: ownedSnapshotAt(FRESH_MS, braveSuccess.categories),
           }),
           now: fixedNow,
         }),
@@ -702,7 +705,7 @@ describe("PB-T5 doctor — quota snapshot + verification summaries", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
         // minimax missing → source:"none"
       }),
       now: fixedNow,
@@ -730,7 +733,7 @@ describe("PB-T5 doctor — quota snapshot + verification summaries", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        exa: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories), // entry exists — but exa has no quota capability
+        exa: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories), // entry exists — but exa has no quota capability
       }),
       now: fixedNow,
     });
@@ -772,7 +775,7 @@ describe("PB-T5 doctor — quota snapshot + verification summaries", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(STALE_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(STALE_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -807,7 +810,7 @@ describe("PB-T5 doctor — quota snapshot + verification summaries", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -835,7 +838,7 @@ describe("PB-T5 doctor — quota snapshot + verification summaries", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -991,7 +994,7 @@ describe("PB-T5 schema decision — additive under existing versions", () => {
       sleep,
       random,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       now: fixedNow,
     });
@@ -1008,7 +1011,7 @@ describe("PB-T5 schema decision — additive under existing versions", () => {
       sleep,
       random: () => 0,
       quotaSnapshot: stateFrom({
-        zai: snapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
+        zai: ownedSnapshotAt(FRESH_MS, ZAI_SUCCESS.categories),
       }),
       verificationRecords: {
         zai: { status: "verified", checkedAt: NOW },

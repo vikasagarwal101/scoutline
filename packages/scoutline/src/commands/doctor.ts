@@ -28,6 +28,7 @@ import type {
 } from "../capabilities/diagnostics.js";
 import { deriveCapabilityMatrix, diagnosticErrorFromError } from "../capabilities/diagnostics.js";
 import { executeProviderOperation } from "../lib/execution.js";
+import { quotaCredentialFingerprint } from "../lib/quota-identity.js";
 import { UnsupportedCapabilityError } from "../lib/errors.js";
 import { redactSecrets, configuredSecrets } from "../lib/redact.js";
 import type { ProviderDescriptor, ProviderId, ProviderCapability } from "../providers/types.js";
@@ -104,7 +105,8 @@ export interface DoctorDiagnosticsDependencies {
    * Optional quota snapshot for the per-Provider `quota` summary
    * (PB-T5 — Plan B). When supplied, each Provider entry embeds a
    * `{ source, observedAt?, authoritative }` summary derived from its
-   * snapshot entry. When omitted, the `quota` field is omitted on
+   * snapshot entry only when its owner matches the effective credential.
+   * Unowned and mismatched entries are ignored. When omitted, the `quota` field is omitted on
    * every entry (backward-compatible with pre-PB-T5 callers). Doctor
    * NEVER live-probes quota — it only reads the snapshot; the live
    * probe belongs to the `quota` command. Under `--no-tools` the
@@ -269,6 +271,14 @@ export async function buildDiagnosticsReport(
   const descriptorById = new Map<ProviderId, ProviderDescriptor>(
     deps.descriptors.map((descriptor) => [descriptor.id, descriptor]),
   );
+  const ownedSnapshotFor = (provider: ProviderId) => {
+    const descriptor = descriptorById.get(provider);
+    const snapshot = deps.quotaSnapshot?.quota[provider];
+    const fingerprint = descriptor && quotaCredentialFingerprint(descriptor, deps.env);
+    return fingerprint !== undefined && snapshot?.credentialFingerprint === fingerprint
+      ? snapshot
+      : undefined;
+  };
   const quotaFor = (provider: ProviderId): ProviderDiagnosticQuota | undefined => {
     if (!deps.quotaSnapshot) return undefined;
     // #92 — the quota block must be honest. A Provider that does not
@@ -277,7 +287,7 @@ export async function buildDiagnosticsReport(
     // observed. Both — and a missing entry — collapse to the same
     // `{ source: "none", authoritative: false }` shape (no `observedAt`).
     const descriptor = descriptorById.get(provider);
-    const snapshot = deps.quotaSnapshot.quota[provider];
+    const snapshot = ownedSnapshotFor(provider);
     if (
       !descriptor ||
       !descriptor.capabilities().has("quota") ||
@@ -316,7 +326,7 @@ export async function buildDiagnosticsReport(
   // not-configured rows are `unconfigured`.
   const withAvailability: ProviderDiagnosticWithAvailability[] = probed.map((row) => ({
     ...row,
-    availability: classifyAvailability(row, deps.quotaSnapshot?.quota[row.provider], now),
+    availability: classifyAvailability(row, ownedSnapshotFor(row.provider), now),
   }));
 
   // #94 — `availableProviders` is the ok subset in REGISTRY order,

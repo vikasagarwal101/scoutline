@@ -1331,9 +1331,20 @@ Each successful row carries a `quotaSource` label:
 
 | `source` | Meaning | `authoritative` |
 | --- | --- | --- |
-| `"snapshot"` | Read from `~/.scoutline/state.json` and within the freshness threshold. | `true` iff `observedAt` is within `DEFAULT_QUOTA_STALE_THRESHOLD_MS` (10 min). |
-| `"live"` | The snapshot was stale/missing/corrupt; the dashboard fell back to a live probe. | Always `true` (just observed). |
+| `"snapshot"` | Read from `~/.scoutline/state.json` for the active credential and within the freshness threshold. | `true` when the observation is fresh and belongs to the active credential. |
+| `"live"` | The snapshot was stale, missing, corrupt, or not known to belong to the active credential; the dashboard fell back to a live probe. | Always `true` (just observed). |
 | _omitted_ | Pre-PB-T5 caller path — no snapshot was injected. The row is a direct live probe whose freshness is implicit. | _n/a_ |
+
+Snapshots created before credential ownership was recorded are treated as
+unknown for quota, doctor, and selection. A successful probe establishes ownership
+without storing the raw credential. Changing credentials does not reset the
+provider-wide automatic refresh cadence; a non-isolated explicit `quota`
+request still probes the active credential.
+
+Quota state retains one active owner per provider. When ownership changes,
+the previous owner's unacknowledged local estimate is discarded. Switching
+back requires a fresh observation; another owner's pending usage and quota
+are never reused.
 
 The dashboard awaits `quotaStore.writeObserved(...)` after every
 successful live-probe fallback so the next dashboard reflects fresh
@@ -1382,8 +1393,8 @@ Each provider entry in the diagnostics report carries:
   snapshot read is local state, not transport) and even when the
   diagnostics probe fails (the snapshot is independent of the probe).
   `source` is `"snapshot"` only when the provider advertises the
-  `quota` capability and the snapshot holds a real entry for it
-  (`observedAt > 0`). Otherwise — no `quota` capability, no snapshot
+  `quota` capability and the snapshot holds a real entry for the active
+  credential (`observedAt > 0`). Otherwise — no `quota` capability, no matching snapshot
   entry, or a bare scaffold entry (`observedAt: 0`, created but never
   observed) — the block is `{ source: "none", authoritative: false }`
   with `observedAt` omitted (#92): Doctor never reports an

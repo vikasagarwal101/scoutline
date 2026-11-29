@@ -612,7 +612,7 @@ function makeSearchCapability(provider = "zai") {
       return {
         provider,
         capability: "search",
-        credentialFingerprint: "test-fingerprint",
+        credentialFingerprint: "a".repeat(64),
         request: { query: request.query },
       };
     },
@@ -631,7 +631,7 @@ function makeCachedOperation(provider = "firecrawl", kind = "crawl") {
       return {
         provider,
         capability: kind,
-        credentialFingerprint: "test-fingerprint",
+        credentialFingerprint: "a".repeat(64),
         request: {},
       };
     },
@@ -657,6 +657,7 @@ describe("consumption: W1 characterization — execution targets real category n
     const store = createInMemoryQuotaStore();
     await store.writeObserved("zai", {
       observedAt: 1000,
+      credentialFingerprint: "a".repeat(64),
       categories: [
         {
           name: "requests",
@@ -709,6 +710,7 @@ describe("consumption: W1 characterization — execution targets real category n
     const store = createInMemoryQuotaStore();
     await store.writeObserved("firecrawl", {
       observedAt: 2000,
+      credentialFingerprint: "a".repeat(64),
       categories: [
         {
           name: "Credits",

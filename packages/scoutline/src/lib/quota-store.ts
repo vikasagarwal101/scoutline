@@ -35,6 +35,8 @@
  *   before relying on the periodic refresh.
  */
 
+import { quotaCredentialFingerprint } from "./quota-identity.js";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -75,7 +77,16 @@ export const QUOTA_STATE_VERSION = 1 as const;
  */
 export type PendingDecrements = Readonly<Record<string, number>>;
 
+function validCredentialFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
 export interface ProviderQuotaSnapshot {
+  readonly credentialFingerprint?: string;
+  /** Changes on provider-state writes, never on cadence-only updates. */
+  readonly snapshotVersion?: string;
+  /** Provider-wide successful observation time, used only for refresh cadence. */
+  readonly lastProviderObservedAt?: number;
   readonly observedAt: number;
   readonly locallyUpdatedAt?: number;
   readonly categories: readonly QuotaCategory[];
@@ -90,6 +101,17 @@ export interface ProviderQuotaSnapshot {
 export interface QuotaState {
   readonly version: typeof QUOTA_STATE_VERSION;
   readonly quota: Partial<Record<ProviderId, ProviderQuotaSnapshot>>;
+}
+
+/** State visible at probe admission; this is ordering metadata, not authority. */
+export interface QuotaObservationToken {
+  readonly present: boolean;
+  readonly version?: string;
+}
+
+export function quotaObservationToken(state: QuotaState, provider: ProviderId): QuotaObservationToken {
+  const snapshot = state.quota[provider];
+  return snapshot ? { present: true, version: snapshot.snapshotVersion } : { present: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -275,12 +297,25 @@ export function applyWriteConsumption(
   prior: ProviderQuotaSnapshot | undefined,
   adjustment: ConsumptionAdjustment,
   at: number,
+  credentialFingerprint?: string,
 ): ProviderQuotaSnapshot {
+  if (!validCredentialFingerprint(credentialFingerprint)) credentialFingerprint = undefined;
+  let lastProviderObservedAt: number | undefined;
+  if (prior && prior.credentialFingerprint !== credentialFingerprint) {
+    if (credentialFingerprint === undefined || at < Math.max(prior.observedAt, prior.locallyUpdatedAt ?? 0)) {
+      return prior;
+    }
+    lastProviderObservedAt = Math.max(prior.observedAt, prior.lastProviderObservedAt ?? 0) || undefined;
+    prior = undefined;
+  }
   const delta = numericDecrement(adjustment);
   if (!prior) {
     const pending = omitEmptyPending(withPending(undefined, adjustment.category, delta));
     return {
       observedAt: 0,
+      snapshotVersion: randomUUID(),
+      ...(credentialFingerprint !== undefined ? { credentialFingerprint } : {}),
+      ...(lastProviderObservedAt !== undefined ? { lastProviderObservedAt } : {}),
       locallyUpdatedAt: at,
       categories: [],
       ...(pending !== undefined ? { decrementedSinceObserved: pending } : {}),
@@ -299,6 +334,9 @@ export function applyWriteConsumption(
       : categories;
   return {
     observedAt: prior.observedAt,
+    snapshotVersion: randomUUID(),
+    ...(prior.credentialFingerprint !== undefined ? { credentialFingerprint: prior.credentialFingerprint } : {}),
+    ...(prior.lastProviderObservedAt !== undefined ? { lastProviderObservedAt: prior.lastProviderObservedAt } : {}),
     locallyUpdatedAt: at,
     categories: newCategories,
     ...(pending !== undefined ? { decrementedSinceObserved: pending } : {}),
@@ -314,7 +352,26 @@ export function applyWriteConsumption(
 export function applyWriteObserved(
   prior: ProviderQuotaSnapshot | undefined,
   snapshot: ProviderQuotaSnapshot,
+  startedAt: number = snapshot.observedAt,
+  token?: QuotaObservationToken,
 ): ProviderQuotaSnapshot {
+  if (!validCredentialFingerprint(snapshot.credentialFingerprint)) {
+    snapshot = { ...snapshot, credentialFingerprint: undefined };
+  }
+  if (prior?.credentialFingerprint !== snapshot.credentialFingerprint) {
+    const changedSinceAdmission = token !== undefined
+      ? token.present !== (prior !== undefined) || token.version !== prior?.snapshotVersion
+      : prior !== undefined && Math.max(prior.observedAt, prior.locallyUpdatedAt ?? 0) > startedAt;
+    if (prior && changedSinceAdmission) {
+      // The response lost the ownership race, but its successful probe
+      // still counts toward the provider-wide refresh cadence.
+      const lastProviderObservedAt = Math.max(
+        prior.observedAt, prior.lastProviderObservedAt ?? 0, snapshot.observedAt,
+      );
+      return lastProviderObservedAt > 0 ? { ...prior, lastProviderObservedAt } : prior;
+    }
+    prior = undefined;
+  }
   const pending = omitEmptyPending(prior?.decrementedSinceObserved);
   const remaining: Record<string, number> = {};
   if (pending !== undefined) {
@@ -343,6 +400,8 @@ export function applyWriteObserved(
   const leftoverPending = omitEmptyPending(remaining);
   return {
     observedAt: snapshot.observedAt,
+    snapshotVersion: randomUUID(),
+    ...(snapshot.credentialFingerprint !== undefined ? { credentialFingerprint: snapshot.credentialFingerprint } : {}),
     ...(prior?.locallyUpdatedAt !== undefined ? { locallyUpdatedAt: prior.locallyUpdatedAt } : {}),
     categories: applyPendingToCategories(snapshot.categories, leftoverPending),
     ...(leftoverPending !== undefined ? { decrementedSinceObserved: leftoverPending } : {}),
@@ -417,6 +476,12 @@ function parseQuotaState(
       const pending = parsePendingDecrements(entry.decrementedSinceObserved);
       const snapshot: ProviderQuotaSnapshot = {
         observedAt,
+        ...(typeof entry.snapshotVersion === "string" && /^[0-9a-f-]{36}$/.test(entry.snapshotVersion)
+          ? { snapshotVersion: entry.snapshotVersion } : {}),
+        ...(typeof entry.lastProviderObservedAt === "number" && Number.isFinite(entry.lastProviderObservedAt) && entry.lastProviderObservedAt > 0
+          ? { lastProviderObservedAt: entry.lastProviderObservedAt } : {}),
+        ...(validCredentialFingerprint(entry.credentialFingerprint)
+          ? { credentialFingerprint: entry.credentialFingerprint } : {}),
         ...(typeof entry.locallyUpdatedAt === "number" && Number.isFinite(entry.locallyUpdatedAt)
           ? { locallyUpdatedAt: entry.locallyUpdatedAt }
           : {}),
@@ -501,11 +566,12 @@ export interface ConsumptionAdjustment {
  */
 export interface QuotaStore {
   read(): Promise<QuotaState>;
-  writeObserved(providerId: ProviderId, snapshot: ProviderQuotaSnapshot): Promise<void>;
+  writeObserved(providerId: ProviderId, snapshot: ProviderQuotaSnapshot, startedAt?: number, token?: QuotaObservationToken): Promise<void>;
   writeConsumption(
     providerId: ProviderId,
     adjustment: ConsumptionAdjustment,
     at: number,
+    credentialFingerprint?: string,
   ): Promise<void>;
   clear(providerId?: ProviderId): Promise<void>;
 }
@@ -628,10 +694,10 @@ export function createDefaultQuotaStore(options: QuotaStoreOptions = {}): QuotaS
       return withFileLock(filePath, readStateFile);
     },
 
-    async writeObserved(providerId: ProviderId, snapshot: ProviderQuotaSnapshot): Promise<void> {
+    async writeObserved(providerId: ProviderId, snapshot: ProviderQuotaSnapshot, startedAt?: number, token?: QuotaObservationToken): Promise<void> {
       await withFileLock(filePath, async () => {
         const existing = await readStateFile();
-        const merged = applyWriteObserved(existing.quota[providerId], snapshot);
+        const merged = applyWriteObserved(existing.quota[providerId], snapshot, startedAt, token);
         const updated: QuotaState = {
           version: QUOTA_STATE_VERSION,
           quota: { ...existing.quota, [providerId]: merged },
@@ -644,10 +710,11 @@ export function createDefaultQuotaStore(options: QuotaStoreOptions = {}): QuotaS
       providerId: ProviderId,
       adjustment: ConsumptionAdjustment,
       at: number,
+      credentialFingerprint?: string,
     ): Promise<void> {
       await withFileLock(filePath, async () => {
         const existing = await readStateFile();
-        const merged = applyWriteConsumption(existing.quota[providerId], adjustment, at);
+        const merged = applyWriteConsumption(existing.quota[providerId], adjustment, at, credentialFingerprint);
         const updated: QuotaState = {
           version: QUOTA_STATE_VERSION,
           quota: { ...existing.quota, [providerId]: merged },
@@ -694,15 +761,15 @@ export function createInMemoryQuotaStore(
       // Deep-clone so the caller cannot mutate by reference.
       return JSON.parse(JSON.stringify(state)) as QuotaState;
     },
-    async writeObserved(providerId, snapshot) {
-      const merged = applyWriteObserved(state.quota[providerId], snapshot);
+    async writeObserved(providerId, snapshot, startedAt, token) {
+      const merged = applyWriteObserved(state.quota[providerId], snapshot, startedAt, token);
       state = {
         version: QUOTA_STATE_VERSION,
         quota: { ...state.quota, [providerId]: merged },
       };
     },
-    async writeConsumption(providerId, adjustment, at) {
-      const merged = applyWriteConsumption(state.quota[providerId], adjustment, at);
+    async writeConsumption(providerId, adjustment, at, credentialFingerprint) {
+      const merged = applyWriteConsumption(state.quota[providerId], adjustment, at, credentialFingerprint);
       state = {
         version: QUOTA_STATE_VERSION,
         quota: { ...state.quota, [providerId]: merged },
@@ -731,7 +798,7 @@ export function createInMemoryQuotaStore(
 /**
  * Write a single provider's observed snapshot to the production default
  * store (`~/.scoutline/state.json`). Convenience wrapper for callers
- * (the Brave passive harvest) that do not own a long-lived
+ * that do not own a long-lived
  * {@link QuotaStore} instance — it constructs a default store per call
  * and delegates to {@link QuotaStore.writeObserved}.
  *
@@ -815,6 +882,7 @@ export function isQuotaSnapshotStale(
  * fakes.
  */
 export interface QuotaRefreshDescriptor {
+  readonly credentialEnvVars?: readonly string[];
   readonly id: ProviderId;
   isConfigured(env: NodeJS.ProcessEnv): boolean;
   capabilities(): ReadonlySet<string>;
@@ -875,19 +943,20 @@ export interface QuotaRefreshOptions {
  */
 export async function refreshQuotaSnapshots(options: QuotaRefreshOptions): Promise<void> {
   const now = options.now ?? Date.now;
+  const env = { ...options.env };
   const thresholdMs = options.thresholdMs ?? DEFAULT_QUOTA_STALE_THRESHOLD_MS;
   const force = options.force === true;
   const onError = options.onError ?? (() => {});
 
   // Enumerate via the injected descriptor list — no provider-name switch.
   const due = options.descriptors.filter((d) => {
-    if (!d.isConfigured(options.env)) return false;
+    if (!d.isConfigured(env)) return false;
     if (!d.capabilities().has("quota")) return false;
     return true;
   });
 
-  // Filter by staleness unless forced. Read the store ONCE up-front;
-  // the per-provider check is a pure lookup against the snapshot.
+  // Filter by staleness unless forced. The initial read is shared for
+  // cadence; each admitted probe captures a fresh version separately.
   const state = force ? undefined : await options.store.read();
 
   await Promise.all(
@@ -895,21 +964,27 @@ export async function refreshQuotaSnapshots(options: QuotaRefreshOptions): Promi
       // Cadence gate (skipped when force is true).
       if (!force) {
         const snapshot = state?.quota[descriptor.id];
-        if (!isQuotaSnapshotStale(snapshot, now(), thresholdMs)) {
+        const cadenceAt = snapshot
+          ? Math.max(snapshot.observedAt, snapshot.lastProviderObservedAt ?? 0)
+          : 0;
+        if (cadenceAt > 0 && now() - cadenceAt <= thresholdMs) {
           return;
         }
       }
       try {
-        const adapter = descriptor.create({ env: options.env });
+        const adapter = descriptor.create({ env });
         const capability = adapter.quota;
         if (!capability) return; // Descriptor/adapter mismatch — silently skip.
         // Single attempt; no retry. The transport's own timeout
         // bounds the duration.
+        const token = quotaObservationToken(await options.store.read(), descriptor.id);
+        const startedAt = now();
         const result = await capability.invoke();
         await options.store.writeObserved(descriptor.id, {
           observedAt: now(),
+          credentialFingerprint: quotaCredentialFingerprint(descriptor, env),
           categories: result.categories,
-        });
+        }, startedAt, token);
       } catch (error) {
         // Isolated: never reject the outer promise. The snapshot
         // stays stale; the next due-refresh retries.

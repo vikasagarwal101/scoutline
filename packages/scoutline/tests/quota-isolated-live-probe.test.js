@@ -29,6 +29,7 @@
  */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -101,6 +102,7 @@ async function run({ seed, failFirstProbe = false, args = [], env: extraEnv = {}
       quota: {
         brave: {
           observedAt: seeded,
+          credentialFingerprint: createHash("sha256").update("synthetic-brave").digest("hex"),
           categories: [{
             name: "monthly",
             unit: "requests",

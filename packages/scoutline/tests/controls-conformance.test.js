@@ -790,7 +790,7 @@ function makeHarness(provider, capability) {
         timerDelays,
       };
     case "brave":
-      return { adapter: createBraveDescriptor({ transport }).create(context), calls, timerDelays };
+      return { adapter: createBraveDescriptor({ transport, onRateLimitHarvest: () => {} }).create(context), calls, timerDelays };
     case "firecrawl":
       return {
         adapter: createFirecrawlDescriptor({

@@ -226,7 +226,7 @@ describe("main(args, dependencies) in-process: returns numeric status", () => {
     const { adapter, stdout } = createTestAdapter();
     const status = await main(["--output-format", "json", "code", "prompt"], {
       invocation: adapter,
-      env: {},
+      env: { SCOUTLINE_CONFIG_DIR: process.env.SCOUTLINE_CONFIG_DIR },
       now: () => FIXED,
     });
     assert.strictEqual(status, 0);

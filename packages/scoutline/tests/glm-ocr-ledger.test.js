@@ -18,6 +18,7 @@
  */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -25,7 +26,8 @@ import * as nodeChildProcess from "node:child_process";
 import { promisify } from "node:util";
 
 import { main } from "../dist/index.js";
-import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
+import { createInMemoryConsumptionSink, createQuotaStoreConsumptionSink } from "../dist/lib/consumption.js";
+import { createInMemoryQuotaStore } from "../dist/lib/quota-store.js";
 import { createZaiDescriptor } from "../dist/providers/zai/adapter.js";
 import { createMiniMaxDescriptor } from "../dist/providers/minimax/adapter.js";
 import { getMcpToolName } from "../dist/lib/mcp-config.js";
@@ -94,7 +96,7 @@ function captureAllStderr(fn) {
  * in-memory consumption sink. Returns { code, stdout, stderr, sink,
  * rest, mcp }.
  */
-async function runMain(args, { rest, mcpLog, env = ENV, cacheDir } = {}) {
+async function runMain(args, { rest, mcpLog, env = ENV, cacheDir, injectedSink } = {}) {
   const writes = [];
   const invocation = {
     stdoutIsTTY: false,
@@ -110,7 +112,7 @@ async function runMain(args, { rest, mcpLog, env = ENV, cacheDir } = {}) {
     runQuietly: async (op) => op(),
     setExitCode() {},
   };
-  const sink = createInMemoryConsumptionSink();
+  const sink = injectedSink ?? createInMemoryConsumptionSink();
   const zai = Object.assign(
     createZaiDescriptor({
       clientFactory: makeMcpFactory(mcpLog),
@@ -163,6 +165,27 @@ afterEach(async () => {
 });
 
 describe("glm-ocr T4 — ledger rows (D7)", () => {
+  it("attributes actual OCR attempts to the matching quota owner", async () => {
+    const owner = createHash("sha256").update(ENV.Z_AI_API_KEY).digest("hex");
+    const other = createHash("sha256").update("synthetic-other-account").digest("hex");
+    for (const initialOwner of [owner, other]) {
+      const store = createInMemoryQuotaStore({ version: 1, quota: { zai: {
+        observedAt: 1_699_999_999_000, credentialFingerprint: initialOwner,
+        categories: [{ name: "vision", unit: "tokens", current: { used: 2, limit: 10 } }],
+      } } });
+      const sink = createQuotaStoreConsumptionSink({ store });
+      const cacheDir = await fs.mkdtemp(path.join(tmpRoot, "owned-"));
+      const out = await runMain(["vision", "extract-text", "https://example.test/doc.png"], {
+        rest: makeRest([WARM]), mcpLog: [], injectedSink: sink, cacheDir,
+      });
+      assert.equal(out.code, 0, out.stderr);
+      const actual = (await store.read()).quota.zai;
+      assert.equal(actual.credentialFingerprint, owner);
+      assert.equal(actual.locallyUpdatedAt, 1_700_000_000_000);
+      assert.equal(actual.observedAt, initialOwner === owner ? 1_699_999_999_000 : 0);
+      assert.equal(actual.categories.length, initialOwner === owner ? 1 : 0);
+    }
+  });
   it("a successful layout_parsing attempt records exactly ONE billed vision-class row", async () => {
     const rest = makeRest([WARM]);
     const mcpLog = [];
@@ -177,6 +200,27 @@ describe("glm-ocr T4 — ledger rows (D7)", () => {
     assert.strictEqual(row.capabilityId, "vision.extract-text");
     assert.strictEqual(row.category, "vision");
     assert.strictEqual(mcpLog.length, 0, "no MCP fallback on the warm path");
+  });
+
+  it("uses each billed arm's credential for OCR and independently resolved MCP fallback", async () => {
+    const env = { Z_AI_API_KEY: "synthetic-account-a", SCOUTLINE_CACHE_DIR: tmpRoot };
+    const events = createInMemoryConsumptionSink(); let fallbackKey;
+    const descriptor = createZaiDescriptor({
+      layoutParsingConsume: events,
+      layoutParsingCacheEnv: env,
+      layoutParsingFetch: async () => { env.Z_AI_API_KEY = "synthetic-account-b"; return INSUFFICIENT(); },
+      clientFactory: options => {
+        fallbackKey = options.env.Z_AI_API_KEY;
+        return makeMcpFactory([])();
+      },
+    });
+    const result = await descriptor.create({ env }).vision.invoke({ operation: "extract-text", source: "https://example.test/doc.png", instruction: "Extract text" });
+    assert.equal(result, "mcp fallback text");
+    assert.equal(fallbackKey, "synthetic-account-b");
+    assert.deepEqual(events.events.map(e => e.credentialFingerprint), [
+      createHash("sha256").update("synthetic-account-a").digest("hex"),
+      createHash("sha256").update("synthetic-account-b").digest("hex"),
+    ]);
   });
 
   it("an 1113 + fallback run records TWO rows (attempts counted, charges not inferred)", async () => {

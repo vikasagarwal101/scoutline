@@ -64,18 +64,29 @@ async function listFilesRecursive(root) {
 async function snapshotBytes(paths) {
   const out = new Map();
   for (const p of paths) {
-    out.set(p, await fs.readFile(p));
+    const [bytes, stat] = await Promise.all([fs.readFile(p), fs.stat(p)]);
+    out.set(p, { bytes, ino: stat.ino, mtimeMs: stat.mtimeMs });
   }
   return out;
 }
 
 async function assertSnapshotByteIdentical(snapshot, label) {
-  for (const [filePath, expectedBytes] of snapshot.entries()) {
-    const actualBytes = await fs.readFile(filePath);
+  for (const [filePath, expected] of snapshot.entries()) {
+    const [actualBytes, actualStat] = await Promise.all([fs.readFile(filePath), fs.stat(filePath)]);
     assert.deepEqual(
       actualBytes,
-      expectedBytes,
+      expected.bytes,
       `${label}: ${filePath} must remain preserved byte-for-byte`,
+    );
+    assert.equal(
+      actualStat.ino,
+      expected.ino,
+      `${label}: ${filePath} inode must stay unchanged (no rewrite)`,
+    );
+    assert.equal(
+      actualStat.mtimeMs,
+      expected.mtimeMs,
+      `${label}: ${filePath} mtime must stay unchanged (no rewrite)`,
     );
   }
 }
@@ -177,10 +188,13 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     ["space false", ["--unregister", "false"]],
     ["equals true", ["--unregister=true"]],
     ["space true", ["--unregister", "true"]],
+    ["equals dash-prefixed -1", ["--unregister=-1"]],
+    ["equals dash-prefixed -false", ["--unregister=-false"]],
     ["equals yes", ["--unregister=yes"]],
     ["equals 0", ["--unregister=0"]],
     ["space bogus", ["--unregister", "bogus"]],
     ["repeated malformed then bare (equals)", ["--unregister=false", "--unregister"]],
+    ["repeated dash-prefixed then bare (equals)", ["--unregister=-1", "--unregister"]],
     ["repeated malformed then bare (space)", ["--unregister", "false", "--unregister"]],
     ["repeated bare then malformed (equals)", ["--unregister", "--unregister=false"]],
     ["repeated bare then malformed (space)", ["--unregister", "--unregister", "false"]],
@@ -229,7 +243,7 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
   });
 
   it("rejects before lazy registration refresh fires when stamp has drifted", async (t) => {
-    for (const flagArgs of [["--unregister=false"], ["--unregister", "false"]]) {
+    for (const flagArgs of [["--unregister=false"], ["--unregister", "false"], ["--unregister=-1"]]) {
       const fixture = await setupRegisteredFixture(t, { stampVersion: "0.0.1" });
       const { stdout, stderr, code } = await runProcess(["init", ...flagArgs], {
         configDir: fixture.configRoot,
@@ -306,8 +320,10 @@ describe("#358 init --unregister dispatcher boundary (in-process main())", () =>
     for (const argv of [
       ["init", "--unregister=false"],
       ["init", "--unregister", "false"],
+      ["init", "--unregister=-1"],
       ["init", "--unregister=false", "--unregister"],
       ["init", "--unregister", "false", "--unregister"],
+      ["init", "--unregister=-1", "--unregister"],
     ]) {
       const fixture = await setupRegisteredFixture(t, { stampVersion: "0.0.1" });
       const stdout = [];

@@ -7109,14 +7109,19 @@ export async function main(
   }
 
   // #358: `init --unregister` is a bare switch. Reject valued `--unregister`
-  // spellings (`--unregister=false`, `--unregister false`, or any nonempty
-  // value, including when followed by a bare `--unregister` that would mask
-  // it under last-value parsing) BEFORE any lazy registration refresh,
-  // reversal, or wizard prompt. Help precedence (`isHelpInvocation`) and the
-  // #263 empty-equals (`--unregister=`) valueless normalization stay intact.
+  // spellings (`--unregister=false`, `--unregister false`, `--unregister=-1`,
+  // or any nonempty value, including when followed by a bare `--unregister`
+  // that would mask it under last-value parsing) BEFORE any lazy registration
+  // refresh, reversal, or wizard prompt. Check raw equals-form tokens too so
+  // dash-prefixed values (e.g. `--unregister=-1`) cannot hide as a separate
+  // flag after #263 normalization. Help precedence (`isHelpInvocation`) and
+  // the #263 empty-equals (`--unregister=`) valueless normalization stay intact.
   if (command === "init" && !isHelpInvocation) {
+    const hasValuedEqualsToken = args.some(
+      (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
+    );
     const unregisterValues = collectLongFlagValues(commandArgs, "unregister");
-    if (unregisterValues.some((value) => value !== true)) {
+    if (hasValuedEqualsToken || unregisterValues.some((value) => value !== true)) {
       const error = new ValidationError(
         "--unregister is a boolean flag and takes no value",
         "Pass the bare --unregister switch to reverse agent registration, or omit it.",

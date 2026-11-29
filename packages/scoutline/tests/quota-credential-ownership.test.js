@@ -380,7 +380,7 @@ test("a delayed Brave harvest cannot replace a newer different-owner observation
   try {
     let release, entered; const arrived = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
     const descriptor = createBraveDescriptor({ transport: { fetch: async () => { entered(); await gate; return Response.json({ web: { results: [] } }, { headers: { "X-RateLimit-Limit": "10", "X-RateLimit-Policy": "10;w=86400", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "100" } }); } } });
-    const task = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a" } }).search.invoke({ query: "synthetic" });
+    const task = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a", SCOUTLINE_CONFIG_DIR: dir } }).search.invoke({ query: "synthetic" });
     await arrived; const store = createDefaultQuotaStore({ filePath: join(dir, "state.json") });
     const b = fingerprint("synthetic-account-b"); clock = 1001;
     await store.writeObserved("brave", { observedAt: clock, credentialFingerprint: b, categories: [{ name: "daily", unit: "requests", current: { used: 2, limit: 10 } }] });
@@ -389,7 +389,7 @@ test("a delayed Brave harvest cannot replace a newer different-owner observation
     assert.equal(snapshot.credentialFingerprint, b); assert.equal(snapshot.observedAt, 1001); assert.equal(snapshot.categories[0].current.used, 2);
     let release2, entered2; const arrived2 = new Promise(resolve => { entered2 = resolve; }); const gate2 = new Promise(resolve => { release2 = resolve; });
     const descriptor2 = createBraveDescriptor({ transport: { fetch: async () => { entered2(); await gate2; return Response.json({ web: { results: [] } }, { headers: { "X-RateLimit-Limit": "10", "X-RateLimit-Policy": "10;w=86400", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "100" } }); } } });
-    const task2 = descriptor2.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a" } }).search.invoke({ query: "synthetic" });
+    const task2 = descriptor2.create({ env: { BRAVE_SEARCH_API_KEY: "synthetic-account-a", SCOUTLINE_CONFIG_DIR: dir } }).search.invoke({ query: "synthetic" });
     await arrived2; clock = 1003;
     await store.writeConsumption("brave", { category: "daily", unit: "requests", amount: { kind: "exact", value: 1 } }, clock, b);
     clock = 1004; release2(); await task2;

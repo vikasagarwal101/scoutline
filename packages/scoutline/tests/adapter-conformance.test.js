@@ -171,7 +171,7 @@ function makeBraveCapability(rawResult) {
     headers: { get: () => null },
     arrayBuffer: async () => new ArrayBuffer(0),
   });
-  const descriptor = createBraveDescriptor({ transport: { fetch: fetchFn } });
+  const descriptor = createBraveDescriptor({ transport: { fetch: fetchFn }, onRateLimitHarvest: () => {} });
   const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: "k" } });
   return adapter.search;
 }

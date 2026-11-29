@@ -576,7 +576,7 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
         let harvest = onRateLimitHarvest;
         if (!isVideo && !isHigh && !isNews && harvest === undefined) {
           try {
-            const store = createDefaultQuotaStore();
+            const store = createDefaultQuotaStore({ env });
             const token = quotaObservationToken(await store.read(), "brave");
             harvest = createDefaultBraveHarvest(
               credentialFingerprint(apiKey), store, token, Date.now(),

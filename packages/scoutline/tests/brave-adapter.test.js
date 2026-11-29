@@ -404,7 +404,7 @@ describe("Brave descriptor", () => {
  */
 function makeSearchAdapter(fetchImpl) {
   const { fn, calls } = makeRecordingFetch(fetchImpl);
-  const descriptor = createBraveDescriptor({ transport: { fetch: fn } });
+  const descriptor = createBraveDescriptor({ transport: { fetch: fn }, onRateLimitHarvest: () => {} });
   const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY } });
   return { adapter, calls };
 }
@@ -1040,7 +1040,7 @@ describe("Brave default harvest (PB-T1 — createBraveDescriptor default)", () =
         );
         // No explicit onRateLimitHarvest — the production default runs.
         const descriptor = createBraveDescriptor({ transport: { fetch: fn } });
-        const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY } });
+        const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY, SCOUTLINE_CONFIG_DIR: dir } });
 
         await adapter.search.invoke({ query: "hello" });
 
@@ -1091,22 +1091,19 @@ describe("Brave default harvest (PB-T1 — createBraveDescriptor default)", () =
     assert.deepStrictEqual([...results], []);
   });
 
-  it("onRateLimitHarvest: undefined disables the harvest (no callback wired)", async () => {
-    const { fn, calls } = makeRecordingFetch(async () =>
-      makeResponse({
-        json: { web: { results: [] } },
-        headers: { "X-RateLimit-Limit": "15000" },
-      }),
-    );
-    const descriptor = createBraveDescriptor({
-      transport: { fetch: fn },
+  it("the default harvest tolerates incomplete headers", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const { fn, calls } = makeRecordingFetch(async () =>
+        makeResponse({
+          json: { web: { results: [] } },
+          headers: { "X-RateLimit-Limit": "15000" },
+        }),
+      );
+      const descriptor = createBraveDescriptor({ transport: { fetch: fn } });
+      const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY, SCOUTLINE_CONFIG_DIR: dir } });
+      await adapter.search.invoke({ query: "hello" });
+      assert.strictEqual(calls.length, 1);
     });
-    const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY } });
-    await adapter.search.invoke({ query: "hello" });
-    // No assertion to check here besides "no throw" — the undefined
-    // harvest is the backward-compatible path. The fetch was called
-    // exactly once.
-    assert.strictEqual(calls.length, 1);
   });
 });
 
@@ -1629,6 +1626,7 @@ describe("Brave retry-hint seam — every status-map site reads the Response hea
       transport: {
         fetch: hintFetch(429, { ...TWO_WINDOWS, "X-RateLimit-Reset": "30" }),
       },
+      onRateLimitHarvest: () => {},
     }).create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY } });
     await assert.rejects(
       adapter.search.invoke({ query: "x" }),
@@ -1672,7 +1670,7 @@ describe("Brave retry-hint forwarding — the adapter rewrap keeps the parsed hi
   }
 
   function adapterOver(fetchImpl) {
-    return createBraveDescriptor({ transport: { fetch: fetchImpl } }).create({
+    return createBraveDescriptor({ transport: { fetch: fetchImpl }, onRateLimitHarvest: () => {} }).create({
       env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY },
     });
   }

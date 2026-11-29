@@ -2596,6 +2596,20 @@ async function handleRead(
   );
 }
 
+function parseMapCrawlInteger(
+  raw: string | boolean | undefined,
+  option: "--breadth" | "--depth" | "--limit",
+): number | undefined {
+  if (raw === undefined || raw === false) return undefined;
+  const value = typeof raw === "string" && /^\+?\d+$/.test(raw.trim())
+    ? Number(raw)
+    : NaN;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ValidationError(`${option} must be a positive safe integer.`);
+  }
+  return value;
+}
+
 async function handleCrawl(
   args: string[],
   outputMode: OutputMode,
@@ -2622,6 +2636,9 @@ async function handleCrawl(
   // (same parse-first order as search/read) so a malformed value is
   // VALIDATION_ERROR regardless of provider state.
   const maxChars = parseMaxCharsFlag(flags);
+  const depth = parseMapCrawlInteger(flags.depth, "--depth");
+  const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
+  const limit = parseMapCrawlInteger(flags.limit, "--limit");
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
   // explicit --provider > SCOUTLINE_PROVIDER > quota-ranked pick.
@@ -2691,9 +2708,9 @@ async function handleCrawl(
           return crawl(
             url,
             {
-              depth: flags.depth ? parseInt(flags.depth as string, 10) : undefined,
-              breadth: flags.breadth ? parseInt(flags.breadth as string, 10) : undefined,
-              limit: flags.limit ? parseInt(flags.limit as string, 10) : undefined,
+              depth,
+              breadth,
+              limit,
               selectPaths: flags["select-paths"] as string | undefined,
               excludePaths: flags["exclude-paths"] as string | undefined,
               instructions: flags.instructions as string | undefined,
@@ -2792,6 +2809,9 @@ async function handleMap(
   if (typeof url !== "string" || (!url.startsWith("http://") && !url.startsWith("https://"))) {
     throw new ValidationError("URL must start with http:// or https://");
   }
+  const depth = parseMapCrawlInteger(flags.depth, "--depth");
+  const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
+  const limit = parseMapCrawlInteger(flags.limit, "--limit");
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
   // explicit --provider > SCOUTLINE_PROVIDER > quota-ranked pick.
@@ -2858,9 +2878,9 @@ async function handleMap(
           return map(
             url,
             {
-              depth: flags.depth ? parseInt(flags.depth as string, 10) : undefined,
-              breadth: flags.breadth ? parseInt(flags.breadth as string, 10) : undefined,
-              limit: flags.limit ? parseInt(flags.limit as string, 10) : undefined,
+              depth,
+              breadth,
+              limit,
               selectPaths: flags["select-paths"] as string | undefined,
               excludePaths: flags["exclude-paths"] as string | undefined,
               instructions: flags.instructions as string | undefined,

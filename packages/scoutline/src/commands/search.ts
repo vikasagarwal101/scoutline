@@ -638,6 +638,16 @@ export function splitMergeSubQueries(query: string): string[] {
   return subQueries;
 }
 
+/** Wait for every started query while preserving Promise.all's first rejection. */
+async function joinStartedQueries<T>(queries: Promise<T>[]): Promise<T[]> {
+  try {
+    return await Promise.all(queries);
+  } catch (error) {
+    await Promise.allSettled(queries);
+    throw error;
+  }
+}
+
 export async function search(
   query: string,
   options: SearchOptions = {},
@@ -673,7 +683,7 @@ export async function search(
   // One executeSearch per sub-query. Each Adapter isolates its own
   // transport per invocation, so the command does not manage client
   // counts or close transports.
-  const perQuerySources = await Promise.all(
+  const perQuerySources = await joinStartedQueries(
     subQueries.map((q) => {
       const request: SearchRequest = controls ? { query: q, controls } : { query: q };
       return executeSearch(
@@ -987,7 +997,7 @@ async function runFanoutArm(
   // parallel inside the arm (same scheduling as the single-provider
   // `--merge` path) and each call owns its transport. The consumption
   // sink + clock are threaded so every billable call records.
-  const perSubQuerySources = await Promise.all(
+  const perSubQuerySources = await joinStartedQueries(
     subQueries.map((q) => {
       const request: SearchRequest = controls ? { query: q, controls } : { query: q };
       return executeSearch(

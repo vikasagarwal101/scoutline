@@ -34,7 +34,7 @@ import {
   persistCompaction,
   BUDGET_REPORT_SCHEMA_VERSION,
 } from "../dist/lib/output-budget-persistence.js";
-import { readLog } from "../dist/lib/artifacts.js";
+import { newRequestId, readLog } from "../dist/lib/artifacts.js";
 import { buildHistoryShowReport } from "../dist/commands/history.js";
 import { withTempDir } from "./helpers/temp-dir.js";
 
@@ -244,6 +244,41 @@ describe("PR #103 fix-round — corrupt-log notice propagation", () => {
 });
 
 describe("PR #103 R2 — requestId collision retry", () => {
+  it("reports the occupied ID when cross-format retries are exhausted", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const constantBytes = (size) => new Uint8Array(size).fill(1);
+      const occupied = newRequestId(NOW, constantBytes);
+      await fs.writeFile(path.join(dir, `${occupied}.md`), "legacy master");
+      await assert.rejects(
+        () => persistCompaction(makeEnvelope(1), { budget: 5, note: "floor" }, META,
+          { ...persistenceOptions(dir), randomBytes: constantBytes }),
+        (error) => {
+          assert.equal(error.code, "FILE_ERROR");
+          assert.match(error.message, /request ID/i);
+          assert.ok(error.message.includes(occupied));
+          assert.doesNotMatch(error.message, /overwrite|\.json/);
+          assert.match(error.help, /retry.*fresh request ID/i);
+          return true;
+        },
+      );
+      assert.equal(await fs.readFile(path.join(dir, `${occupied}.md`), "utf8"), "legacy master");
+      assert.deepEqual(await fs.readdir(dir), [`${occupied}.md`]);
+    });
+  });
+  it("reserves an orphan markdown master's ID before publishing JSON", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const occupied = newRequestId(NOW, byteStream(5));
+      await fs.writeFile(path.join(dir, `${occupied}.md`), "legacy master");
+      const result = await persistCompaction(makeEnvelope(1), { budget: 5, note: "floor" }, META, persistenceOptions(dir));
+      assert.notEqual(result.ref, occupied);
+      assert.equal(await fs.readFile(path.join(dir, `${occupied}.md`), "utf8"), "legacy master");
+      const master = JSON.parse(await fs.readFile(path.join(dir, `${result.ref}.json`), "utf8"));
+      const { log } = await readLog(dir);
+      assert.equal(master.requestId, result.ref);
+      assert.equal(log.entries[0].requestId, result.ref);
+      assert.equal(log.entries[0].masterPath, `${result.ref}.json`);
+    });
+  });
   it("persists under an id collision instead of failing the invocation", async (t) => {
     await withTempDir(t, async (dir) => {
       // First write reserves the id the second persistCompaction call

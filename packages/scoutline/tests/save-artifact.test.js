@@ -30,12 +30,15 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { main } from "../dist/index.js";
 import { TimeoutError } from "../dist/lib/errors.js";
 import { createInMemoryResponseCache, hermeticMainDeps } from "./helpers/hermetic-main.js";
 import { buildProviderCacheKey, buildLegacyReaderCacheKey } from "../dist/lib/cache.js";
 import { createHash } from "node:crypto";
+import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import fsPromises from "node:fs/promises";
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -148,6 +151,185 @@ function readStore(artifactsDir, extension = "json") {
     report,
     store,
   };
+}
+
+it("compiled save remints a journal ID and binds its saved reference", async () => {
+  const dir = makeTempDir("scoutline-save-id-");
+  const original = crypto.randomBytes;
+  const now = () => 1788868800000;
+  try {
+    crypto.randomBytes = (size) => Buffer.alloc(size, 1);
+    syncBuiltinESMExports();
+    const note = makeAdapter();
+    assert.equal(await main(["history", "note", "--capability", "search", "prior note"],
+      baseDeps(note.adapter, [], { env: { SCOUTLINE_ARTIFACTS_DIR: dir }, now })), 0);
+    let draws = 0;
+    crypto.randomBytes = (size) => Buffer.alloc(size, Math.min(++draws, 3));
+    syncBuiltinESMExports();
+    const save = makeAdapter();
+    assert.equal(await main(["search", "q", "--save", join(dir, "export.json")],
+      baseDeps(save.adapter, [], { env: { SCOUTLINE_ARTIFACTS_DIR: dir }, now })), 0);
+    const entries = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).entries;
+    const prior = entries[0];
+    const saved = entries.find((entry) => entry.kind === "save");
+    const journal = entries.at(-1);
+    assert.notEqual(saved.requestId, prior.requestId);
+    assert.equal(journal.saveRef, saved.requestId);
+    assert.equal(saved.masterPath, `${saved.requestId}.json`);
+    assert.equal(JSON.parse(readFileSync(join(dir, saved.masterPath), "utf8")).requestId, saved.requestId);
+    assert.ok(save.stderr.join("").includes(saved.requestId));
+    const show = makeAdapter();
+    assert.equal(await main(["history", "show", prior.requestId], baseDeps(show.adapter, [], { env: { SCOUTLINE_ARTIFACTS_DIR: dir }, now })), 0);
+    assert.ok(show.stdout.join("").includes("prior note"));
+  } finally {
+    crypto.randomBytes = original;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("compiled compaction remints an existing markdown save ID and preserves both reports", async () => {
+  const dir = makeTempDir("scoutline-cross-format-");
+  const exportDir = makeTempDir("scoutline-cross-export-");
+  const original = crypto.randomBytes;
+  const now = () => 1788868800000;
+  try {
+    let draws = 0;
+    crypto.randomBytes = (size) => Buffer.alloc(size, ++draws);
+    syncBuiltinESMExports();
+    const savedRun = makeAdapter();
+    const deps = (adapter) => baseDeps(adapter, [], {
+      env: { SCOUTLINE_ARTIFACTS_DIR: dir }, now,
+      providerDescriptors: [makeSaveSearchDescriptor("zai", [], { result: [{ title: "long", url: "https://example.com", summary: "content ".repeat(300) }] })],
+    });
+    assert.equal(await main(["search", "first", "--save", join(exportDir, "report.md"), "--save-format", "markdown"], deps(savedRun.adapter)), 0);
+    const old = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).entries.find((entry) => entry.kind === "save");
+    const oldContent = readFileSync(join(dir, old.masterPath), "utf8");
+    draws = 0;
+    const compacted = makeAdapter();
+    assert.equal(await main(["search", "second", "--max-chars", "100"], deps(compacted.adapter)), 0);
+    const ref = JSON.parse(compacted.stdout[0]).compaction.ref;
+    assert.notEqual(ref, old.requestId);
+    const entries = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).entries;
+    const row = entries.find((entry) => entry.requestId === ref);
+    assert.equal(row.masterPath, `${ref}.json`);
+    assert.equal(JSON.parse(readFileSync(join(dir, row.masterPath), "utf8")).requestId, ref);
+    assert.equal(readFileSync(join(dir, old.masterPath), "utf8"), oldContent);
+    for (const id of [old.requestId, ref]) {
+      const show = makeAdapter();
+      assert.equal(await main(["history", "show", id], deps(show.adapter)), 0);
+      assert.ok(show.stdout.length);
+    }
+  } finally {
+    crypto.randomBytes = original;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(exportDir, { recursive: true, force: true });
+  }
+});
+
+for (const clearFirst of [false, true]) {
+  it(`compiled compaction and full clear serialize when clear is ${clearFirst ? "first" : "second"}`, async () => {
+    const dir = makeTempDir("scoutline-clear-publication-");
+    const originalRename = fsPromises.rename;
+    const originalOpen = fsPromises.open;
+    const originalUnlink = fsPromises.unlink;
+    let release;
+    let reached;
+    let contended;
+    const held = new Promise((resolve) => { reached = resolve; });
+    const wait = new Promise((resolve) => { release = resolve; });
+    const attempted = new Promise((resolve) => { contended = resolve; });
+    let unlocked;
+    let resume;
+    const unlockedPromise = new Promise((resolve) => { unlocked = resolve; });
+    const resumePromise = new Promise((resolve) => { resume = resolve; });
+    let armed = true;
+    let holding = false;
+    const bounded = async (promise, label) => {
+      let timer;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 10000); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    try {
+      fsPromises.rename = async (from, to) => {
+        const result = await originalRename(from, to);
+        if (armed && String(to).startsWith(dir) && (clearFirst ? basename(String(to)) === "index.json" : /\d{8}T\d{6}Z-[0-9a-f]{4}\.json$/.test(String(to)))) {
+          armed = false;
+          holding = true;
+          reached();
+          await wait;
+          holding = false;
+        }
+        return result;
+      };
+      fsPromises.open = async (...args) => {
+        try { return await originalOpen(...args); }
+        catch (error) {
+          if (holding && args[1] === "wx" && String(args[0]).endsWith("artifacts-write.lock") && error.code === "EEXIST") contended();
+          throw error;
+        }
+      };
+      let pauseUnlock = !clearFirst;
+      fsPromises.unlink = async (target) => {
+        const result = await originalUnlink(target);
+        if (pauseUnlock && String(target).endsWith("artifacts-write.lock")) {
+          pauseUnlock = false;
+          unlocked();
+          await resumePromise;
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+      const run = makeAdapter();
+      const clear = makeAdapter();
+      const deps = (adapter) => baseDeps(adapter, [], {
+        env: { SCOUTLINE_ARTIFACTS_DIR: dir },
+        providerDescriptors: [makeSaveSearchDescriptor("zai", [], { result: [{ title: "long", url: "https://example.com", summary: "content ".repeat(300) }] })],
+      });
+      const runCompaction = () => main(["search", "q", "--max-chars", "100"], deps(run.adapter));
+      const runClear = () => main(["history", "clear", "--all"], deps(clear.adapter));
+      const first = clearFirst ? runClear() : runCompaction();
+      await bounded(held, "first publication hook");
+      const second = clearFirst ? runCompaction() : runClear();
+      await bounded(attempted, "contending lock attempt");
+      release();
+      if (!clearFirst) {
+        await bounded(unlockedPromise, "first lock release");
+        assert.equal(await bounded(second, "clear completion"), 0);
+        resume();
+      }
+      assert.equal(await bounded(first, "first command"), 0);
+      assert.equal(await bounded(second, "second command"), 0);
+      const ref = JSON.parse(run.stdout[0]).compaction.ref;
+      const entries = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")).entries;
+      const entry = entries.find((item) => item.requestId === ref);
+      if (clearFirst) {
+        assert.ok(entry);
+        assert.equal(JSON.parse(readFileSync(join(dir, entry.masterPath), "utf8")).requestId, ref);
+        const show = makeAdapter();
+        assert.equal(await main(["history", "show", ref], deps(show.adapter)), 0);
+        assert.ok(show.stdout.join("").includes("content content"));
+      } else {
+        assert.equal(entry, undefined);
+        assert.ok(!readdirSync(dir).includes(`${ref}.json`));
+      }
+    } finally {
+      release?.();
+      resume?.();
+      fsPromises.rename = originalRename;
+      fsPromises.open = originalOpen;
+      fsPromises.unlink = originalUnlink;
+      syncBuiltinESMExports();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 describe("save-artifacts T4: the --save hook at the invocation seam", () => {

@@ -984,7 +984,7 @@ function extractGlobalOptions(args: string[]): {
     if (arg === undefined) continue;
     if (arg === "--output-format" || arg === "-O") {
       const value = args[i + 1];
-      if (value === undefined) {
+      if (value === undefined || value.startsWith("-")) {
         throw new ValidationError(
           `${arg} requires a value.`,
           `Use one of: ${OUTPUT_MODES.join(", ")}`,

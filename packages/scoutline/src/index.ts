@@ -5957,7 +5957,10 @@ function withCaptureInvoke(
     ...slot,
     invoke: async (...args: unknown[]) => {
       try {
-        const outcome = await invoke(...args);
+        // #357: keep the operation object as the receiver — several
+        // adapters' invoke() methods call `this.validate(request)`, and a
+        // bare call throws TypeError (UNKNOWN_ERROR) before any request.
+        const outcome = await invoke.apply(slot, args);
         capture.servedProvider = id;
         capture.servedFrom = "live";
         if (armCell !== undefined) armCell.servedFrom = "live";

@@ -21,6 +21,7 @@ import { invokeCommand } from "../command-invocation.js";
 import type { OutputMode } from "../lib/output.js";
 import { ValidationError, FileError, TimeoutError, NetworkError, ApiError } from "../lib/errors.js";
 import { rejectSmuggledMaxChars } from "../lib/output-budget.js";
+import { TIMEOUT_MS_MAX } from "../lib/timeout.js";
 import { MAX_BUFFERED_RESPONSE_BYTES, readBoundedResponseBody } from "../lib/bounded-body.js";
 import { isPdfBuffer, extractPdfText, repairPdf } from "../lib/pdf.js";
 import type { HandlerDependencies } from "../index.js";
@@ -59,7 +60,7 @@ Options:
   --header, -H <K:V>       Custom HTTP header (can be specified multiple times)
   --pdf <text|raw>         PDF processing: text (extract text layer) or raw (preserve bytes)
   --pdf-repair             Attempt structural/xref repair on broken PDF documents
-  --timeout <ms>           Request timeout in milliseconds (default: 30000)
+  --timeout <ms>           Request timeout in ms (default: 30000, max: ${TIMEOUT_MS_MAX})
   --help, -h               Show this help message
 
 Global Options:
@@ -211,6 +212,15 @@ export function parseFetchArgs(args: readonly string[]): {
           "The value must be a safe integer (e.g. 30000), not zero or an oversized digit string.",
         );
       }
+      // Issue #346: Node's setTimeout fires an above-ceiling delay almost
+      // immediately (the delay wraps to ~1 ms), so accepting one would abort
+      // a healthy fetch while still reporting the oversized budget.
+      if (parsedTimeout > TIMEOUT_MS_MAX) {
+        throw new ValidationError(
+          `Invalid --timeout value "${next}".`,
+          `--timeout must be at most ${TIMEOUT_MS_MAX} ms (Node setTimeout limit).`,
+        );
+      }
       timeout = parsedTimeout;
       i += 2;
     } else if (!arg.startsWith("-")) {
@@ -261,6 +271,17 @@ export async function executeFetch(
   // Issue #105: `maxChars` is not an executeFetch option — the CLI
   // rejects `--max-chars` on fetch at parse time; fail loud here too.
   rejectSmuggledMaxChars(options, "executeFetch");
+
+  // Issue #346: reject an above-ceiling timeout before any transport is
+  // constructed. Node treats a delay above the 32-bit signed maximum as an
+  // immediate ~1 ms timer, so this value would abort an otherwise-healthy
+  // fetch while the reported budget still claimed the oversized value.
+  if (options.timeout !== undefined && options.timeout > TIMEOUT_MS_MAX) {
+    throw new ValidationError(
+      `Invalid --timeout value "${options.timeout}".`,
+      `--timeout must be at most ${TIMEOUT_MS_MAX} ms (Node setTimeout limit).`,
+    );
+  }
 
   const method = options.method ?? "GET";
   const validMethods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];

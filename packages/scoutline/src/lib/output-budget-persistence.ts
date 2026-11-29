@@ -3,9 +3,7 @@
  *
  * Reference preservation: when {@link applyBudget} fires (a compaction
  * is present), the FULL untrimmed envelope is written to the artifacts
- * store through the EXISTING seams — `writeArtifact` + `appendLogEntry`
- * (both REUSE-ONLY; the 90-symbol CRITICAL `writeArtifact` surface is
- * never modified, this is a new call site) — mirroring the save hook's
+ * store through the combined `writeArtifactWithLogEntry` seam — mirroring the save hook's
  * shape (createSaveArtifactHook, index.ts): master
  * `{schemaVersion:1, requestId, result}` where `result` is the
  * POST-REDACTION, PRE-COMPACTION payload — exactly what an unbudgeted
@@ -33,14 +31,13 @@ import type {
   RandomBytesSource,
 } from "./artifacts.js";
 import {
-  appendLogEntry,
+  ArtifactIdCollisionError,
   newRequestId,
   resolveArtifactsDir,
-  writeArtifact,
+  writeArtifactWithLogEntry,
   CLI_VERSION,
 } from "./artifacts.js";
 import type { BudgetCompaction } from "./output-budget.js";
-import * as path from "node:path";
 
 /**
  * Report schema version — the SAME 1 as the save hook's
@@ -71,7 +68,7 @@ export interface PersistCompactionOptions {
   /** Injectable entropy so hermetic tests never touch crypto. */
   readonly randomBytes?: RandomBytesSource;
   /**
-   * Fix-round (review): sink for {@link appendLogEntry}'s corrupt-log
+   * Fix-round (review): sink for the corrupt-log
    * reset notice, mirroring createSaveArtifactHook's
    * `notice(logNotice)`. Without it a corrupt `index.json` is silently
    * reset by this run's append — earlier artifacts become unreachable
@@ -84,9 +81,9 @@ export interface PersistCompactionOptions {
  * Persist the full untrimmed envelope for a fired budget and return the
  * same `compaction` with `ref` filled in. The master's `result` equals
  * `envelope` verbatim (the caller already redacted it — the save seam's
- * contract, mirrored). Master first, then the log append (the save
- * hook's D6 write order, log entry MANDATORY so `history show` can
- * recover the artifact offline). Json-only by design: `history show`
+ * contract, mirrored). Master and log are published under the same lock
+ * as history clear; the log entry is MANDATORY so `history show` can
+ * recover the artifact offline. Json-only by design: `history show`
  * parses json masters; a markdown extension on json content would be
  * an unrecoverable artifact.
  */
@@ -98,45 +95,25 @@ export async function persistCompaction(
 ): Promise<BudgetCompaction> {
   if (compaction.ref !== undefined) return compaction;
   const dir = resolveArtifactsDir(options.env, options.platform);
-  // Fix-round R2 (HIGH): requestIds are seconds-timestamp + 2 random
-  // bytes — a collision must not fail the whole budgeted invocation.
-  // Retry with a fresh ID when writeArtifact refuses an existing
-  // master; any other error still propagates. Bounded (3 attempts):
-  // repeated refusal means the store is adversarial, not unlucky.
   let requestId = "";
-  let masterPath = "";
-  let attempts = 0;
-  for (;;) {
-    attempts += 1;
+  for (let attempt = 0; ; attempt += 1) {
     requestId = newRequestId(options.now(), options.randomBytes);
-    const content = `${serializeIndented({
-      schemaVersion: BUDGET_REPORT_SCHEMA_VERSION,
-      requestId,
-      result: envelope,
-    })}\n`;
+    const content = `${serializeIndented({ schemaVersion: BUDGET_REPORT_SCHEMA_VERSION, requestId, result: envelope })}\n`;
+    const entry: SaveLogEntry = {
+      kind: "save", requestId, timestamp: options.now(), command: meta.command,
+      args: meta.args, provider: meta.provider, outputFormat: meta.outputFormat,
+      artifactFormat: "json", cliVersion: CLI_VERSION, masterPath: `${requestId}.json`,
+    };
+    let logNotice: string | undefined;
     try {
-      masterPath = await writeArtifact(dir, requestId, content, { format: "json" });
-      break;
+      logNotice = await writeArtifactWithLogEntry(dir, requestId, content, entry, { format: "json" });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (attempts < 3 && message.includes("Refusing to overwrite existing artifact")) continue;
-      throw error;
+      if (!(error instanceof ArtifactIdCollisionError) || attempt === 8) throw error;
+      continue;
     }
+    if (logNotice !== undefined) options.onNotice?.(logNotice);
+    break;
   }
-  const entry: SaveLogEntry = {
-    kind: "save",
-    requestId,
-    timestamp: options.now(),
-    command: meta.command,
-    args: meta.args,
-    provider: meta.provider,
-    outputFormat: meta.outputFormat,
-    artifactFormat: "json",
-    cliVersion: CLI_VERSION,
-    masterPath: path.basename(masterPath),
-  };
-  const logNotice = await appendLogEntry(dir, entry);
-  if (logNotice !== undefined) options.onNotice?.(logNotice);
   return { ...compaction, ref: requestId };
 }
 

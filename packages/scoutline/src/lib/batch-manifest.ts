@@ -13,12 +13,13 @@
  * level, op level, inside `input`) naming the first offender, and old
  * manifests either parse cleanly or reject — never silently reinterpreted.
  *
- * This module performs no I/O of its own: provider capability checks run
- * against injected descriptors (never `descriptor.create()`), and output
- * dirname existence runs against an injected `dirExists` probe.
+ * Provider capability checks run against injected descriptors (never
+ * `descriptor.create()`), and output dirname existence uses an injected
+ * `dirExists` probe. Existing parents are resolved for collision detection.
  */
 
 import * as path from "node:path";
+import { realpathSync } from "node:fs";
 import { ValidationError } from "./errors.js";
 import { PROVIDER_IDS } from "../providers/types.js";
 import type { ProviderCapability, ProviderDescriptor, ProviderId } from "../providers/types.js";
@@ -617,6 +618,7 @@ export function parseBatchManifest(raw: unknown, deps: BatchManifestDeps): Batch
   // same target would silently overwrite each other at the D9 rename, so
   // duplicates reject at parse naming the earlier owner.
   const seenOutputs = new Map<string, string>();
+  const seenPhysicalOutputs = new Map<string, string>();
   const operations: BatchOperation[] = [];
   for (let index = 0; index < rawOperations.length; index++) {
     const where = `operations[${index}]`;
@@ -717,13 +719,25 @@ export function parseBatchManifest(raw: unknown, deps: BatchManifestDeps): Batch
       // write would let the later op silently overwrite the earlier
       // op's result. The operation record keeps the raw declared string.
       const outputKey = path.resolve(rawOutput);
-      const priorOwner = seenOutputs.get(outputKey);
+      // Native realpath walks symlinks before `..`, like the writer.
+      // Resolve only the existing parent: rename replaces the final entry,
+      // so resolving a final symlink would describe a different destination.
+      // Keep the lexical key too, including when realpath is unavailable.
+      let physicalKey: string | undefined;
+      try {
+        physicalKey = path.join(realpathSync.native(dir), path.basename(rawOutput));
+      } catch {
+        // Preserve the existing directory probe and write-error contracts.
+      }
+      const priorOwner = seenOutputs.get(outputKey) ??
+        (physicalKey === undefined ? undefined : seenPhysicalOutputs.get(physicalKey));
       if (priorOwner !== undefined) {
         throw new ValidationError(
           `${where}: duplicate output target "${rawOutput}" (already declared by operation "${priorOwner}")`,
         );
       }
       seenOutputs.set(outputKey, name);
+      if (physicalKey !== undefined) seenPhysicalOutputs.set(physicalKey, name);
       output = rawOutput;
     }
 

@@ -320,6 +320,36 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     assert.match(realInitRun.stdout, /agent registration removed/);
   });
 
+  it("handles malformed global options alongside --unregister= without uncaught rejections or breaking top-level help", async (t) => {
+    const errFixture = await setupRegisteredFixture(t);
+    const errRun = await runProcess(
+      ["init", "--output-format", "--unregister=--output-format", "--provider"],
+      {
+        configDir: errFixture.configRoot,
+        env: { HOME: errFixture.home },
+      },
+    );
+    assert.equal(errRun.code, 1);
+    assert.equal(errRun.stdout, "");
+    const err = JSON.parse(errRun.stderr);
+    assert.equal(err.code, "VALIDATION_ERROR");
+    assert.notEqual(err.code, "LOAD_ERROR");
+    await assertSnapshotByteIdentical(errFixture.snapshot, "aligned extraction error boundary");
+
+    const topHelpFixture = await setupRegisteredFixture(t);
+    const topHelpRun = await runProcess(
+      ["--help", "--unregister=--output-format", "--provider", "--output-format", "json"],
+      {
+        configDir: topHelpFixture.configRoot,
+        env: { HOME: topHelpFixture.home },
+      },
+    );
+    assert.equal(topHelpRun.code, 0, `top-level help must succeed (stderr=${topHelpRun.stderr})`);
+    assert.equal(topHelpRun.stderr, "");
+    assert.match(topHelpRun.stdout, /Usage:/);
+    await assertSnapshotByteIdentical(topHelpFixture.snapshot, "top-level help with attached unregister");
+  });
+
   it("preserves bare init --unregister reversal and empty-equals init --unregister= normalization", async (t) => {
     for (const flagArgs of [["--unregister"], ["--unregister="]]) {
       const fixture = await setupRegisteredFixture(t);

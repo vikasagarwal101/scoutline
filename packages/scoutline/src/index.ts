@@ -6874,8 +6874,39 @@ export async function main(
   // boolean key.
   const normalizedArgs = normalizeEqualsFormFlags(args);
   let extracted: ReturnType<typeof extractGlobalOptions>;
+  let initAlignedRest: string[];
   try {
     extracted = extractGlobalOptions(normalizedArgs);
+    // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
+    // deriving `init` command admission, help precedence, validation, and
+    // reversal so:
+    //   1. A detached value (e.g. `--output-format --unregister=init`) cannot
+    //      masquerade as the `init` command.
+    //   2. Attached help-like text (`--unregister=--help`, `--unregister=-h`)
+    //      and dash-prefixed values (`--unregister=-1`) keep their
+    //      attached-value boundary rather than acting as synthetic
+    //      `--help`/`-1` flags.
+    //   3. Top-level `--help`/`-h`/`--version`/`-v` short-circuits stay
+    //      untouched, and any error thrown by the aligned extraction shares
+    //      this formatted error boundary rather than escaping `main()`.
+    const hasValuedEqualsUnregisterInArgs = args.some(
+      (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
+    );
+    const firstRest = extracted.rest[0];
+    initAlignedRest =
+      hasValuedEqualsUnregisterInArgs &&
+      firstRest !== "--help" &&
+      firstRest !== "-h" &&
+      firstRest !== "--version" &&
+      firstRest !== "-v"
+        ? extractGlobalOptions(
+            args.flatMap((arg) =>
+              arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+                ? [arg]
+                : normalizeEqualsFormFlags([arg]),
+            ),
+          ).rest
+        : extracted.rest;
   } catch (error) {
     invocation.writeStderr(
       formatErrorOutput(error, bestEffortOutputMode(normalizedArgs, invocation), envSecrets),
@@ -6973,29 +7004,6 @@ export async function main(
     return getErrorExitCode(error);
   }
 
-  // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
-  // deriving `init` command admission, help precedence, validation, and
-  // reversal so:
-  //   1. A detached value (e.g. `--output-format --unregister=init`) cannot
-  //      masquerade as the `init` command.
-  //   2. Attached help-like text (`--unregister=--help`, `--unregister=-h`)
-  //      and dash-prefixed values (`--unregister=-1`) keep their attached-value
-  //      boundary rather than acting as synthetic `--help`/`-1` flags.
-  //   3. Admission, help precedence, validation, and reversal all agree on
-  //      the exact same `effectiveRest` slice without altering shared #263
-  //      equals normalization for other commands or empty `--unregister=`.
-  const hasValuedEqualsUnregisterInArgs = args.some(
-    (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
-  );
-  const initAlignedRest = hasValuedEqualsUnregisterInArgs
-    ? extractGlobalOptions(
-        args.flatMap((arg) =>
-          arg.startsWith("--unregister=") && arg.length > "--unregister=".length
-            ? [arg]
-            : normalizeEqualsFormFlags([arg]),
-        ),
-      ).rest
-    : rest;
   const effectiveRest =
     rest[0] === "init" || initAlignedRest[0] === "init" ? initAlignedRest : rest;
 

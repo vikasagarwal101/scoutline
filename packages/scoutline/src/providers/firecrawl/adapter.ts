@@ -960,7 +960,8 @@ async function persistCrawlId(
 /**
  * Serialize the listActive→create→persist critical section per request so two
  * concurrent identical crawls can't both POST (and charge) a job — the second
- * waits, then reclaims the first's job from `/active` instead of re-POSTing.
+ * waits, then resumes the first's persisted job (or reclaims it from
+ * `/active`) instead of re-POSTing.
  *
  * Delegates to the shared {@link withAsyncFileLock} helper. When `stateDir`
  * is undefined (in-memory test mode), the lock is a no-op.
@@ -984,8 +985,11 @@ async function withCrawlLock<T>(
  * fresh one. On a state-file miss, GET /v2/crawl/active and adopt a matching
  * job; else POST /v2/crawl and persist the id. The whole listActive→create→
  * persist sequence runs under {@link withCrawlLock} so concurrent identical
- * invocations serialize (the second reclaims the first's job instead of
- * re-POSTing). The create POST is zero-retry at the shared-execution layer.
+ * invocations serialize (the second resumes or reclaims the first's job
+ * instead of re-POSTing). The state file is re-read first, under the lock: a
+ * caller reads it before waiting, and the previous holder may have persisted
+ * a job for this same request since (#334). The create POST is zero-retry at
+ * the shared-execution layer.
  */
 async function reclaimOrCreateCrawlJob(
   apiKey: string,
@@ -1000,6 +1004,11 @@ async function reclaimOrCreateCrawlJob(
     stateDir,
     identityHash,
     async () => {
+      // Resume whatever the previous holder persisted, independent of what
+      // /active reports. The not-found recreation caller drops the dead id
+      // before taking the lock, so it is never re-adopted here.
+      const persisted = await stateFile.read(identityHash);
+      if (persisted !== null) return persisted.requestId;
       const active = await listActiveFirecrawlCrawls(apiKey, transport);
       const matched = matchActiveCrawl(active, request, params);
       if (matched !== undefined) {

@@ -3,16 +3,16 @@
  *
  * `crawl --provider firecrawl` resumes a persisted running job and runs
  * list-active → create → persist behind a per-request file lock, so two
- * identical invocations do not both POST (and pay for) a job. The waiter
- * read its state file BEFORE waiting. Admitted, it went straight to the
- * active list, which can leave out a job created moments earlier, and
- * created a second one.
+ * identical invocations do not both POST a job. The waiter read its state
+ * file BEFORE waiting. Admitted, it went straight to the active list,
+ * which can leave out a job created moments earlier, and created a second
+ * one.
  *
- * Each row runs the built `bin/scoutline.js` twice over the fake transport
- * in `./helpers/firecrawl-crawl-lock-transport.mjs`. Both processes share
- * one disposable cache root, which holds the crawl state and the create
- * lock. Every other store is separate: HOME, config (so watch and
- * investigation records), artifacts and history.
+ * Each row runs the built `bin/scoutline.js` as overlapping processes over
+ * the fake transport in `./helpers/firecrawl-crawl-lock-transport.mjs`.
+ * They share one disposable cache root, which holds the crawl state and
+ * the create lock. Every other store is separate per process: HOME,
+ * config (so watch and investigation records), artifacts and history.
  *
  * The rows advance on ledger lines, never on a timer. The creator is held
  * inside its lock until the other process has been refused the lock, and no
@@ -176,8 +176,9 @@ test("control: a crawl started after the first job completed and its state was d
   const first = pair.start("first", { active: "matching" });
   await pair.see("first poll");
   await pair.open("complete");
+  const firstRun = await first; // exited, so its completed job's state is gone
   const second = await pair.start("second", { active: "matching" });
-  const runs = [await first, await second];
+  const runs = [firstRun, second];
   const ledger = readLedger(await pair.lines());
   settled(runs, ledger);
   assert.deepEqual(await readdir(join(pair.root, "cache", "crawl")), [], "the completed job left no state");

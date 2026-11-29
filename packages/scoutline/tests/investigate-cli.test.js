@@ -22,6 +22,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -204,6 +205,31 @@ function envelopeMessage(envelope) {
 // ---------------------------------------------------------------------------
 
 describe("investigate: main() hermetic dispatch + output modes", () => {
+  it("extracts canonical equivalents from synthetic sources with original ranges and digest", async () => {
+    for (const [question, word, expected] of [
+      ["café", "cafe\u0301", true], ["cafe\u0301", "café", true],
+      ["café", "café", true], ["cafe\u0301", "cafe\u0301", true],
+      ["cafe", "cafe\u0301", false], ["café", "cafe", false],
+      ["rust", "trust", false], ["東京", "東京は大きい", true],
+    ]) {
+      const url = "https://e/canonical";
+      const content = `😀 Intro.  A ${word} exists.`;
+      const search = makeSearchDescriptor("tavily", new Proxy({}, {
+        get: () => [{ title: "Synthetic source", url, summary: "fixture" }],
+      }));
+      const reader = makeReaderDescriptor("zai", { [url]: { content } });
+      const { adapter, stdout, stderr } = makeAdapter();
+      const status = await main(["--provider", "tavily", "investigate", question, "--no-cache", "--no-journal"],
+        hermeticMainDeps({ invocation: adapter, providerDescriptors: [search.descriptor, reader.descriptor] }));
+      assert.equal(status, 0, JSON.stringify(stderr));
+      const source = JSON.parse(stdout[0]).sources[0];
+      assert.equal(source.contentSha256, createHash("sha256").update(content, "utf8").digest("hex"));
+      const quote = `A ${word} exists.`;
+      assert.deepEqual(source.passages, expected ? [{ quote, charRange: [11, 11 + quote.length] }] : []);
+      for (const passage of source.passages) assert.equal(content.slice(...passage.charRange), passage.quote);
+    }
+  });
+
   it("investigate \"q\" returns the pack in data mode", async () => {
     const grid = baseGrid();
     const reader = baseReader();

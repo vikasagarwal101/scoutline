@@ -104,17 +104,20 @@ export function splitWindows(content: string): Window[] {
 }
 
 /**
- * Whole-word containment. ASCII terms keep the boundary guard;
+ * Compare NFC copies only: original quotes and offsets stay untouched.
+ * ASCII terms keep the boundary guard (including combining marks);
  * non-ASCII terms match as substrings — unspaced scripts (CJK) have
  * no word separators, so the boundary class can never fire between
  * letters (issue #271).
  */
 function containsWholeWord(content: string, term: string): boolean {
+  content = content.normalize("NFC");
+  term = term.normalize("NFC");
   const asciiTerm = /^[\x00-\x7f]*$/.test(term);
   const body = escapeRegExp(term);
   const re = new RegExp(
     asciiTerm
-      ? `(^|[^\\p{L}\\p{N}_])${body}(?:[^\\p{L}\\p{N}_]|$)`
+      ? `(^|[^\\p{L}\\p{N}\\p{M}_])${body}(?:[^\\p{L}\\p{N}\\p{M}_]|$)`
       : body,
     "iu",
   );

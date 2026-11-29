@@ -157,17 +157,19 @@ function escapeRegExp(s: string): string {
 }
 
 /**
- * Whole-word containment. ASCII terms keep the boundary guard
- * (`[^\p{L}\p{N}_]` on both sides). Non-ASCII terms match as
+ * Compare NFC copies only. ASCII terms keep the boundary guard
+ * (letters, numbers, marks and underscore). Non-ASCII terms match as
  * substrings: unspaced scripts (CJK) have no word separators, so the
  * boundary class can never fire between letters (issue #271).
  */
 function containsWholeWord(content: string, term: string): boolean {
+  content = content.normalize("NFC");
+  term = term.normalize("NFC");
   const asciiTerm = /^[\x00-\x7f]*$/.test(term);
   const body = escapeRegExp(term);
   const re = new RegExp(
     asciiTerm
-      ? `(^|[^\\p{L}\\p{N}_])${body}(?:[^\\p{L}\\p{N}_]|$)`
+      ? `(^|[^\\p{L}\\p{N}\\p{M}_])${body}(?:[^\\p{L}\\p{N}\\p{M}_]|$)`
       : body,
     "iu",
   );

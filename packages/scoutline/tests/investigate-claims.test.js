@@ -73,6 +73,19 @@ function mkSource(index, passages) {
 
 const SOURCES = [mkSource(0, [S0_P0, S0_P1]), mkSource(1, [S1_P0, S1_P1])];
 
+it("matches canonical claim terms independently of extraction", () => {
+  for (const [claim, quote, expected] of [
+    ["café", "cafe\u0301", true], ["cafe\u0301", "café", true],
+    ["café", "café", true], ["cafe\u0301", "cafe\u0301", true],
+    ["cafe", "cafe\u0301", false], ["café", "cafe", false],
+    ["q", "q\u0301", false], ["rust", "trust", false], ["東京", "東京は大きい", true],
+  ]) {
+    const result = matchClaimsToEvidence({ statement: claim, claims: [claim], sources: [mkSource(0, [quote])] });
+    assert.equal(result.claims[0].verdict, expected ? "corroborated" : "unresolved", `${claim} / ${quote}`);
+    assert.deepEqual(result.claims[0].evidence, expected ? [{ sourceIndex: 0, passageIndex: 0 }] : []);
+  }
+});
+
 const STATEMENT =
   "Alpha reactors process data quietly. " +
   "Beta turbines never finish work. " +

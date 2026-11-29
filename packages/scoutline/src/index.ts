@@ -957,7 +957,7 @@ export const IF_ARMS = new Set(
   ),
 );
 
-function extractGlobalOptions(args: string[]): {
+function extractGlobalOptions(args: string[], separatedFormatOptions: ReadonlySet<number>): {
   outputFormat?: string;
   forcePretty?: boolean;
   forceRaw?: boolean;
@@ -984,7 +984,7 @@ function extractGlobalOptions(args: string[]): {
     if (arg === undefined) continue;
     if (arg === "--output-format" || arg === "-O") {
       const value = args[i + 1];
-      if (value === undefined || value.startsWith("-")) {
+      if (value === undefined || (separatedFormatOptions.has(i) && value.startsWith("-"))) {
         throw new ValidationError(
           `${arg} requires a value.`,
           `Use one of: ${OUTPUT_MODES.join(", ")}`,
@@ -1212,8 +1212,8 @@ function resolveOutputMode(
  * itself (a valueless or option-shadowed `--provider`). The partially
  * parsed result never escapes the throw, so the requested mode is
  * re-derived from the raw argv. This helper owns ONLY the argv
- * re-extraction — token consumption mirrors `extractGlobalOptions`
- * exactly (the follower of `--output-format`/`-O` is its value) — and
+ * re-extraction — its historical scan consumes the follower of
+ * `--output-format`/`-O` even if it resembles an option — and
  * delegates every precedence and fallback decision to the one shared
  * `resolveOutputMode` through its non-throwing `lenient` path, so
  * normal and extraction-error resolution cannot diverge (review
@@ -6904,11 +6904,25 @@ export async function main(
   // total-length-preserving plus at most the split tokens; the only
   // behavior change is where a `--flag=value` used to be a garbage
   // boolean key.
-  const normalizedArgs = normalizeEqualsFormFlags(args);
+  // Keep raw standalone format flags distinguishable from identical text
+  // created by splitting another flag's equals value.
+  const normalizeWithOrigins = (preserveUnregister: boolean) => {
+    const tokens: string[] = [];
+    const separatedFormatOptions = new Set<number>();
+    for (const arg of args) {
+      if (arg === "--output-format" || arg === "-O") separatedFormatOptions.add(tokens.length);
+      tokens.push(...(preserveUnregister && arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+        ? [arg]
+        : normalizeEqualsFormFlags([arg])));
+    }
+    return { tokens, separatedFormatOptions };
+  };
+  const normalized = normalizeWithOrigins(false);
+  const normalizedArgs = normalized.tokens;
   let extracted: ReturnType<typeof extractGlobalOptions>;
   let initAlignedRest: string[];
   try {
-    extracted = extractGlobalOptions(normalizedArgs);
+    extracted = extractGlobalOptions(normalizedArgs, normalized.separatedFormatOptions);
     // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
     // deriving `init` command admission, help precedence, validation, and
     // reversal so:
@@ -6925,17 +6939,15 @@ export async function main(
       (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
     );
     const firstRest = extracted.rest[0];
-    const buildArgsForInit = () =>
-      args.flatMap((arg) =>
-        arg.startsWith("--unregister=") && arg.length > "--unregister=".length
-          ? [arg]
-          : normalizeEqualsFormFlags([arg]),
-      );
+    const extractForInit = () => {
+      const aligned = normalizeWithOrigins(true);
+      return extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions).rest;
+    };
     if (hasValuedEqualsUnregisterInArgs && firstRest === "init") {
-      initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+      initAlignedRest = extractForInit();
     } else if (hasValuedEqualsUnregisterInArgs && extracted.rest.includes("init")) {
       try {
-        initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+        initAlignedRest = extractForInit();
       } catch {
         initAlignedRest = extracted.rest;
       }

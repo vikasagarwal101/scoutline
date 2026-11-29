@@ -290,6 +290,7 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
       assert.equal(stdout, "", `${argv.join(" ")} must not print agent registration removed`);
       const err = JSON.parse(stderr);
       assert.equal(err.code, "VALIDATION_ERROR");
+      assert.match(err.error, /--output-format requires a value/);
 
       await assertSnapshotByteIdentical(fixture.snapshot, argv.join(" "));
     }
@@ -302,15 +303,15 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
         env: { HOME: helpFixture.home },
       },
     );
-    assert.equal(helpRun.code, 0);
-    assert.equal(helpRun.stderr, "");
-    assert.match(helpRun.stdout, /Usage:/);
+    assert.equal(helpRun.code, 1);
+    assert.equal(helpRun.stdout, "");
+    assert.match(JSON.parse(helpRun.stderr).error, /--output-format requires a value/);
     assert.doesNotMatch(helpRun.stdout, /agent registration removed/);
     await assertSnapshotByteIdentical(helpFixture.snapshot, "detached init without command");
 
     const realInitFixture = await setupRegisteredFixture(t);
     const realInitRun = await runProcess(
-      ["--output-format", "--unregister=init", "--output-format", "json", "init", "--unregister"],
+      ["--output-format", "pretty", "--output-format", "json", "init", "--unregister"],
       {
         configDir: realInitFixture.configRoot,
         env: { HOME: realInitFixture.home },
@@ -488,7 +489,7 @@ describe("#358 init --unregister dispatcher boundary (in-process main())", () =>
 
       const err = JSON.parse(stderr.join(""));
       assert.equal(err.code, "VALIDATION_ERROR");
-      assert.match(err.error, /--unregister/);
+      assert.match(err.error, argv[0] === "--output-format" ? /--output-format requires a value/ : /--unregister/);
 
       await assertSnapshotByteIdentical(fixture.snapshot, `main() ${argv.join(" ")}`);
     }

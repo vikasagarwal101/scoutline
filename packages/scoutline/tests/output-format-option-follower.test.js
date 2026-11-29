@@ -63,3 +63,21 @@ test("extraction errors retain best-effort output formatting", async () => {
   assert.equal(pretty.requests + fallback.requests, 0);
   assert.equal(pretty.writes + fallback.writes, 0);
 });
+
+test("earlier malformed globals keep their diagnostic", async () => {
+  const result = await run(["search", "synthetic", "--provider", "--output-format", "--no-cache", "--output-format", "data"]);
+  assert.equal(result.code, 1);
+  assert.match(JSON.parse(result.stderr).error, /--provider requires a value/);
+  assert.equal(result.stdout, "");
+  assert.equal(result.requests + result.writes, 0);
+});
+
+test("an equals value resembling a format option keeps help behavior", async () => {
+  for (const value of ["--output-format", "-O"]) {
+    const result = await run(["--help", `--unregister=${value}`, "--provider", "--output-format", "json"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Usage:/);
+    assert.equal(result.stderr, "");
+    assert.equal(result.requests + result.writes, 0);
+  }
+});

@@ -816,8 +816,13 @@ after a round commits, stderr remains an error with the fixed message
 inspect selector containing the exact retained reference and committed revision.
 Parse that selector, add request `schemaVersion: 1`, and inspect the existing
 record (for example `collection: "outcomes"`); do not repeat `start` to recover
-the view. A restrictive profile may still refuse some pages; never disable
-credential redaction to force them. Local records are retained until explicit safe-owned
+the view. If `start` is interrupted before dispatch after its initial record
+was created, the CLI exits 130 with `Round cancelled before dispatch.` and
+the error `help` is the bare investigation reference. To remove that record,
+submit a caller request `{ "schemaVersion": 1, "operation": "delete",
+"investigationRef": "<help>" }` using that exact help value. A restrictive
+profile may still refuse some pages; never disable credential redaction to
+force them. Local records are retained until explicit safe-owned
 deletion and are stored under `SCOUTLINE_INVESTIGATIONS_DIR` or
 `<config-root>/investigations`.
 

@@ -478,7 +478,8 @@ async function execute(input: StartCallerRoundInput | ContinueCallerRoundInput, 
   const pendingLegacyContext = state.historyContinuity === undefined && identity !== undefined && input.deps.judge !== null && candidates.length > 0 &&
     (leads.length > 0 || (c.limits.maxSearchAttempts > 0 && frozenLeanQueryPlan(c).some(p => !issuedQueries.includes(p.query))));
   if (prepared.unavailable || pendingLegacyContext) throw new ValidationError("Caller legacy history continuity unavailable for the requested semantic closure.");
-  if (input.deps.externalSignal?.aborted) throw new ValidationError("Round cancelled before dispatch.");
+  if (input.deps.externalSignal?.aborted) throw new ValidationError("Round cancelled before dispatch.",
+    intent === "start" && base.revision === 0 && /^inv_[0-9a-f]{32}$/.test(ref) ? ref : undefined);
   const rid = `r-${randomUUID()}`; await handle.beginRound({ roundId: rid, intent });
   const bodies = [...base.bodies]; let newBytes = 0;
   const list = (b: RetainedBodyRef): void => { if (!bodies.some(x => x.bodyId === b.bodyId)) bodies.push(b); };

@@ -17,13 +17,13 @@
  *
  * The clamp is the ENV-override rule, not the CLI rule: `*_TIMEOUT`
  * environment values have no user-facing error channel, so an invalid
- * value falls to the provider default and an above-ceiling value is
- * clamped down to that ceiling. CLI `--timeout` flags (fetch, watch,
- * archive) and the programmatic acquisition seam validate the same
- * ceiling UP FRONT instead and reject with `VALIDATION_ERROR` before any
- * transport is constructed, because a silent cap would misreport the
- * budget the user asked for. Both surfaces agree on
- * {@link TIMEOUT_MS_MAX}; they differ only in how they report an
+ * value falls back to the provider default, while an above-ceiling value
+ * is clamped to {@link TIMEOUT_MS_MAX} — NOT to the provider default. CLI
+ * `--timeout` flags (fetch, watch, archive) and the programmatic
+ * acquisition seam validate the same ceiling UP FRONT instead and reject
+ * with `VALIDATION_ERROR` before any transport is constructed, because a
+ * silent cap would misreport the budget the user asked for. Both surfaces
+ * agree on {@link TIMEOUT_MS_MAX}; they differ only in how they report an
  * out-of-range value.
  */
 

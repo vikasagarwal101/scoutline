@@ -60,7 +60,7 @@ Options:
   --header, -H <K:V>       Custom HTTP header (can be specified multiple times)
   --pdf <text|raw>         PDF processing: text (extract text layer) or raw (preserve bytes)
   --pdf-repair             Attempt structural/xref repair on broken PDF documents
-  --timeout <ms>           Request timeout in ms (default: 30000, max: 2147483647)
+  --timeout <ms>           Request timeout in ms (default: 30000, max: ${TIMEOUT_MS_MAX})
   --help, -h               Show this help message
 
 Global Options:

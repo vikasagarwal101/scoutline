@@ -27,7 +27,15 @@ syncBuiltinESMExports();`);
         const result = spawnSync(process.execPath, ["--import", preload, bin, ...args], {
           encoding: "utf8",
           timeout: 30_000,
-          env: { ...process.env, HOME: root, SCOUTLINE_ARTIFACTS_DIR: dir, NOTE_ENTROPY_START: String(entropy), NODE_OPTIONS: "" },
+          env: {
+            PATH: process.env.PATH,
+            HOME: root,
+            TMPDIR: root,
+            SCOUTLINE_CONFIG_DIR: join(root, "config"),
+            SCOUTLINE_CACHE_DIR: join(root, "cache"),
+            SCOUTLINE_ARTIFACTS_DIR: dir,
+            NOTE_ENTROPY_START: String(entropy),
+          },
         });
         assert.ifError(result.error);
         assert.equal(result.status, 0, result.stderr);

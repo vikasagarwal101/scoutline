@@ -983,7 +983,14 @@ function extractGlobalOptions(args: string[]): {
     const arg = args[i];
     if (arg === undefined) continue;
     if (arg === "--output-format" || arg === "-O") {
-      outputFormat = args[i + 1];
+      const value = args[i + 1];
+      if (value === undefined) {
+        throw new ValidationError(
+          `${arg} requires a value.`,
+          `Use one of: ${OUTPUT_MODES.join(", ")}`,
+        );
+      }
+      outputFormat = value;
       i += 1;
       continue;
     }

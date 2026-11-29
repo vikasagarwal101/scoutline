@@ -11,6 +11,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -758,7 +760,7 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       RELEASE_FIXTURE_ROOT: workDir,
     };
 
-    return { baseDir, bareDir, workDir, env };
+    return { baseDir, bareDir, workDir, logPath, env };
   }
 
   it("RELEASING.md documents lightweight tag creation with an explicit branch+tag push (not --follow-tags)", async () => {
@@ -934,6 +936,108 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       assert.equal(pushUrlConflict.code, 1);
       assert.match(pushUrlConflict.stderr, /tag v0\.25\.0 already exists on/);
       assert.deepEqual(await readRepoFiles(fx.workDir), before);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not leak query-string tokens from Git transport stderr when pushurl ls-remote fails", async () => {
+    const canary = "canary-preflight-token-9f8e7d";
+    const fx = await createRealGitFixture();
+    try {
+      const before = await readRepoFiles(fx.workDir);
+      const preHead = (await runCmd("git", ["-C", fx.workDir, "rev-parse", "HEAD"], { env: fx.env })).stdout.trim();
+      const preBareRefs = (
+        await runCmd("git", ["--git-dir", fx.bareDir, "show-ref"], { env: fx.env })
+      ).stdout.trim();
+
+      // 1) Closed loopback HTTP port: Git itself emits the full URL with query params on failure
+      const closedPort = await new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.on("error", reject);
+        srv.listen(0, "127.0.0.1", () => {
+          const { port } = srv.address();
+          srv.close((err) => (err ? reject(err) : resolve(port)));
+        });
+      });
+
+      const closedPushUrl = `http://127.0.0.1:${closedPort}/repo.git?access_token=${canary}`;
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "remote", "set-url", "--push", "origin", closedPushUrl], { env: fx.env })).code,
+        0,
+      );
+
+      const closedRes = await runCmd(
+        "bash",
+        [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"],
+        { cwd: fx.workDir, env: fx.env },
+      );
+      assert.equal(closedRes.error, null);
+      assert.equal(closedRes.signal, null);
+      assert.equal(closedRes.code, 1);
+      assert.match(closedRes.stderr, /failed to query remote tags on origin \(push destination #1\)/);
+      assert.doesNotMatch(closedRes.stderr, new RegExp(canary), "canary token must not leak on stderr");
+      assert.doesNotMatch(closedRes.stdout, new RegExp(canary), "canary token must not leak on stdout");
+      assert.doesNotMatch(closedRes.stderr, /access_token/, "query credential key must not leak on stderr");
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+      assert.deepEqual(await readCalls(fx.logPath), [], "no fnm/npm publish/version calls may run");
+
+      // 2) Loopback HTTP server returning 500 on read-status (/info/refs): only read GET, no push/publish
+      const requests = [];
+      const httpServer = http.createServer((req, res) => {
+        requests.push({ method: req.method, url: req.url });
+        res.statusCode = 500;
+        res.end("upstream error");
+      });
+      await new Promise((resolve, reject) => {
+        httpServer.on("error", reject);
+        httpServer.listen(0, "127.0.0.1", resolve);
+      });
+
+      try {
+        const { port: httpPort } = httpServer.address();
+        const httpPushUrl = `http://127.0.0.1:${httpPort}/repo.git?access_token=${canary}`;
+        assert.equal(
+          (await runCmd("git", ["-C", fx.workDir, "remote", "set-url", "--push", "origin", httpPushUrl], { env: fx.env })).code,
+          0,
+        );
+
+        const httpRes = await runCmd(
+          "bash",
+          [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"],
+          { cwd: fx.workDir, env: fx.env },
+        );
+        assert.equal(httpRes.error, null);
+        assert.equal(httpRes.signal, null);
+        assert.equal(httpRes.code, 1);
+        assert.match(httpRes.stderr, /failed to query remote tags on origin \(push destination #1\)/);
+        assert.doesNotMatch(httpRes.stderr, new RegExp(canary), "canary token must not leak on stderr");
+        assert.doesNotMatch(httpRes.stdout, new RegExp(canary), "canary token must not leak on stdout");
+        assert.doesNotMatch(httpRes.stderr, /access_token/, "query credential key must not leak on stderr");
+        assert.ok(requests.length >= 1, "expected read-status HTTP probe to loopback server");
+        assert.ok(
+          requests.every((r) => r.method === "GET" && !r.url.includes("git-receive-pack")),
+          `only read-status GET requests allowed, got: ${JSON.stringify(requests)}`,
+        );
+      } finally {
+        await new Promise((resolve) => httpServer.close(resolve));
+      }
+
+      // Verify repository, bare fetch origin, tags, and fnm stub remained untouched
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "rev-parse", "HEAD"], { env: fx.env })).stdout.trim(),
+        preHead,
+      );
+      assert.equal(
+        (await runCmd("git", ["-C", fx.workDir, "tag", "-l"], { env: fx.env })).stdout.trim(),
+        "",
+      );
+      assert.equal(
+        (await runCmd("git", ["--git-dir", fx.bareDir, "show-ref"], { env: fx.env })).stdout.trim(),
+        preBareRefs,
+      );
+      assert.deepEqual(await readCalls(fx.logPath), []);
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }

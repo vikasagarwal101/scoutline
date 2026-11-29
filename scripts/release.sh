@@ -84,7 +84,7 @@ LOCAL_TAG="$(git -C "$ROOT" tag -l "v$VERSION")" || {
 }
 [ -z "$LOCAL_TAG" ] || { echo "tag v$VERSION already exists locally" >&2; exit 1; }
 
-PUSH_URLS="$(git -C "$ROOT" remote get-url --push --all origin)" || {
+PUSH_URLS="$(git -C "$ROOT" remote get-url --push --all origin 2>/dev/null)" || {
   echo "failed to resolve push destination for origin" >&2
   exit 1
 }
@@ -96,7 +96,7 @@ PUSH_IDX=0
 while IFS= read -r PUSH_URL; do
   [ -n "$PUSH_URL" ] || continue
   PUSH_IDX=$((PUSH_IDX + 1))
-  REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags "$PUSH_URL" "refs/tags/v$VERSION")" || {
+  REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags "$PUSH_URL" "refs/tags/v$VERSION" 2>/dev/null)" || {
     echo "failed to query remote tags on origin (push destination #$PUSH_IDX)" >&2
     exit 1
   }

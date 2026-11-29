@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **Fetch timeout above the Node timer ceiling (#346):** `scoutline fetch --timeout` now rejects values above 2,147,483,647 ms with `VALIDATION_ERROR` before any transport is constructed, through both the CLI parser and `executeFetch`. Node's `setTimeout` wraps an above-ceiling delay to a ~1 ms timer, so a value like `--timeout 2147483648` previously reached the transport and aborted a healthy fetch with `TIMEOUT_ERROR` while reporting the oversized budget. The exact maximum, ordinary positive timeouts, safe-integer rejection, and the 30,000 ms default are unchanged.
+
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
 - **`init --unregister` flag validation (#358):** `init --unregister` is a bare switch and now rejects valued spellings (`--unregister=false`, `--unregister false`, and other nonempty values, even when followed by a bare `--unregister`) with `VALIDATION_ERROR` in the dispatcher before any lazy registration refresh, reversal, or wizard prompt. Registered skills, rules, stamp, config, and recovery backups remain untouched; bare `--unregister`, empty-equals `--unregister=`, and `--help` precedence are preserved.

@@ -62,6 +62,8 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 
 import { main } from "../dist/index.js";
+import { createZaiDescriptor } from "../dist/providers/zai/adapter.js";
+import { getMcpToolName } from "../dist/lib/mcp-config.js";
 import { read, READ_HELP } from "../dist/commands/read.js";
 import { OUTPUT_MODES } from "../dist/lib/output.js";
 import { UnsupportedCapabilityError } from "../dist/lib/errors.js";
@@ -1218,6 +1220,27 @@ describe("Reader Migration 04 flag forwarding — Adapter request shape", () => 
     assert.strictEqual(m.capability.fetch.calls.invoke[0].retainImages, false);
   });
 
+  it("omits retainImages when --no-images is not passed (#365)", async () => {
+    const m = makeMainDeps({ fetch: () => cannedContentResult() });
+    const { adapter } = createRecordingAdapter();
+    await main(["read", "https://example.com/"], {
+      ...m.mainDeps,
+      invocation: adapter,
+    });
+    for (const req of [
+      m.capability.fetch.calls.validate[0],
+      m.capability.fetch.calls.cacheIdentity[0],
+      m.capability.fetch.calls.invoke[0],
+    ]) {
+      assert.strictEqual("retainImages" in req, false);
+      assert.strictEqual(req.retainImages, undefined);
+      assert.strictEqual(req.withLinksSummary, false);
+      assert.strictEqual(req.noGfm, false);
+      assert.strictEqual(req.keepImgDataUrl, false);
+      assert.strictEqual(req.withImagesSummary, false);
+    }
+  });
+
   it("forwards --with-links as withLinksSummary:true", async () => {
     const m = makeMainDeps({ fetch: () => cannedContentResult() });
     const { adapter } = createRecordingAdapter();
@@ -1249,6 +1272,45 @@ describe("Reader Migration 04 flag forwarding — Adapter request shape", () => 
       invocation: adapter,
     });
     assert.strictEqual(m.capability.fetch.calls.invoke[0].timeout, 45);
+  });
+
+  it("Z.AI wire args omit retain_images on bare read while keeping other defaults and honoring --no-images (#365)", async () => {
+    const seenArgs = [];
+    const clientFactory = () => ({
+      async callToolRaw(_name, args) {
+        seenArgs.push(args);
+        return { title: "ZAI Page", url: "https://example.com/", content: "ZAI ![i](https://x.test/a.png) body" };
+      },
+      async listTools() {
+        return [{ name: getMcpToolName("reader", "webReader") }];
+      },
+      async close() {},
+    });
+    const zaiDescriptor = createZaiDescriptor({ clientFactory });
+    const runZai = async (argv) => {
+      const { adapter } = createRecordingAdapter();
+      return main(argv, {
+        ...hermeticMainDeps({
+          invocation: adapter,
+          env: { Z_AI_API_KEY: "test-zai-key" },
+          providerDescriptors: [zaiDescriptor],
+          fallbackEnabled: false,
+        }),
+        now: () => FIXED_NOW,
+      });
+    };
+
+    const bareExit = await runZai(["read", "https://example.com/", "--provider", "zai", "--no-journal", "--no-cache"]);
+    assert.strictEqual(bareExit, 0);
+    assert.strictEqual("retain_images" in seenArgs[0], false);
+    assert.strictEqual(seenArgs[0].with_links_summary, false);
+    assert.strictEqual(seenArgs[0].no_gfm, false);
+    assert.strictEqual(seenArgs[0].keep_img_data_url, false);
+    assert.strictEqual(seenArgs[0].with_images_summary, false);
+
+    const noImgExit = await runZai(["read", "https://example.com/", "--provider", "zai", "--no-images", "--no-journal", "--no-cache"]);
+    assert.strictEqual(noImgExit, 0);
+    assert.strictEqual(seenArgs[1].retain_images, false);
   });
 
   it("--full-envelope is silently accepted and ignored (envelope always returned)", async () => {
@@ -1370,6 +1432,20 @@ describe("Reader Migration 04 direct handler interface — valid success through
     };
     return { capability, execution };
   }
+
+  it("read direct with noImages:false forwards retainImages:true while omitted noImages omits retainImages (#365)", async () => {
+    const seen = [];
+    const deps = makeDirectDeps({
+      fetch: (r) => {
+        seen.push(r);
+        return cannedContentResult({ content: "hi" });
+      },
+    });
+    await read("https://example.com/", {}, deps);
+    await read("https://example.com/", { noImages: false }, deps);
+    assert.strictEqual("retainImages" in seen[0], false);
+    assert.strictEqual(seen[1].retainImages, true);
+  });
 
   it("read direct success returns schema-version-1 content envelope", async () => {
     const deps = makeDirectDeps({

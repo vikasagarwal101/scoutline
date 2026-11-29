@@ -26,7 +26,7 @@
 
 ### Fixed
 
-- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+- **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.
 
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
@@ -35,7 +35,12 @@
 - **Isolated quota probes (#324):** `scoutline quota --isolated` still created or rewrote the shared quota snapshot when a provider's snapshot was missing or stale, because the live probe's write-through used the store the dispatcher handed the handler. Under the flag the handler now gets no production store: the probe still runs and its row is returned unchanged, and only the write is skipped. Runs without the flag, including the env-only `SCOUTLINE_ISOLATED=1` mode, are unchanged.
 - **Cold requests under journaling and `--save` (#357):** a cold `search` through Bocha, Jina, Kagi, Parallel or Perplexity, a `read` through Jina or Parallel, or a `research` through Jina, Parallel or Perplexity failed with `UNKNOWN_ERROR` ("Cannot read properties of undefined (reading 'validate')") before any request was sent, whenever the result was captured: under the default journaling, with `--save`, and inside a journaled `batch`. The capture wrapper called the provider method without its receiver; it now keeps it. Runs with `--no-journal` and no `--save`, cache hits and the other providers were not affected and are unchanged.
 
+- **Omitted reader image control (#365):** bare `scoutline read` and `scoutline batch` read operations no longer materialize `noImages: false` into `retainImages: true` when `--no-images` is omitted, so Parallel and Spider bare reads reach their supported endpoints instead of failing with `UNSUPPORTED_OPTION` or silently falling back. Explicit `--no-images`, direct `ReadOptions` `noImages: false`, documented unsupported controls, repeated bare-read caching and `--no-images` separation, and unaffected provider defaults are preserved; pre-upgrade bare-read entries keyed by the old implicit `retainImages: true` request shape may miss after upgrade.
+
 - **Isolated Brave searches (#322):** a successful Brave web search under `--isolated` wrote the shared quota snapshot from the response's rate-limit headers, because that passive harvest writes through its own store and bypassed the flag's shared-state skip. The harvest now stays off under the flag. Results, accounting and routing are unchanged, and a normal search or one under the env-only `SCOUTLINE_ISOLATED=1` mode still harvests.
+- **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
+
+- **Search merge settlement (#335):** Started subqueries now finish before fallback, a fan-out arm is dropped, or an error is returned. Parallel launch and the first reported failure are preserved.
 
 - **Requirements output:** Evidence display digests and the result hash now match the redacted data written to stdout and saved JSON.
 
@@ -44,6 +49,8 @@
 - **Workflow cancellation:** Interrupted manifest extraction and audit preserve earned results with cancellation details when available.
 
 - **Fact monitoring:** A cancelled tick stops waiting for a pending validation check and leaves the stored state unchanged. Tick timestamps consistently use the configured clock.
+
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
 
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 

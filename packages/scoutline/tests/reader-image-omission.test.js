@@ -15,6 +15,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { readLog } from "../dist/lib/artifacts.js";
+import { buildProviderCacheKey } from "../dist/lib/cache.js";
+import { createJinaDescriptor } from "../dist/providers/jina/adapter.js";
+import { createZaiDescriptor } from "../dist/providers/zai/adapter.js";
 
 const execFileP = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +41,7 @@ async function runCli(
     keys = [],
     manifest,
     recordHeaders = false,
+    execute = execFileP,
   } = {},
 ) {
   const runId = seq++;
@@ -59,7 +63,7 @@ async function runCli(
   let stdout = "";
   let stderr = "";
   try {
-    const res = await execFileP(process.execPath, ["--import", TRANSPORT, BIN, ...argv], {
+    const res = await execute(process.execPath, ["--import", TRANSPORT, BIN, ...argv], {
       env: {
         PATH: process.env.PATH,
         HOME: home,
@@ -78,7 +82,10 @@ async function runCli(
     stdout = res.stdout;
     stderr = res.stderr;
   } catch (error) {
-    code = typeof error.code === "number" ? error.code : 1;
+    if (error.signal != null || typeof error.code !== "number") {
+      throw error;
+    }
+    code = error.code;
     stdout = error.stdout ?? "";
     stderr = error.stderr ?? "";
   }
@@ -296,16 +303,19 @@ test("cache hit, --no-images cache separation, and --no-cache behavior are prese
 test("Jina omits X-Retain-Images on bare read while keeping existing default headers and image retention", async () => {
   const bare = await runCli(
     ["read", PAGE, "--provider", "jina", "--no-fallback", "--no-journal", "--no-cache"],
-    { recordHeaders: true },
+    { recordHeaders: true, keys: ["jina"] },
   );
   assert.equal(bare.code, 0, bare.stderr);
   assert.deepEqual(bare.opCalls, ["op:jina:read"]);
+  assert.ok(bare.calls.includes("synthetic-jina-authorization-present"));
   assert.equal(bare.headers.length, 1);
   assert.equal("x-retain-images" in bare.headers[0], false);
   assert.equal(bare.headers[0]["x-with-links-summary"], "false");
   assert.equal(bare.headers[0]["x-no-gfm"], "false");
   assert.equal(bare.headers[0]["x-keep-img-data-url"], "false");
   assert.equal(bare.headers[0]["x-with-images-summary"], "false");
+  assert.equal("authorization" in bare.headers[0], false);
+  assert.doesNotMatch(JSON.stringify(bare.headers), /synthetic-jina/);
   assert.match(JSON.parse(bare.stdout).content, /!\[jina-chart\]/);
 
   const explicitNoImages = await runCli(
@@ -314,4 +324,34 @@ test("Jina omits X-Retain-Images on bare read while keeping existing default hea
   );
   assert.equal(explicitNoImages.code, 0, explicitNoImages.stderr);
   assert.equal(explicitNoImages.headers[0]["x-retain-images"], "false");
+});
+
+test("CLI harness rejects signal and spawn failures instead of reporting exit code 1", async () => {
+  const signalFailure = Object.assign(new Error("terminated"), { signal: "SIGTERM", code: 1 });
+  const spawnFailure = Object.assign(new Error("spawn failed"), { code: "ENOENT" });
+  for (const failure of [signalFailure, spawnFailure]) {
+    await assert.rejects(runCli([], { execute: async () => { throw failure; } }), (error) => error === failure);
+  }
+  const normalFailure = Object.assign(new Error("exit"), { code: 1, stdout: "", stderr: "unsupported" });
+  const result = await runCli([], { execute: async () => { throw normalFailure; } });
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, "unsupported");
+});
+
+test("omitted bare-read cache keys stay distinct from legacy implicit retainImages:true and --no-images", () => {
+  const jina = createJinaDescriptor().create({ env: {} }).reader.fetch;
+  const jinaOmitted = buildProviderCacheKey(jina.cacheIdentity({ url: PAGE }));
+  const jinaExplicitTrue = buildProviderCacheKey(jina.cacheIdentity({ url: PAGE, retainImages: true }));
+  const jinaNoImages = buildProviderCacheKey(jina.cacheIdentity({ url: PAGE, retainImages: false }));
+  assert.notEqual(jinaOmitted, jinaExplicitTrue);
+  assert.notEqual(jinaOmitted, jinaNoImages);
+  assert.notEqual(jinaExplicitTrue, jinaNoImages);
+
+  const zai = createZaiDescriptor().create({ env: { Z_AI_API_KEY: "synthetic-zai" } }).reader.fetch;
+  const zaiOmittedId = zai.cacheIdentity({ url: PAGE });
+  const zaiExplicitTrueId = zai.cacheIdentity({ url: PAGE, retainImages: true });
+  const zaiNoImagesId = zai.cacheIdentity({ url: PAGE, retainImages: false });
+  assert.notEqual(buildProviderCacheKey(zaiOmittedId), buildProviderCacheKey(zaiExplicitTrueId));
+  assert.notEqual(buildProviderCacheKey(zaiOmittedId), buildProviderCacheKey(zaiNoImagesId));
+  assert.notEqual(zaiOmittedId.legacyCandidates[0].key, zaiExplicitTrueId.legacyCandidates[0].key);
 });

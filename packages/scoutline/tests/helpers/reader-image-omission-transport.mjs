@@ -67,8 +67,21 @@ const ROUTES = {
     "op:jina:read",
     (_provider, init) => {
       if (process.env.SCOUTLINE_TEST_HEADERS) {
+        if (Object.entries(init?.headers ?? {}).some(([k, v]) =>
+          k.toLowerCase() === "authorization" && v === "Bearer synthetic-jina")) {
+          log("synthetic-jina-authorization-present");
+        }
+        const RECORDED_OPTION_HEADERS = new Set([
+          "x-retain-images",
+          "x-with-links-summary",
+          "x-no-gfm",
+          "x-keep-img-data-url",
+          "x-with-images-summary",
+        ]);
         const headers = Object.fromEntries(
-          Object.entries(init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+          Object.entries(init?.headers ?? {})
+            .map(([k, v]) => [k.toLowerCase(), v])
+            .filter(([k]) => RECORDED_OPTION_HEADERS.has(k)),
         );
         appendFileSync(process.env.SCOUTLINE_TEST_HEADERS, `${JSON.stringify(headers)}\n`);
       }

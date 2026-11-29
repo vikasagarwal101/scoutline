@@ -906,8 +906,8 @@ export async function investigate(
   let merged: FormattedResult[];
   let armsUsed: number;
   let singleArmProviderId: string | undefined;
-  // #354: filled only on the fan-out path — a single-arm pack stays
-  // byte-identical (the key is never emitted).
+  // #354: filled only on the fan-out path, and emitted only for a plan with
+  // more than one arm (see the coverage assembly below).
   const arms: EvidenceArm[] = [];
   if (fanoutPlan.mode === "fanout") {
     const fanoutResult = await executeFanoutPlan(
@@ -1026,7 +1026,12 @@ export async function investigate(
       sourcesRead: sources.length,
       cacheHits: searchHits + readerHits.count,
       unread,
-      ...(arms.length > 0 ? { arms } : {}),
+      // #354: one row per PLANNED arm — but only when the plan has MORE than
+      // one. A pack with one planned arm (a single pin, or a fan-out that
+      // resolved to one arm: `all` with one configured provider, a
+      // one-provider routing list) omits the key and stays byte-identical:
+      // nothing can be dropped from a one-arm pack that exists.
+      ...(arms.length > 1 ? { arms } : {}),
     },
     // investigate-verify lane (D3 step 3): the ONLY assembly
     // difference — matchClaimsToEvidence over the read sources.

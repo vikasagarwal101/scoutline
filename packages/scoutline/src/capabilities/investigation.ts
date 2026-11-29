@@ -114,9 +114,11 @@ export interface EvidenceCoverage {
   readonly unread: readonly { readonly url: string; readonly reason: string }[];
   /**
    * Per-arm search outcomes (#354): one row per PLANNED arm, in plan
-   * order. ABSENT on single-arm packs (byte-identity pin); present only
-   * when a fan-out assembled the pack. `armsUsed` stays the PLANNED count —
-   * a dropped arm is disclosed here, never by shrinking it.
+   * order. ABSENT whenever the plan has a single arm — a single pin, or a
+   * fan-out that resolved to one arm; those packs are byte-identical to
+   * before. Present only when a fan-out with more than one arm assembled
+   * the pack. `armsUsed` stays the PLANNED count — a dropped arm is
+   * disclosed here, never by shrinking it.
    */
   readonly arms?: readonly EvidenceArm[];
 }

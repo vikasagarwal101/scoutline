@@ -65,7 +65,7 @@ const withFailures = (t, tavily, thrown) => {
  * fired (both are `kind: "save"` entries; the artifact is the one named by
  * `compaction.ref`).
  */
-async function dispatch(t, { arms, argv, page = PAGE }) {
+async function dispatch(t, { arms, argv, page = PAGE, configFanout = false }) {
   return withTempDir(t, async (dir) => {
     const stdout = [];
     const stderr = [];
@@ -90,6 +90,7 @@ async function dispatch(t, { arms, argv, page = PAGE }) {
         },
         env: { SCOUTLINE_ARTIFACTS_DIR: dir },
         providerDescriptors: descriptors,
+        configFanout,
         now: () => 1_700_000_000_000,
       }),
     );
@@ -240,6 +241,21 @@ describe("investigate: coverage.arms — per-arm search outcomes (#354)", () => 
     assert.strictEqual(run.pack.coverage.armsUsed, 1);
     assert.strictEqual(Object.hasOwn(run.pack.coverage, "arms"), false);
     assert.deepStrictEqual(decodeInvestigationPack(run.pack), run.pack);
+  });
+
+  it("a fan-out that resolved to ONE arm is a single-arm pack too: --provider all and standing fan-out emit no arms", async (t) => {
+    const pinned = await dispatch(t, { arms: { tavily: OK }, argv: fanout(["tavily"]) });
+    const expanded = await dispatch(t, { arms: { tavily: OK }, argv: ["--provider", "all", ...INVESTIGATE] });
+    const standing = await dispatch(t, { arms: { tavily: OK }, argv: INVESTIGATE, configFanout: true });
+    for (const [name, run] of [["--provider all", expanded], ["config fanout", standing]]) {
+      assert.strictEqual(run.status, 0, `${name}: ${run.stderr.join("\n")}`);
+      // Fan-out MODE with one arm — a different path from the single pin.
+      assert.ok(run.stderr.includes("fanned out to 1 providers (tavily) → 1 unique of 1 results"), `${name}: took the fan-out path`);
+      assert.strictEqual(Object.hasOwn(run.pack.coverage, "arms"), false, `${name}: no arms key`);
+      assert.strictEqual(run.pack.coverage.armsUsed, 1);
+      assert.deepStrictEqual(run.pack, pinned.pack, `${name}: printed pack equals the single pin`);
+      assert.deepStrictEqual(JSON.parse(run.saved).result, pinned.pack, `${name}: saved pack equals it too`);
+    }
   });
 
   it("every arm dropped still fails the run: typed exit, no pack, no artifact", async (t) => {

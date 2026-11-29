@@ -10,11 +10,16 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const preload = path.join(root, "tests/helpers/cache-clear-preload.mjs");
 const cli = path.join(root, "bin/scoutline.js");
-function run(env, args, extra = {}) {
+function run(env, args, extra = {}, timeoutMs = 12000) {
   const child = spawn(process.execPath, ["--import", preload, cli, ...args], { env: { ...env, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "";
   child.stdout.on("data", b => stdout += b); child.stderr.on("data", b => stderr += b);
-  const done = new Promise((resolve, reject) => { child.on("error", reject); child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr })); });
+  const done = new Promise((resolve, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+    child.on("error", error => { clearTimeout(timer); reject(error); });
+    child.on("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, timedOut }); });
+  });
   return { child, done };
 }
 async function until(fn) {
@@ -55,7 +60,7 @@ test("compiled clear waits for a staged response while writers and prune contend
     assert.equal(pruned.prunedResponses, 0);
   } finally {
     await fs.writeFile(release, "go").catch(() => {});
-    for (const { child } of children) if (child.exitCode === null) child.kill();
+    for (const { child } of children) if (child.exitCode === null) child.kill("SIGKILL");
     await Promise.all(children.map(c => c.done));
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -83,6 +88,25 @@ test("compiled clear reports actual removals for writable, unwritable and empty 
     assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0 });
   } finally {
     await fs.chmod(responses, 0o700).catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("stalled CLI children are killed and reaped at the deadline", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cache-clear-timeout-"));
+  const home = path.join(dir, "home"), tmp = path.join(dir, "tmp");
+  await fs.mkdir(home); await fs.mkdir(tmp);
+  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, SCOUTLINE_CACHE_DIR: path.join(dir, "store"), SCOUTLINE_CONFIG_DIR: path.join(dir, "config"), TAVILY_API_KEY: "synthetic-key" };
+  let task;
+  try {
+    const marker = path.join(dir, "held");
+    task = run(env, ["search", "stalled synthetic query", "--provider", "tavily", "--no-journal"], { HOLD_PUBLICATION: "1", MARKER: marker, RELEASE: path.join(dir, "never") }, 2000);
+    await until(async () => fs.access(marker).then(() => true, () => false));
+    const result = await task.done;
+    assert.equal(result.timedOut, true);
+    assert.equal(result.signal, "SIGKILL");
+  } finally {
+    if (task) await task.done;
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

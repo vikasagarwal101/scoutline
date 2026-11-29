@@ -306,6 +306,7 @@ Subcommands:
           orphaned legacy ~/.cache/zai-cli/ directory is never touched.
           Skipped removals can still exit 0; counts and bytes include only
           files actually removed. Response clearing waits for the write lock.
+          Response staging files are retained and may contain cached data.
   prune   Delete expired entries from both caches by stored timestamp
           (DESIGN D1: ts, never mtime). Without flags, prune uses the
           effective TTL; with --older-than, that duration replaces the

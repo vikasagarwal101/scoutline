@@ -397,6 +397,8 @@ in `data` mode and a multi-line inventory in any text-oriented mode
 and counts and bytes reflect only files actually removed. Response clearing
 waits for the response write lock. The directories themselves are preserved so the next
 invocation recreates entries without a directory-creation race. It
+retains response staging files, including abandoned files that may contain
+cached data. It
 never touches the orphaned legacy `~/.cache/zai-cli/` directory. The
 default cache root is `~/.scoutline/` on every platform; override it
 with `SCOUTLINE_CACHE_DIR`. See

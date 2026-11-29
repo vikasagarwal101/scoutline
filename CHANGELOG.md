@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **Batch outputs (#360):** Existing directory aliases are checked for duplicate output destinations before any operation runs. Declared output paths and atomic writes remain unchanged.
+
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
 - **`init --unregister` flag validation (#358):** `init --unregister` is a bare switch and now rejects valued spellings (`--unregister=false`, `--unregister false`, and other nonempty values, even when followed by a bare `--unregister`) with `VALIDATION_ERROR` in the dispatcher before any lazy registration refresh, reversal, or wizard prompt. Registered skills, rules, stamp, config, and recovery backups remain untouched; bare `--unregister`, empty-equals `--unregister=`, and `--help` precedence are preserved.

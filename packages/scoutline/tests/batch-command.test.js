@@ -976,3 +976,48 @@ describe("batch per-op maxChars → whole-envelope budgeting (ADR-0007 D7)", () 
     assert.strictEqual(full.content, LONG_DOC, "unbudgeted op output byte-identical to the raw document");
   });
 });
+
+describe("batch output directory aliases", () => {
+  it("rejects aliased destinations before dispatch and preserves distinct outputs", async () => {
+    const { dir } = writeManifest({});
+    const real = path.join(dir, "real");
+    const alias = path.join(dir, "alias");
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, alias, "dir");
+    const first = path.join(real, "result.json");
+    const second = path.join(alias, "result.json");
+    const makeManifest = (target) => ({ schemaVersion: 1, operations: [
+      { name: "first", command: "search", input: { query: "first" }, output: first },
+      { name: "second", command: "search", input: { query: "second" }, output: target },
+    ] });
+    const descriptor = makeSearchDescriptor("tavily", [{ title: "Synthetic", url: "https://example.com", summary: "test" }]);
+    const otherDescriptor = makeSearchDescriptor("exa", [{ title: "Other", url: "https://example.com/other", summary: "other" }]);
+    const collision = writeManifest(makeManifest(second));
+    const rejected = fakeInvocation();
+    const status = await main(["batch", collision.file, "--concurrency", "1"], batchDeps(rejected.adapter, [descriptor, otherDescriptor], { journalBatchEnabled: false }));
+    assert.strictEqual(status, 1);
+    assert.match(rejected.stderr.join(""), /duplicate output target/);
+    assert.strictEqual(descriptor.invokes.length, 0);
+    assert.strictEqual(otherDescriptor.invokes.length, 0);
+    assert.strictEqual(fs.existsSync(first), false);
+
+    const distinct = path.join(alias, "other.json");
+    fs.symlinkSync(first, distinct);
+    const control = writeManifest(makeManifest(distinct));
+    const accepted = fakeInvocation();
+    assert.strictEqual(await main(["batch", control.file, "--concurrency", "1"], batchDeps(accepted.adapter, [descriptor, otherDescriptor], { journalBatchEnabled: false })), 0);
+    const envelope = JSON.parse(accepted.stdout.join(""));
+    assert.strictEqual(envelope.results.length, 2);
+    assert.strictEqual(descriptor.invokes.length, 1);
+    assert.strictEqual(otherDescriptor.invokes.length, 1);
+    assert.notStrictEqual(envelope.results[0].stdout, envelope.results[1].stdout);
+    assert.strictEqual(fs.lstatSync(distinct).isSymbolicLink(), false);
+    for (const [i, output] of [first, distinct].entries()) {
+      const result = envelope.results[i];
+      assert.strictEqual(result.ok, true);
+      assert.strictEqual(result.output, output);
+      assert.strictEqual(result.outputWriteError, undefined);
+      assert.strictEqual(fs.readFileSync(output, "utf8"), result.stdout);
+    }
+  });
+});

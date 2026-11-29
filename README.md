@@ -584,6 +584,8 @@ scoutline cache prune --older-than 24h   # delete cache entries older than 24h
 
 Default output is **data-only JSON** for token efficiency. Use `--output-format` (`-O`) to switch:
 
+The CLI waits without a deadline for pending output to drain. A consumer that stays open without reading can therefore hold the process open.
+
 | Mode | Behavior |
 |---|---|
 | `data` (default) | Raw JSON — no envelope |

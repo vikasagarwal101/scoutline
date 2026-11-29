@@ -627,7 +627,9 @@ closed loudly on malformed lines. Because the state is the feature,
 surface: 0 = no change (the first run establishes a baseline and also
 exits 0), 1 = change (including permanent `moved`), 2 = fetch error or
 output delivery failure. A fetch error does not advance the ring; output
-can fail after the ring advances. `--all` ticks every target concurrently
+can fail after the ring advances. Pending output drains without a deadline,
+so a consumer that stays open without reading can hold the process open.
+`--all` ticks every target concurrently
 (fetches overlap; one shared `now`; results stay in registry
 order), worst wins (2 > 1 > 0); each tick holds the per-target
 `watch-tick-<id>` lock so overlapping cron invocations serialize. Plain validation errors also exit 1 under the house

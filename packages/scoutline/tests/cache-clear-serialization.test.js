@@ -55,7 +55,7 @@ test("compiled clear waits for a staged response while writers and prune contend
       assert.deepEqual(parsed, [{ rank: 1, title: "Synthetic result", url: "https://example.test/synthetic", summary: "Synthetic content" }]);
     }
     const cleared = JSON.parse(results[1].stdout);
-    assert.ok(cleared.responsesCleared <= 2);
+    assert.ok([1, 2].includes(cleared.responsesCleared), JSON.stringify(cleared));
     const pruned = JSON.parse(results[3].stdout);
     assert.equal(pruned.prunedResponses, 0);
   } finally {
@@ -66,7 +66,7 @@ test("compiled clear waits for a staged response while writers and prune contend
   }
 });
 
-test("compiled clear reports actual removals for writable, unwritable and empty caches", { skip: process.getuid?.() === 0 && "requires an unprivileged user" }, async () => {
+test("compiled clear reports actual removals for writable, unwritable and empty caches", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cache-clear-controls-"));
   const cache = path.join(dir, "store"), responses = path.join(cache, "cache");
   const home = path.join(dir, "home"), tmp = path.join(dir, "tmp");
@@ -74,13 +74,17 @@ test("compiled clear reports actual removals for writable, unwritable and empty 
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, ZAI_CACHE_DIR: cache, SCOUTLINE_CONFIG_DIR: path.join(dir, "config") };
   try {
     const file = path.join(responses, "legacy.json");
-    await fs.writeFile(file, "abc"); await fs.chmod(responses, 0o500);
+    await fs.writeFile(file, "abc");
+    // Windows chmod does not enforce POSIX directory write permissions; root bypasses them.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      await fs.chmod(responses, 0o500);
+      const denied = await run(env, ["cache", "clear"]).done;
+      assert.equal(denied.code, 0); assert.equal(denied.stderr, "");
+      assert.deepEqual(JSON.parse(denied.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0 });
+      assert.equal(await fs.readFile(file, "utf8"), "abc");
+      await fs.chmod(responses, 0o700);
+    }
     let result = await run(env, ["cache", "clear"]).done;
-    assert.equal(result.code, 0); assert.equal(result.stderr, "");
-    assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0 });
-    assert.equal(await fs.readFile(file, "utf8"), "abc");
-    await fs.chmod(responses, 0o700);
-    result = await run(env, ["cache", "clear"]).done;
     assert.equal(result.code, 0); assert.equal(result.stderr, "");
     assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 1, toolsCleared: 0, bytesFreed: 3 });
     result = await run(env, ["cache", "clear"]).done;

@@ -305,7 +305,8 @@ Subcommands:
           recreates entries without a directory-creation race. The
           orphaned legacy ~/.cache/zai-cli/ directory is never touched.
           Skipped removals can still exit 0; counts and bytes include only
-          files actually removed. Response clearing waits for the write lock.
+          files actually removed. If the response write lock times out,
+          no responses are removed; tool clearing can still succeed.
           Response staging files are retained and may contain cached data.
   prune   Delete expired entries from both caches by stored timestamp
           (DESIGN D1: ts, never mtime). Without flags, prune uses the
@@ -333,11 +334,10 @@ no --older-than under a disabled cache, prune reports zeros (TTL of 0
 means "no freshness rule", not "delete everything").
 
 Exit codes:
-  0  Success, including best-effort clear with skipped removals.
+  0  Success, including clear with skipped removals or a response lock timeout.
   1  Validation error (bad or valueless --older-than / --provider /
      --capability, unknown subcommand) or an I/O error from other
-     operations, including a
-     cache-write lock timeout (DESIGN D5: the prune scan serializes on
+     operations, including a prune cache-write lock timeout (DESIGN D5: the prune scan serializes on
      the response-dir lock a concurrent write holds; a lock-acquire
      timeout throws and is reported as a sanitized FILE_ERROR JSON
      error envelope).

@@ -26,7 +26,7 @@
 
 ### Fixed
 
-- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed.
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
 
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 

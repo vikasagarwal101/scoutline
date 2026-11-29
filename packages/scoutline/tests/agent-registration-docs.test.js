@@ -143,6 +143,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Current-prefix merge preserves provider/docs additions and settled caller response/paging rules.
 // Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 // Doctor verification documentation now describes credential matching and isolation.
+// Cache-clear documentation now describes best-effort removal and counts.
 const SKILL_BODY_SHA256 = "a98a184b18fedfed50d7201b4b1e984ea1ea58f6fbc187469d42485085bd1bc4";
 
 // AC-10 budget: codex/qwen load name+description before any body

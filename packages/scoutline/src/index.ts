@@ -3822,6 +3822,15 @@ async function handleCall(
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
 
+  // Check every occurrence: parseArgs retains only the last value, so a
+  // later bare flag must not hide an earlier valued safety flag.
+  if (collectLongFlagValues(args, "dry-run").some((value) => value !== true)) {
+    throw new ValidationError(
+      "--dry-run is a boolean flag and takes no value",
+      "Pass the bare --dry-run to enable it, or omit it.",
+    );
+  }
+
   if (flags.help || flags.h || positional.length === 0) {
     deps.invocation.writeStdout(CALL_HELP);
     return 0;
@@ -6906,12 +6915,18 @@ export async function main(
   // boolean key.
   // Keep raw standalone format flags distinguishable from identical text
   // created by splitting another flag's equals value.
-  const normalizeWithOrigins = (preserveUnregister: boolean) => {
+  let rawCallMarker = "--scoutline-internal-valued-dry-run";
+  while (args.some((arg) => normalizeEqualsFormFlags([arg]).includes(rawCallMarker))) {
+    rawCallMarker += "-";
+  }
+  const normalizeWithOrigins = (preserveUnregister: boolean, preserveRawCall = false) => {
     const tokens: string[] = [];
     const separatedFormatOptions = new Set<number>();
     for (const arg of args) {
       if (arg === "--output-format" || arg === "-O") separatedFormatOptions.add(tokens.length);
-      tokens.push(...(preserveUnregister && arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+      tokens.push(...(preserveRawCall && arg.startsWith("--dry-run=")
+        ? [rawCallMarker]
+        : preserveUnregister && arg.startsWith("--unregister=") && arg.length > "--unregister=".length
         ? [arg]
         : normalizeEqualsFormFlags([arg])));
     }
@@ -6922,7 +6937,21 @@ export async function main(
   let extracted: ReturnType<typeof extractGlobalOptions>;
   let initAlignedRest: string[];
   try {
-    extracted = extractGlobalOptions(normalizedArgs, normalized.separatedFormatOptions);
+    // Keep an attached raw-call value opaque while extracting global flags.
+    // Only adopt this stream for `call`; all other routes use the normal
+    // equals-form semantics. A unique marker distinguishes a real argv
+    // token from identical text produced by splitting another option.
+    let rawCallExtracted: ReturnType<typeof extractGlobalOptions> | undefined;
+    if (args.some((arg) => arg.startsWith("--dry-run="))) {
+      const aligned = normalizeWithOrigins(false, true);
+      try {
+        const candidate = extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions);
+        if (candidate.rest[0] === "call") rawCallExtracted = candidate;
+      } catch {
+        // Preserve ordinary global extraction errors below.
+      }
+    }
+    extracted = rawCallExtracted ?? extractGlobalOptions(normalizedArgs, normalized.separatedFormatOptions);
     // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
     // deriving `init` command admission, help precedence, validation, and
     // reversal so:
@@ -7069,6 +7098,19 @@ export async function main(
 
   const command = effectiveRest[0] ?? "";
   const commandArgs = effectiveRest.slice(1);
+
+  if (command === "call" && commandArgs.includes(rawCallMarker)) {
+    if (isCommandHelpInvocation(commandArgs)) {
+      invocation.writeStdout(CALL_HELP);
+      return 0;
+    }
+    const error = new ValidationError(
+      "--dry-run is a boolean flag and takes no value",
+      "Pass the bare --dry-run to enable it, or omit it.",
+    );
+    invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
+    return getErrorExitCode(error);
+  }
 
   // Experimental lane flags must not turn documentation into input parsing,
   // record work or a paid investigation. Keep plain-mode flag precedence intact.

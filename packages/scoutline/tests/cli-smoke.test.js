@@ -89,7 +89,10 @@ describe("scoutline executable smoke", () => {
         let stderr = "";
         proc.stdout.on("data", (c) => (stdout += c));
         proc.stderr.on("data", (c) => (stderr += c));
-        proc.on("close", (code) => resolve({ stdout, stderr, code: code ?? 0 }));
+        proc.on("close", (code, signal) => {
+          if (signal) return reject(new Error(`load fixture terminated by ${signal}`));
+          resolve({ stdout, stderr, code: code ?? 0 });
+        });
         proc.on("error", reject);
       });
       assert.strictEqual(result.code, 1);
@@ -132,7 +135,10 @@ describe("scoutline executable smoke", () => {
         let stderr = "";
         proc.stdout.on("data", (c) => (stdout += c));
         proc.stderr.on("data", (c) => (stderr += c));
-        proc.on("close", (code) => resolve({ stdout, stderr, code: code ?? 0 }));
+        proc.on("close", (code, signal) => {
+          if (signal) return reject(new Error(`redaction fixture terminated by ${signal}`));
+          resolve({ stdout, stderr, code: code ?? 0 });
+        });
         proc.on("error", reject);
       });
       assert.strictEqual(result.code, 1);

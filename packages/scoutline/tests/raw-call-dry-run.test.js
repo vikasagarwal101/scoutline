@@ -74,6 +74,14 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
       assert.equal(helpWithAttached.code, 0);
       assert.match(helpWithAttached.stdout, /Usage:/);
       assert.deepEqual(helpWithAttached.invoked, []);
+      for (const flags of [["--dry-run", "false"], ["--dry-run=false"]]) {
+        const genuineHelp = await run(["call", "synthetic.tool", ...flags, "--help"], strict);
+        assert.equal(genuineHelp.code, 0);
+        assert.equal(genuineHelp.stdout, help.stdout);
+        assert.equal(genuineHelp.stderr, "");
+        assert.deepEqual(genuineHelp.resolved, []);
+        assert.deepEqual(genuineHelp.invoked, []);
+      }
       const embedded = await run(["call", "synthetic.tool", "--json", '{"text":"--dry-run=false"}', "--dry-run"], strict);
       assert.equal(embedded.code, 0);
       assert.deepEqual(JSON.parse(embedded.stdout).args, { text: "--dry-run=false" });

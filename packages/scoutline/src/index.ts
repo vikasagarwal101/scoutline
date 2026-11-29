@@ -3822,6 +3822,11 @@ async function handleCall(
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
 
+  if (flags.help || flags.h) {
+    deps.invocation.writeStdout(CALL_HELP);
+    return 0;
+  }
+
   // Check every occurrence: parseArgs retains only the last value, so a
   // later bare flag must not hide an earlier valued safety flag.
   if (collectLongFlagValues(args, "dry-run").some((value) => value !== true)) {
@@ -3831,7 +3836,7 @@ async function handleCall(
     );
   }
 
-  if (flags.help || flags.h || positional.length === 0) {
+  if (positional.length === 0) {
     deps.invocation.writeStdout(CALL_HELP);
     return 0;
   }

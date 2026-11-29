@@ -1326,9 +1326,15 @@ Each successful row carries a `quotaSource` label:
 
 | `source` | Meaning | `authoritative` |
 | --- | --- | --- |
-| `"snapshot"` | Read from `~/.scoutline/state.json` and within the freshness threshold. | `true` iff `observedAt` is within `DEFAULT_QUOTA_STALE_THRESHOLD_MS` (10 min). |
-| `"live"` | The snapshot was stale/missing/corrupt; the dashboard fell back to a live probe. | Always `true` (just observed). |
+| `"snapshot"` | Read from `~/.scoutline/state.json` for the active credential and within the freshness threshold. | `true` when the observation is fresh and belongs to the active credential. |
+| `"live"` | The snapshot was stale, missing, corrupt, or not known to belong to the active credential; the dashboard fell back to a live probe. | Always `true` (just observed). |
 | _omitted_ | Pre-PB-T5 caller path — no snapshot was injected. The row is a direct live probe whose freshness is implicit. | _n/a_ |
+
+Snapshots created before credential ownership was recorded are treated as
+unknown for quota and selection. A successful probe establishes ownership
+without storing the raw credential. Changing credentials does not reset the
+provider-wide automatic refresh cadence; a non-isolated explicit `quota`
+request still probes the active credential.
 
 The dashboard awaits `quotaStore.writeObserved(...)` after every
 successful live-probe fallback so the next dashboard reflects fresh

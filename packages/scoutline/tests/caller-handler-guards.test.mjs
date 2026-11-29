@@ -121,6 +121,7 @@ async function pureFixture(config={}) {
     'lib/retained-record-store.js':synthetic(config.storeModule??{ExpectedRevisionError,CorruptRecordError,openStore:()=>store},'fixture-store'),
     'lib/lean-acquisition-bridge.js':synthetic({createLeanAcquisitionDeps:()=>({search:async q=>{calls.search.push(q);config.onSearch?.();return [];},read:async()=>''})},'successful-memory-acquisition'),
     'lib/quota-store.js':synthetic({[horizonName]:constantCompiled.value},'source-verified-single-constant-only'),
+    'lib/quota-identity.js':inert('quota-identity',['quotaCredentialFingerprint']),
     'providers/registry.js':inert('registry',['getProviderDescriptor','getConfiguredProviderDescriptors']),
     'lib/lean-typesafe-judge.js':inert('native-judge',['resolveTypesafeJudgeProfile','createSelectedNativeJudge']),
     'lib/lean-openrouter-judge.js':inert('openrouter-judge',['createOpenRouterJudge']),
@@ -169,7 +170,7 @@ if(fixed[name]){modules.set(name,fixed[name]);return fixed[name];}assert(bodies.
     if(config.runtimeError)throw config.runtimeError;
     return {acquisitionOptions:{},engineDeps:{judge:config.judge??null,candidateJudge:config.candidateJudge??null,...(config.producer===false?{}:{extract:async()=>{calls.producer++;if(config.observe)context.observeProducerDispatch();return {rawOutput:'{}',attempts:config.attempts};}})},...(config.declared?{producerPhysical:{reserve:context.observeProducerDispatch}}:{}),secrets:config.runtimeSecrets??[]};
   }};
-  const f={store,api:load('lib/caller-investigation.js').namespace,rounds:load('lib/lean-caller-rounds.js').namespace,requirements:load('commands/investigate-requirements.js').namespace,handler:caller.namespace.handleInvestigateCaller,calls,gates,reached,host,deps,interrupt:()=>{assert(interrupt);interrupt();},binding:{hashes,links,constantSource,constantCompiled,unused},check(){assert.deepEqual(Object.values(unused),Array(10).fill(0));assert.deepEqual(calls.rankingInputs,[]);assert(calls.resolved.every(p=>p==='tavily'));}};
+  const f={store,api:load('lib/caller-investigation.js').namespace,rounds:load('lib/lean-caller-rounds.js').namespace,requirements:load('commands/investigate-requirements.js').namespace,handler:caller.namespace.handleInvestigateCaller,calls,gates,reached,host,deps,interrupt:()=>{assert(interrupt);interrupt();},binding:{hashes,links,constantSource,constantCompiled,unused},check(){assert.deepEqual(Object.values(unused),Array(11).fill(0));assert.deepEqual(calls.rankingInputs,[]);assert(calls.resolved.every(p=>p==='tavily'));}};
   return f;
 }
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 /**
  * Doctor — Provider-Aware Diagnostics (P4-04, DESIGN.md §14, Doctor Schema v2).
  *
@@ -1278,6 +1279,10 @@ function availabilitySnapshot(pairs, observedAt = FRESH) {
   };
 }
 
+function ownedAvailabilitySnapshot(key, pairs, observedAt = FRESH) {
+  return { ...availabilitySnapshot(pairs, observedAt), credentialFingerprint: createHash("sha256").update(key).digest("hex") };
+}
+
 describe("doctor availability — mapping helper (quota-mapping)", () => {
   it("getProviderQuotaCategoryNames returns aliases plus fallback, and undefined for unmapped providers", async () => {
     const { getProviderQuotaCategoryNames } = await import("../dist/lib/quota-mapping.js");
@@ -1472,7 +1477,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
       availabilityDeps({
         descriptors,
         env: { Z_AI_API_KEY: ZAI_KEY },
-        quotaSnapshot: { version: 1, quota: { zai: availabilitySnapshot([["tokens", 0]]) } },
+        quotaSnapshot: { version: 1, quota: { zai: ownedAvailabilitySnapshot(ZAI_KEY, [["tokens", 0]]) } },
       }),
     );
     const zai = report.providers[0];
@@ -1496,7 +1501,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
         effectiveProvider: "minimax",
         quotaSnapshot: {
           version: 1,
-          quota: { minimax: availabilitySnapshot([["zorla-x", 0]]) },
+          quota: { minimax: ownedAvailabilitySnapshot(MINIMAX_KEY, [["zorla-x", 0]]) },
         },
       }),
     );
@@ -1513,7 +1518,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
         env: { Z_AI_API_KEY: ZAI_KEY },
         quotaSnapshot: {
           version: 1,
-          quota: { zai: availabilitySnapshot([["tokens", 0]], STALE) },
+          quota: { zai: ownedAvailabilitySnapshot(ZAI_KEY, [["tokens", 0]], STALE) },
         },
       }),
     );
@@ -1539,7 +1544,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
           quota: {
             // "plan" is not in zai's capability mapping — its 0% is
             // ignored; the mapped `tokens` pool is healthy.
-            zai: availabilitySnapshot([
+            zai: ownedAvailabilitySnapshot(ZAI_KEY, [
               ["plan", 0],
               ["tokens", 95],
             ]),
@@ -1558,7 +1563,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
         env: { BRAVE_SEARCH_API_KEY: "brave-key" },
         quotaSnapshot: {
           version: 1,
-          quota: { brave: availabilitySnapshot([["Searches", 0]]) },
+          quota: { brave: ownedAvailabilitySnapshot("brave-key", [["Searches", 0]]) },
         },
       }),
     );
@@ -1572,7 +1577,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
     const report = await buildDiagnosticsReport(
       availabilityDeps({
         descriptors: [capabilityDescriptor("zai", ["search", "quota", "diagnostics"], false)],
-        quotaSnapshot: { version: 1, quota: { zai: availabilitySnapshot([["tokens", 0]]) } },
+        quotaSnapshot: { version: 1, quota: { zai: ownedAvailabilitySnapshot(ZAI_KEY, [["tokens", 0]]) } },
       }),
     );
     const zai = report.providers[0];
@@ -1587,7 +1592,7 @@ describe("doctor availability — classification and ordering (#94)", () => {
         noTools: true,
         descriptors: [capabilityDescriptor("zai", ["search", "quota", "diagnostics"])],
         env: { Z_AI_API_KEY: ZAI_KEY },
-        quotaSnapshot: { version: 1, quota: { zai: availabilitySnapshot([["tokens", 95]]) } },
+        quotaSnapshot: { version: 1, quota: { zai: ownedAvailabilitySnapshot(ZAI_KEY, [["tokens", 95]]) } },
       }),
     );
     const zai = report.providers[0];

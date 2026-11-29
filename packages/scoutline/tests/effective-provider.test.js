@@ -31,6 +31,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 import { resolveProviderId, resolveEffectiveProvider } from "../dist/providers/selection.js";
 import { ValidationError } from "../dist/lib/errors.js";
@@ -119,6 +120,8 @@ async function stateWith(entries) {
   for (const e of entries) {
     await store.writeObserved(e.provider, {
       observedAt: e.observedAt ?? 1_700_000_000_000,
+      ...({ zai: "z", tavily: "t", firecrawl: "f", brave: "b" }[e.provider] !== undefined
+        ? { credentialFingerprint: createHash("sha256").update({ zai: "z", tavily: "t", firecrawl: "f", brave: "b" }[e.provider]).digest("hex") } : {}),
       categories: e.categories,
     });
   }

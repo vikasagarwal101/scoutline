@@ -19,6 +19,7 @@
  * repository exploration participate in Provider selection.
  */
 
+import { quotaCredentialFingerprint } from "../lib/quota-identity.js";
 import type { ProviderCapability, ProviderDescriptor, ProviderId } from "./types.js";
 import { PROVIDER_IDS } from "./types.js";
 import { ValidationError } from "../lib/errors.js";
@@ -383,9 +384,16 @@ export function resolveEffectiveProvider(options: ResolveEffectiveProviderOption
   //    entry is the winner; the rest are available to the executor's
   //    reactive candidate loop (which rebuilds
   //    [effective, ...registry] independently).
-  const ranked = rankProvidersForCapability(quotaSnapshot, capabilityId, eligibleIds, {
-    registryOrder: order,
-    now: options.now ?? Date.now(),
-  });
+  const qualifiedQuota = Object.fromEntries(
+    Object.entries(quotaSnapshot.quota).filter(([id, snapshot]) => {
+      const descriptor = descriptors.find((candidate) => candidate.id === id);
+      const fingerprint = descriptor && quotaCredentialFingerprint(descriptor, env);
+      return fingerprint !== undefined && snapshot?.credentialFingerprint === fingerprint;
+    }),
+  );
+  const ranked = rankProvidersForCapability(
+    { ...quotaSnapshot, quota: qualifiedQuota }, capabilityId, eligibleIds,
+    { registryOrder: order, now: options.now ?? Date.now() },
+  );
   return ranked[0]?.provider ?? eligibleIds[0] ?? "zai";
 }

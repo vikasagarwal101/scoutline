@@ -1049,6 +1049,8 @@ describe("Brave default harvest (PB-T1 — createBraveDescriptor default)", () =
         const store = createDefaultQuotaStore({ filePath: path.join(dir, "state.json") });
         const state = await store.read();
         assert.ok(state.quota.brave, "brave snapshot was written by the default harvest");
+        const { createHash } = await import("node:crypto");
+        assert.equal(state.quota.brave.credentialFingerprint, createHash("sha256").update(TEST_API_KEY).digest("hex"));
         assert.ok(
           state.quota.brave.categories.length > 0,
           "at least one category normalized from the headers",

@@ -52,6 +52,7 @@ import { isTestIsolationViolation } from "./test-isolation.js";
  * `executeProviderOperation` loop (1 = first try, 2 = first retry...).
  */
 export interface ConsumptionEvent {
+  readonly credentialFingerprint?: string;
   readonly provider: ProviderId;
   readonly capabilityId: string;
   readonly category?: string;
@@ -72,6 +73,7 @@ export interface ConsumptionEvent {
  * providers do not return per-call usage.
  */
 export interface ConsumptionContext {
+  readonly credentialFingerprint?: string;
   readonly provider: ProviderId;
   readonly capabilityId: string;
   readonly category?: string;
@@ -179,6 +181,7 @@ export function createQuotaStoreConsumptionSink(options: ConsumptionSinkOptions)
             amount: event.amount,
           },
           event.at ?? now(),
+          event.credentialFingerprint,
         );
       } catch (error) {
         if (isTestIsolationViolation(error)) throw error;
@@ -297,6 +300,7 @@ export async function emitConsumption(
   try {
     await sink.record({
       provider: context.provider,
+      ...(context.credentialFingerprint !== undefined ? { credentialFingerprint: context.credentialFingerprint } : {}),
       capabilityId: context.capabilityId,
       ...(context.category !== undefined ? { category: context.category } : {}),
       ...(context.unit !== undefined ? { unit: context.unit } : {}),

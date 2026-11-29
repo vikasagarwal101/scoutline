@@ -575,7 +575,7 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
                   effectiveQuery,
                   params,
                   transport,
-                  onRateLimitHarvest,
+                  onRateLimitHarvest ?? createDefaultBraveHarvest(credentialFingerprint(apiKey)),
                 );
         return isVideo
           ? normalizeBraveTopLevelResults(raw)
@@ -617,6 +617,7 @@ function createBraveSearchCapability(options: BraveSearchCapabilityOptions): Sea
  * `resetsAt` values without touching `Date.now`.
  */
 function createDefaultBraveHarvest(
+  fingerprint: string,
   now: () => number = Date.now,
 ): (headers: BraveRateLimitHeaders) => Promise<void> {
   return async (headers) => {
@@ -636,6 +637,7 @@ function createDefaultBraveHarvest(
       const result = normalizeBraveQuota(headers, now);
       const snapshot: ProviderQuotaSnapshot = {
         observedAt: now(),
+        credentialFingerprint: fingerprint,
         categories: result.categories,
       };
       await writeQuotaSnapshot("brave", snapshot);
@@ -669,7 +671,7 @@ function createDefaultBraveHarvest(
  */
 export function createBraveDescriptor(dependencies?: BraveAdapterDependencies): ProviderDescriptor {
   const transport = dependencies?.transport;
-  const onRateLimitHarvest = dependencies?.onRateLimitHarvest ?? createDefaultBraveHarvest();
+  const onRateLimitHarvest = dependencies?.onRateLimitHarvest;
 
   return {
     id: "brave",

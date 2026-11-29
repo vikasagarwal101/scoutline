@@ -30,6 +30,7 @@ import type {
 } from "../capabilities/quota.js";
 import { quotaFailureFromError } from "../capabilities/quota.js";
 import { executeProviderOperation } from "../lib/execution.js";
+import { quotaCredentialFingerprint } from "../lib/quota-identity.js";
 import { ConfigurationError, UnsupportedCapabilityError } from "../lib/errors.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { SHARED_PROVIDER_PIPE_ENUM } from "../providers/catalog.js";
@@ -163,6 +164,7 @@ async function resolveQuotaRow(
   now: number,
   thresholdMs: number,
 ): Promise<ProviderQuotaSuccess | ProviderQuotaFailure | ProviderQuotaNone> {
+  const env = { ...deps.env };
   // Step 1 — Exa and any descriptor without `quota`. Zero transport.
   // ONLY emitted in all-provider mode — a single-provider pin to a
   // no-quota Provider is a user error and must throw
@@ -180,7 +182,13 @@ async function resolveQuotaRow(
   // carry warnings is out of scope for PB-T5 (PB-T1 owns the schema).
   if (snapshotEnabled && deps.quotaSnapshot) {
     const snapshot = deps.quotaSnapshot.quota[descriptor.id];
-    if (snapshot && !isQuotaSnapshotStale(snapshot, now, thresholdMs)) {
+    if (
+      snapshot &&
+      snapshot.observedAt > 0 &&
+      snapshot.credentialFingerprint !== undefined &&
+      snapshot.credentialFingerprint === quotaCredentialFingerprint(descriptor, env) &&
+      !isQuotaSnapshotStale(snapshot, now, thresholdMs)
+    ) {
       // Carry the categories verbatim (PB-T1's contract: the snapshot
       // stores the LIVE `QuotaCategory[]` shape). The freshness label
       // is computed solely from `observedAt`; `locallyUpdatedAt` is
@@ -198,7 +206,7 @@ async function resolveQuotaRow(
 
   // Step 3 — live probe (snapshot disabled, stale, missing, or corrupt).
   try {
-    const success = await invokeProviderQuota(descriptor, deps.env, deps.sleep, deps.random);
+    const success = await invokeProviderQuota(descriptor, env, deps.sleep, deps.random);
     // Awaited write-through so the next dashboard reflects fresh data.
     // Only attempted when the snapshot path is enabled (pre-PB-T5
     // callers that did not inject a snapshot have no store contract
@@ -207,6 +215,7 @@ async function resolveQuotaRow(
       try {
         await deps.quotaStore.writeObserved(descriptor.id, {
           observedAt: now,
+          credentialFingerprint: quotaCredentialFingerprint(descriptor, env),
           categories: success.categories,
         });
       } catch {

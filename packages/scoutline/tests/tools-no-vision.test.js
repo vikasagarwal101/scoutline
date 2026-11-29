@@ -12,7 +12,9 @@ const vision = join(root, 'tests/helpers/tools-vision-child.mjs');
 test('synthetic transport rejects unexpected paths on the MCP host', () => {
   const result = spawnSync(process.execPath, [
     '--import', preload, '--input-type=module', '-e',
-    "await fetch('https://api.z.ai/api/mcp/unexpected/mcp').then(() => process.exit(1), () => {});",
+    `import assert from 'node:assert/strict';
+     const url = 'https://api.z.ai/api/mcp/unexpected/mcp';
+     await assert.rejects(fetch(url), { name: 'Error', message: 'Unexpected HTTP endpoint: ' + url });`,
   ], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });

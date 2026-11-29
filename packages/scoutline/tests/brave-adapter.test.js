@@ -1103,6 +1103,8 @@ describe("Brave default harvest (PB-T1 — createBraveDescriptor default)", () =
       const adapter = descriptor.create({ env: { BRAVE_SEARCH_API_KEY: TEST_API_KEY, SCOUTLINE_CONFIG_DIR: dir } });
       await adapter.search.invoke({ query: "hello" });
       assert.strictEqual(calls.length, 1);
+      const { stat } = await import("node:fs/promises");
+      await assert.rejects(stat(path.join(dir, "state.json")), { code: "ENOENT" });
     });
   });
 });

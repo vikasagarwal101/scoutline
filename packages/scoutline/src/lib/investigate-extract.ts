@@ -104,21 +104,22 @@ export function splitWindows(content: string): Window[] {
 }
 
 /**
- * Whole-word containment. ASCII terms keep the boundary guard;
+ * Compile a term for matching against an NFC copy of the source text.
+ * ASCII terms keep the boundary guard (including combining marks);
  * non-ASCII terms match as substrings — unspaced scripts (CJK) have
  * no word separators, so the boundary class can never fire between
  * letters (issue #271).
  */
-function containsWholeWord(content: string, term: string): boolean {
-  const asciiTerm = /^[\x00-\x7f]*$/.test(term);
-  const body = escapeRegExp(term);
-  const re = new RegExp(
+export function compileWholeWordPattern(term: string): RegExp {
+  const normalizedTerm = term.normalize("NFC");
+  const asciiTerm = /^[\x00-\x7f]*$/.test(normalizedTerm);
+  const body = escapeRegExp(normalizedTerm);
+  return new RegExp(
     asciiTerm
-      ? `(^|[^\\p{L}\\p{N}_])${body}(?:[^\\p{L}\\p{N}_]|$)`
+      ? `(^|[^\\p{L}\\p{N}\\p{M}_])${body}(?:[^\\p{L}\\p{N}\\p{M}_]|$)`
       : body,
     "iu",
   );
-  return re.test(content);
 }
 
 function escapeRegExp(s: string): string {
@@ -131,16 +132,17 @@ function escapeRegExp(s: string): string {
  * capped at 5 first-encounter. Empty term set -> [] (valid).
  */
 export function extractPassages({ content, terms }: ExtractPassagesArgs): Passage[] {
-  const normalized = normalizeTerms(terms);
-  if (normalized.length === 0) {
+  const patterns = normalizeTerms(terms).map(compileWholeWordPattern);
+  if (patterns.length === 0) {
     return [];
   }
   const seenQuotes = new Set<string>();
   const passages: Passage[] = [];
   for (const window of splitWindows(content)) {
     const quote = content.slice(window.start, window.end);
+    const normalizedQuote = quote.normalize("NFC");
     if (
-      normalized.some((term) => containsWholeWord(quote, term)) &&
+      patterns.some((pattern) => pattern.test(normalizedQuote)) &&
       !seenQuotes.has(quote)
     ) {
       seenQuotes.add(quote);

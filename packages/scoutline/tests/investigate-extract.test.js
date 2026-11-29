@@ -32,6 +32,20 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { extractPassages } from "../dist/lib/investigate-extract.js";
 
+it("matches canonical forms without changing original UTF-16 ranges", () => {
+  for (const [term, word] of [["café", "cafe\u0301"], ["cafe\u0301", "café"], ["café", "café"], ["cafe\u0301", "cafe\u0301"]]) {
+    const content = `😀 Intro.  A ${word} exists.`;
+    const quote = `A ${word} exists.`;
+    const passages = extractPassages({ content, terms: [term] });
+    assert.deepEqual(passages, [{ quote, charRange: [11, 11 + quote.length] }]);
+    assert.equal(content.slice(...passages[0].charRange), quote);
+  }
+  for (const [term, content] of [["cafe", "cafe\u0301."], ["café", "cafe."], ["q", "q\u0301."], ["rust", "trust."]]) {
+    assert.deepEqual(extractPassages({ content, terms: [term] }), []);
+  }
+  assert.equal(extractPassages({ content: "東京は大きい。", terms: ["東京"] }).length, 1);
+});
+
 // ---------------------------------------------------------------------------
 // Hand-marked fixture. Every segment ends in a window terminator
 // (". " or "\n"), so each segment IS exactly one window. Expected

@@ -78,7 +78,7 @@ for (const provider of ['exa', 'tavily']) {
       const descriptor = (provider === 'exa' ? createExaDescriptor : createTavilyDescriptor)({ transport: { fetch }, researchStateFile: state, researchStateDir: dir });
       const output = []; const invocation = { stdoutIsTTY: false, stdinIsTTY: false, environmentOutputMode: 'data', readStdin: async () => '', writeStdout: s => output.push(s), writeStderr: s => output.push(s), runQuietly: op => op(), setExitCode: () => {} };
       try {
-        const status = await main(['--provider', provider, '--no-fallback', 'research', 'control'], hermeticMainDeps({ env: { EXA_API_KEY: 'fake-exa', TAVILY_API_KEY: 'fake-tavily' }, providerDescriptors: [descriptor], invocation }));
+        const status = await bounded(main(['--provider', provider, '--no-fallback', 'research', 'control'], hermeticMainDeps({ env: { EXA_API_KEY: 'fake-exa', TAVILY_API_KEY: 'fake-tavily' }, providerDescriptors: [descriptor], invocation })), 'dispatch control');
         assert.equal(status, repeated ? 1 : 0);
         assert.deepEqual(ledger, ['create-1', 'poll-1', 'create-2', 'poll-2']);
         if (repeated) assert.match(output.join(''), /API_ERROR|not found after recreation/i);
@@ -112,4 +112,100 @@ it('Tavily abort while waiting for recreation lock retains the old job', async (
     assert.deepEqual(ledger, ['create', 'poll', '404']);
     assert.deepEqual(await state.read(hash), before);
   } finally { releasePoll.resolve(); releaseLock.resolve(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const scenario of ['restore', 'absent', 'newer', 'write-error', 'remove-error']) {
+  it(`Tavily abort during removal: ${scenario}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'research-remove-'));
+    const backing = createInMemoryAsyncJobStateFile();
+    const removing = deferred(), release = deferred();
+    const controller = new AbortController();
+    let hash, reads = 0, original;
+    const writes = [];
+    const state = {
+      ...backing,
+      async read(key) {
+        reads++;
+        if (reads === 3 && scenario === 'absent') { await backing.remove(key); return null; }
+        return backing.read(key);
+      },
+      async write(key, value) {
+        hash = key; writes.push(value.requestId);
+        if (writes.length > 1 && scenario === 'write-error') throw Object.assign(new Error('restore denied'), { code: 'EACCES' });
+        return backing.write(key, value);
+      },
+      async remove(key) {
+        original = await backing.read(key);
+        removing.resolve(); await release.promise;
+        if (scenario === 'remove-error') throw Object.assign(new Error('remove denied'), { code: 'EACCES' });
+        await backing.remove(key);
+        if (scenario === 'newer') await backing.write(key, { ...original, requestId: 'newer' });
+      },
+    };
+    const ledger = [];
+    const fetch = async (_url, init) => {
+      if (init?.method === 'POST') { ledger.push('create'); return response({ request_id: 'old', status: 'pending' }, 201); }
+      ledger.push('404'); return response({}, 404);
+    };
+    const descriptor = createTavilyDescriptor({ transport: { fetch }, researchStateFile: state, researchStateDir: dir });
+    try {
+      const run = descriptor.create({ env: { TAVILY_API_KEY: 'fake-tavily' } }).research.run.invoke({ query: 'removal test' }, controller.signal);
+      const rejected = assert.rejects(run, error => (scenario === 'write-error' || scenario === 'remove-error') ? error.code === 'API_ERROR' : error.code === 'TIMEOUT_ERROR');
+      await bounded(removing.promise, 'state removal'); controller.abort(); release.resolve();
+      await bounded(rejected, 'removal abort');
+      assert.deepEqual(ledger, ['create', '404']);
+      const retained = await backing.read(hash);
+      if (scenario === 'restore' || scenario === 'remove-error') assert.deepEqual(retained, original);
+      if (scenario === 'absent' || scenario === 'write-error') assert.equal(retained, null);
+      if (scenario === 'newer') assert.equal(retained?.requestId, 'newer');
+      assert.equal(writes.length, (scenario === 'absent' || scenario === 'remove-error') ? 1 : 2);
+    } finally { release.resolve(); rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+it('Exa repeated 404 leaves a concurrent replacement untouched', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exa-terminal-'));
+  const backing = createInMemoryAsyncJobStateFile(); let hash, creates = 0, polls = 0;
+  const state = { ...backing, async write(key, value) { hash = key; return backing.write(key, value); } };
+  const fetch = async (_url, init) => {
+    if (init?.method === 'POST') return response({ id: `job-${++creates}`, status: 'queued' }, 201);
+    if (++polls === 2) {
+      const current = await backing.read(hash);
+      await backing.remove(hash);
+      await backing.write(hash, { ...current, requestId: 'newer' });
+    }
+    return response({}, 404);
+  };
+  const descriptor = createExaDescriptor({ transport: { fetch }, researchStateFile: state, researchStateDir: dir });
+  try {
+    const run = descriptor.create({ env: { EXA_API_KEY: 'fake-exa' } }).research.run.invoke({ query: 'terminal ownership' });
+    await bounded(assert.rejects(run, error => error.code === 'API_ERROR'), 'terminal 404');
+    assert.equal(creates, 2); assert.equal(polls, 2);
+    assert.equal((await backing.read(hash))?.requestId, 'newer');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('Tavily repeated 404 restores the retained job if cleanup crosses abort', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tavily-terminal-'));
+  const backing = createInMemoryAsyncJobStateFile(); const removing = deferred(), release = deferred();
+  let hash, removes = 0, creates = 0, before;
+  const state = {
+    ...backing,
+    async write(key, value) { hash = key; return backing.write(key, value); },
+    async remove(key) {
+      if (++removes === 2) { before = await backing.read(key); removing.resolve(); await release.promise; }
+      await backing.remove(key);
+    },
+  };
+  const fetch = async (_url, init) => init?.method === 'POST'
+    ? response({ request_id: `job-${++creates}`, status: 'pending' }, 201) : response({}, 404);
+  const descriptor = createTavilyDescriptor({ transport: { fetch }, researchStateFile: state, researchStateDir: dir });
+  const controller = new AbortController();
+  try {
+    const run = descriptor.create({ env: { TAVILY_API_KEY: 'fake-tavily' } }).research.run.invoke({ query: 'terminal abort' }, controller.signal);
+    const rejected = assert.rejects(run, error => error.code === 'TIMEOUT_ERROR');
+    await bounded(removing.promise, 'terminal cleanup'); controller.abort(); release.resolve();
+    await bounded(rejected, 'terminal abort');
+    assert.equal(creates, 2); assert.deepEqual(await backing.read(hash), before);
+  } finally { release.resolve(); rmSync(dir, { recursive: true, force: true }); }
 });

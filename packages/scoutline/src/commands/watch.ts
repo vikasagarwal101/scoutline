@@ -45,7 +45,10 @@ import {
   listSnapshots,
   readSnapshot,
   readChangeLog,
-  appendSnapshot,
+  publishWatchCapture,
+  recoverWatchCapture,
+  appendWatchFailureIfSafe,
+  type ChangeLogEntry,
   appendChangeLog,
   WATCH_DEFAULT_KEEP,
   WATCH_MIN_KEEP,
@@ -415,12 +418,7 @@ async function tickFailureReport(
   const reason = fetchFailureReason(target.url, error);
   // Best-effort evidence log: the store itself may be the failure, so
   // a logging error must not replace the error report.
-  await appendChangeLog(root, target.id, {
-    at: options.now,
-    kind: "error",
-    exit: 2,
-    gen: null,
-  }).catch(() => {});
+  await appendWatchFailureIfSafe(root, target.id, options.now).catch(() => {});
   return {
     schemaVersion: 1,
     target: target.name,
@@ -458,6 +456,8 @@ async function runTickLocked(
   if (!stillRegistered) {
     throw new ValidationError(`watch target ${target.id} is not registered.`);
   }
+  const recovered = await recoverWatchCapture(root, target.id);
+  if (recovered !== null) return recovered as WatchRunReport;
   const listing = await listSnapshots(root, target.id);
   const last = listing.at(-1);
   const prevAt = last ? last.capturedAt : null;
@@ -515,24 +515,24 @@ async function runTickLocked(
     live.raw.byteOffset,
     live.raw.byteLength,
   );
-  const gen = await appendSnapshot(root, target.id, {
-    body: currentBytes,
-    now: options.now,
-    contentType: live.contentType,
-    finalUrl: live.finalUrl,
-  });
+  const gen = (last?.gen ?? 0) + 1;
   const finalUrl = live.finalUrl;
+  const commit = async (entry: ChangeLogEntry, report: WatchRunReport): Promise<WatchRunReport> => {
+    await publishWatchCapture(root, target.id, {
+      body: currentBytes, now: options.now, contentType: live.contentType, finalUrl,
+    }, entry, report);
+    return report;
+  };
 
   // Baseline establishes, never detects (ruling #5).
   if (prior === null) {
-    await appendChangeLog(root, target.id, {
+    return commit({
       at: options.now,
       kind: "baseline",
       exit: 0,
       gen,
       ...(finalUrl !== undefined ? { finalUrl } : {}),
-    });
-    return {
+    }, {
       schemaVersion: 1,
       target: target.name,
       gen,
@@ -543,7 +543,7 @@ async function runTickLocked(
       finalUrl,
       prevAt: null,
       nowAt,
-    };
+    });
   }
 
   // Content-Type gate (review): a non-HTML media type forces the
@@ -568,7 +568,7 @@ async function runTickLocked(
   // changed.
   if (live.moved && !isSameDocumentUrl(finalUrl, target.url)) {
     const diff = diffDocuments(priorExtraction, currentExtraction);
-    await appendChangeLog(root, target.id, {
+    return commit({
       at: options.now,
       kind: "moved",
       exit: 1,
@@ -578,8 +578,7 @@ async function runTickLocked(
       changed: diff.changed,
       hashOnly: diff.hashOnly,
       ...(finalUrl !== undefined ? { finalUrl } : {}),
-    });
-    return {
+    }, {
       schemaVersion: 1,
       target: target.name,
       gen,
@@ -591,7 +590,7 @@ async function runTickLocked(
       finalUrl,
       prevAt,
       nowAt,
-    };
+    });
   }
 
   const diff = diffDocuments(priorExtraction, currentExtraction);
@@ -612,14 +611,13 @@ async function runTickLocked(
     (prior.finalUrl === finalUrl ||
       (prior.finalUrl != null && isSameDocumentUrl(prior.finalUrl, finalUrl ?? "")));
   if (unchanged) {
-    await appendChangeLog(root, target.id, {
+    return commit({
       at: options.now,
       kind: "no-change",
       exit: 0,
       gen,
       ...(finalUrl !== undefined ? { finalUrl } : {}),
-    });
-    return {
+    }, {
       schemaVersion: 1,
       target: target.name,
       gen,
@@ -630,10 +628,10 @@ async function runTickLocked(
       finalUrl,
       prevAt,
       nowAt,
-    };
+    });
   }
 
-  await appendChangeLog(root, target.id, {
+  return commit({
     at: options.now,
     kind: "change",
     exit: 1,
@@ -643,8 +641,7 @@ async function runTickLocked(
     changed: diff.changed,
     hashOnly: diff.hashOnly,
     ...(finalUrl !== undefined ? { finalUrl } : {}),
-  });
-  return {
+  }, {
     schemaVersion: 1,
     target: target.name,
     gen,
@@ -655,7 +652,7 @@ async function runTickLocked(
     finalUrl,
     prevAt,
     nowAt,
-  };
+  });
 }
 
 /** `watch run` presentation text (tty/compact/markdown/refs). */

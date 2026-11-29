@@ -899,8 +899,13 @@ subdirectories are created automatically on first use.
 
 ```bash
 scoutline cache stats   # inventory both subdirectories
-scoutline cache clear   # delete every file in both subdirectories
+scoutline cache clear   # best-effort removal from both subdirectories
 ```
+
+Clear can exit 0 with skipped removals; counts and bytes include only files
+removed. Response lock and staging files are retained, and abandoned staging
+files may contain cached data. A response lock timeout skips response clearing
+while tool clearing can still succeed.
 
 `scoutline doctor` also embeds a one-line cache summary in its
 `DiagnosticsReport` under the `cache.summary` field. The summary is

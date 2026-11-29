@@ -642,7 +642,7 @@ When a command fails, Scoutline writes a JSON error envelope to stderr (data-onl
 
 - **Research** is credit-intensive (4-250 credits). Ctrl-C preserves the in-flight task — re-running the same command resumes polling instead of creating a new one. No double charge.
 - **Doctor** output is at `schemaVersion: 2` with a `capabilityMatrix` field listing which providers support each capability.
-- **Cache** lives at `~/.scoutline/` (`cache/` for responses, `tools/` for tool discovery). Research state files live at `~/.scoutline/research/`. Inspect, clear, or prune with `scoutline cache stats` / `scoutline cache clear` / `scoutline cache prune`.
+- **Cache** lives at `~/.scoutline/` (`cache/` for responses, `tools/` for tool discovery). Research state files live at `~/.scoutline/research/`. Inspect, clear, or prune with `scoutline cache stats` / `scoutline cache clear` / `scoutline cache prune`. Clear is best effort: skipped removals can still exit 0, and counts and bytes include only files removed.
 - `repo search` defaults to English. Use `--language zh` for Chinese.
 - **Brave quota** reports a monthly rate-limit window (used/limit/remaining/%/reset) read from response headers, not spend or credits consumed. Brave uses metered billing, so it is **not** a budget signal — a prominent caveat prints to stderr.
 

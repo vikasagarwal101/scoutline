@@ -16,6 +16,7 @@ import { configuredSecrets, redactSecrets } from "./redact.js";
 import { atomicReplaceFile } from "./config-store.js";
 import { FileError } from "./errors.js";
 import {
+  ArtifactIdCollisionError,
   atomicPlaceNoClobber,
   CLI_VERSION,
   newRequestId,
@@ -96,28 +97,11 @@ export function createSaveArtifactHook(
   return async ({ result, deliveredData, resolvedSecrets, now, notice }) => {
     try {
       const dir = resolveArtifactsDir(deps.env);
-      const requestId = newRequestId(now());
-      // T2a saveRef cross-link: stamp this requestId into the shared
-      // capture cell — the journal hook (running after this hook in the
-      // same invokeCommand) reads it so the journal entry of the SAME
-      // run carries saveRef (PRD AC10).
-      capture.savedRequestId = requestId;
+      let requestId = "";
+      let content = "";
+      let masterPath = "";
       const data = result.kind === "data" ? result.data : result.text;
       const redactedData = deliveredData === undefined ? redactSecrets(data, resolvedSecrets) : deliveredData.value;
-      const content =
-        request.format === "markdown"
-          ? `${artifactHeaderComment(requestId)}\n${renderMarkdownArtifactBody(result, redactedData, resolvedSecrets, now)}\n`
-          : `${JSON.stringify(
-              { schemaVersion: REPORT_SCHEMA_VERSION, requestId, result: redactedData },
-              null,
-              2,
-            )}\n`;
-      // PR #111 A2: the master target is computed here (the same rule
-      // writeArtifact used — `<requestId>.<extension>`) so the entry's
-      // masterPath and the file the combined write lays down cannot
-      // drift apart.
-      const extension = request.format === "markdown" ? "md" : "json";
-      const masterPath = path.join(dir, `${requestId}.${extension}`);
       const routing = meta.provider;
       // The log already supports local sources through a single routing
       // label without a live/cache attribution (the history note convention).
@@ -148,29 +132,52 @@ export function createSaveArtifactHook(
             : {}),
         };
       }
-      const entry: SaveLogEntry = {
-        kind: "save",
-        requestId,
-        timestamp: now(),
-        command: meta.command,
-        args: meta.args,
-        provider,
-        outputFormat: meta.outputMode,
-        artifactFormat: request.format,
-        cliVersion: CLI_VERSION,
-        masterPath: path.basename(masterPath),
-        // PR #111 A2: the log carries the ABSOLUTE export path — a
-        // relative --save value is resolved against THIS process's cwd,
-        // so history reads and `--all` sweeps never reinterpret it in
-        // another working directory.
-        ...(request.exportPath !== undefined
-          ? { exportPath: path.resolve(request.exportPath) }
-          : {}),
-      };
-      const logNotice = await writeArtifactWithLogEntry(dir, requestId, content, entry, {
-        format: request.format,
-      });
-      if (logNotice !== undefined) notice(logNotice);
+      for (let attempt = 0; ; attempt += 1) {
+        requestId = newRequestId(now());
+        content =
+          request.format === "markdown"
+            ? `${artifactHeaderComment(requestId)}\n${renderMarkdownArtifactBody(result, redactedData, resolvedSecrets, now)}\n`
+            : `${JSON.stringify(
+                { schemaVersion: REPORT_SCHEMA_VERSION, requestId, result: redactedData },
+                null,
+                2,
+              )}\n`;
+        // PR #111 A2: the master target is computed here (the same rule
+        // writeArtifact used — `<requestId>.<extension>`) so the entry's
+        // masterPath and the file the combined write lays down cannot
+        // drift apart.
+        const extension = request.format === "markdown" ? "md" : "json";
+        masterPath = path.join(dir, `${requestId}.${extension}`);
+        const entry: SaveLogEntry = {
+          kind: "save",
+          requestId,
+          timestamp: now(),
+          command: meta.command,
+          args: meta.args,
+          provider,
+          outputFormat: meta.outputMode,
+          artifactFormat: request.format,
+          cliVersion: CLI_VERSION,
+          masterPath: path.basename(masterPath),
+          // PR #111 A2: the log carries the ABSOLUTE export path — a
+          // relative --save value is resolved against THIS process's cwd,
+          // so history reads and `--all` sweeps never reinterpret it in
+          // another working directory.
+          ...(request.exportPath !== undefined
+            ? { exportPath: path.resolve(request.exportPath) }
+            : {}),
+        };
+        let logNotice: string | undefined;
+        try {
+          logNotice = await writeArtifactWithLogEntry(dir, requestId, content, entry, { format: request.format });
+        } catch (error) {
+          if (!(error instanceof ArtifactIdCollisionError) || attempt === 8) throw error;
+          continue;
+        }
+        capture.savedRequestId = requestId;
+        if (logNotice !== undefined) notice(logNotice);
+        break;
+      }
       if (request.exportPath !== undefined) {
         // Write-time exists-recheck: closes the T3 pre-dispatch race
         // window (DESIGN D6). Without --save-force a target that appeared

@@ -762,7 +762,6 @@ describe("Firecrawl Crawl Adapter", () => {
   });
 
   it("drops state and creates a fresh job on a 404 (not_found)", async () => {
-    let pollN = 0;
     const calls = [];
     const fn = async (url, init) => {
       const u = String(url);
@@ -776,9 +775,8 @@ describe("Firecrawl Crawl Adapter", () => {
       if (method === "GET" && u.endsWith("/v2/crawl/active")) {
         return makeResponse({ json: { success: true, data: [] } });
       }
-      pollN += 1;
-      // First poll: the job vanished (404 → not_found). Second: fresh job completed.
-      if (pollN === 1) return makeResponse({ ok: false, status: 404, body: "{}" });
+      // The first job vanished (404 → not_found) and stays gone; its replacement completed.
+      if (u.endsWith("/v2/crawl/job-1")) return makeResponse({ ok: false, status: 404, body: "{}" });
       return makeResponse({
         json: {
           success: true,
@@ -802,6 +800,9 @@ describe("Firecrawl Crawl Adapter", () => {
     // Two create POSTs: one before the 404, one after (fresh job created).
     const posts = calls.filter((c) => c.method === "POST" && c.url.endsWith("/v2/crawl"));
     assert.equal(posts.length, 2);
+    // The vanished job is polled once and dropped; only its replacement is polled after.
+    const polled = calls.filter((c) => c.method === "GET" && c.url.includes("/v2/crawl/job-"));
+    assert.deepEqual(polled.map((c) => c.url.split("/").pop()), ["job-1", "job-2"]);
   });
 
   it("collects all pages following the next cursor (pagination)", async () => {

@@ -26,16 +26,27 @@
 
 ### Fixed
 
-- **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
+- **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.
 
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
+
+- **Fetch timeout above the Node timer ceiling (#346):** `scoutline fetch --timeout` now rejects values above 2,147,483,647 ms with `VALIDATION_ERROR` before any transport is constructed, through both the CLI parser and `executeFetch`. Node's `setTimeout` wraps an above-ceiling delay to a ~1 ms timer, so a value like `--timeout 2147483648` previously reached the transport and aborted a healthy fetch with `TIMEOUT_ERROR` while reporting the oversized budget. The exact maximum, ordinary positive timeouts, safe-integer rejection, and the 30,000 ms default are unchanged.
 
 - **`init --unregister` flag validation (#358):** `init --unregister` is a bare switch and now rejects valued spellings (`--unregister=false`, `--unregister false`, and other nonempty values, even when followed by a bare `--unregister`) with `VALIDATION_ERROR` in the dispatcher before any lazy registration refresh, reversal, or wizard prompt. Registered skills, rules, stamp, config, and recovery backups remain untouched; bare `--unregister`, empty-equals `--unregister=`, and `--help` precedence are preserved.
 
 - **Isolated quota probes (#324):** `scoutline quota --isolated` still created or rewrote the shared quota snapshot when a provider's snapshot was missing or stale, because the live probe's write-through used the store the dispatcher handed the handler. Under the flag the handler now gets no production store: the probe still runs and its row is returned unchanged, and only the write is skipped. Runs without the flag, including the env-only `SCOUTLINE_ISOLATED=1` mode, are unchanged.
 - **Cold requests under journaling and `--save` (#357):** a cold `search` through Bocha, Jina, Kagi, Parallel or Perplexity, a `read` through Jina or Parallel, or a `research` through Jina, Parallel or Perplexity failed with `UNKNOWN_ERROR` ("Cannot read properties of undefined (reading 'validate')") before any request was sent, whenever the result was captured: under the default journaling, with `--save`, and inside a journaled `batch`. The capture wrapper called the provider method without its receiver; it now keeps it. Runs with `--no-journal` and no `--save`, cache hits and the other providers were not affected and are unchanged.
 
+- **Omitted reader image control (#365):** bare `scoutline read` and `scoutline batch` read operations no longer materialize `noImages: false` into `retainImages: true` when `--no-images` is omitted, so Parallel and Spider bare reads reach their supported endpoints instead of failing with `UNSUPPORTED_OPTION` or silently falling back. Explicit `--no-images`, direct `ReadOptions` `noImages: false`, documented unsupported controls, repeated bare-read caching and `--no-images` separation, and unaffected provider defaults are preserved; pre-upgrade bare-read entries keyed by the old implicit `retainImages: true` request shape may miss after upgrade.
+
+- **Batch outputs (#360):** Existing directory aliases are checked for duplicate output destinations before any operation runs. Declared output paths and atomic writes remain unchanged.
+
 - **Isolated Brave searches (#322):** a successful Brave web search under `--isolated` wrote the shared quota snapshot from the response's rate-limit headers, because that passive harvest writes through its own store and bypassed the flag's shared-state skip. The harvest now stays off under the flag. Results, accounting and routing are unchanged, and a normal search or one under the env-only `SCOUTLINE_ISOLATED=1` mode still harvests.
+- **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
+
+- **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
+
+- **Search merge settlement (#335):** Started subqueries now finish before fallback, a fan-out arm is dropped, or an error is returned. Parallel launch and the first reported failure are preserved.
 
 - **Requirements output:** Evidence display digests and the result hash now match the redacted data written to stdout and saved JSON.
 
@@ -45,6 +56,8 @@
 
 - **Fact monitoring:** A cancelled tick stops waiting for a pending validation check and leaves the stored state unchanged. Tick timestamps consistently use the configured clock.
 
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 
 - **Requirements quotas (#295):** Documentation now discloses that once a requirements investigation returns a complete or partial result, the usual due quota refresh can contact configured quota-capable providers outside the attempt ledger. `--isolated`, preflight rejections and errors inside the investigation suppress it; a later `--save` failure does not. No behavior changed.
@@ -52,6 +65,8 @@
 - **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. Credentials with surrounding whitespace are conservatively ineligible for promotion. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.
 
 - **Concurrent caller rounds:** start and continue return the round they committed, even if another caller commits a newer revision before the response is assembled.
+
+- **Artifact history publication (#359, #361):** saves and output compaction reserve request IDs against existing history rows and JSON or Markdown masters. Compaction publishes its master and history entry under the same lock as full history clear, so a concurrent clear either removes both or finishes before the new pair is published.
 
 - **Direct TypeSafe judge retry (#299):** the opt-in transient retry treated an empty or whitespace-only `Retry-After` as an explicit zero and retried a 429/529 immediately. A blank value is now an absent hint, so the retry waits the ordinary backoff. Explicit `0`, positive seconds, HTTP-dates, retry limits and the default single-attempt profile are unchanged.
 

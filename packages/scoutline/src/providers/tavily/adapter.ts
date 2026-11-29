@@ -1077,15 +1077,25 @@ function createTavilyResearchCapability(
             researchStateDir,
             identityHash,
             async () => {
-              if (abortSignal?.aborted) return;
+              if (abortSignal?.aborted) throw new TimeoutError(0, "Research polling aborted");
               const state = await researchStateFile.read(identityHash);
-              if (abortSignal?.aborted) return;
+              if (abortSignal?.aborted) throw new TimeoutError(0, "Research polling aborted");
               if (state?.requestId === id) {
                 await researchStateFile.remove(identityHash);
+                if (abortSignal?.aborted) {
+                  try {
+                    await researchStateFile.write(identityHash, state);
+                  } catch (error) {
+                    if (!isEexistError(error)) throw error;
+                  }
+                  throw new TimeoutError(0, "Research polling aborted");
+                }
               }
             },
             lockOpts,
-          ).catch(() => {});
+          ).catch((error: unknown) => {
+            if (abortSignal?.aborted) throw error;
+          });
         };
 
         // 1. Check for an in-flight task (resume after Ctrl-C / crash).
@@ -1196,6 +1206,13 @@ function createTavilyResearchCapability(
                 // Remove so createResearchTask's wx-write succeeds.
                 await researchStateFile.remove(identityHash);
                 if (signal?.aborted) {
+                  if (state !== null) {
+                    try {
+                      await researchStateFile.write(identityHash, state);
+                    } catch (error) {
+                      if (!isEexistError(error)) throw error;
+                    }
+                  }
                   throw new TimeoutError(0, "Research polling aborted");
                 }
                 return createResearchTask(

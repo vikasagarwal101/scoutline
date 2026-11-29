@@ -1084,7 +1084,6 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
               throw new TimeoutError(0, "Research polling aborted");
             }
             if (recreatedAfterNotFound) {
-              await researchStateFile.remove(identityHash);
               throw new ApiError("Exa research task not found after recreation", 500);
             }
             recreatedAfterNotFound = true;

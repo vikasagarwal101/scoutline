@@ -2480,7 +2480,7 @@ async function handleRead(
         });
   const readOptions = {
     format: flags.format as "markdown" | "text",
-    noImages: flags["no-images"] === true,
+    noImages: flags["no-images"] === true ? true : undefined,
     noCache: flags["no-cache"] === true,
     withLinks: flags["with-links"] === true,
     timeout: flags.timeout ? parseInt(flags.timeout as string, 10) : undefined,

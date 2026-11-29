@@ -7075,7 +7075,28 @@ export async function main(
   // any disk or network work (the agent-registration check below), so a
   // doomed run costs nothing. Bare `--help`/`--version` already
   // returned above.
-  const isHelpInvocation = isCommandHelpInvocation(commandArgs);
+  // #358: For `init`, preserve raw `--unregister=<nonempty>` tokens unsplit
+  // when checking explicit help precedence and attached values so attached
+  // text resembling help (`--unregister=--help`, `--unregister=-h`) is
+  // rejected as a valued `--unregister` rather than misclassified as a help
+  // invocation, while shared `normalizeEqualsFormFlags` continues normalizing
+  // empty `--unregister=` and all global/other-command flags normally.
+  const initRawCommandArgs =
+    command === "init"
+      ? extractGlobalOptions(
+          args.flatMap((arg) =>
+            arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+              ? [arg]
+              : normalizeEqualsFormFlags([arg]),
+          ),
+        ).rest.slice(1)
+      : commandArgs;
+
+  // Hoisted above the pre-dispatch gates, save guards, and credential-free
+  // short-circuits: a command-help invocation (`<cmd> --help`) is
+  // documentation, not a run, so pre-dispatch gates and save guards must
+  // not refuse it. The credentialed section below reuses this binding.
+  const isHelpInvocation = isCommandHelpInvocation(initRawCommandArgs);
   if (!isHelpInvocation) {
     try {
       validateEnvDoors(env, command, provider);
@@ -7110,17 +7131,18 @@ export async function main(
 
   // #358: `init --unregister` is a bare switch. Reject valued `--unregister`
   // spellings (`--unregister=false`, `--unregister false`, `--unregister=-1`,
-  // or any nonempty value, including when followed by a bare `--unregister`
-  // that would mask it under last-value parsing) BEFORE any lazy registration
-  // refresh, reversal, or wizard prompt. Check raw equals-form tokens too so
-  // dash-prefixed values (e.g. `--unregister=-1`) cannot hide as a separate
-  // flag after #263 normalization. Help precedence (`isHelpInvocation`) and
-  // the #263 empty-equals (`--unregister=`) valueless normalization stay intact.
+  // `--unregister=--help`, or any nonempty value, including when followed by
+  // a bare `--unregister` that would mask it under last-value parsing)
+  // BEFORE any lazy registration refresh, reversal, or wizard prompt. Check
+  // preserved equals-form tokens too so dash-prefixed values cannot hide as
+  // separate flags after #263 normalization. Genuine explicit help
+  // precedence (`isHelpInvocation`) and the #263 empty-equals (`--unregister=`)
+  // valueless normalization stay intact.
   if (command === "init" && !isHelpInvocation) {
-    const hasValuedEqualsToken = args.some(
+    const hasValuedEqualsToken = initRawCommandArgs.some(
       (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
     );
-    const unregisterValues = collectLongFlagValues(commandArgs, "unregister");
+    const unregisterValues = collectLongFlagValues(initRawCommandArgs, "unregister");
     if (hasValuedEqualsToken || unregisterValues.some((value) => value !== true)) {
       const error = new ValidationError(
         "--unregister is a boolean flag and takes no value",

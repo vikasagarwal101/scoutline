@@ -190,11 +190,14 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     ["space true", ["--unregister", "true"]],
     ["equals dash-prefixed -1", ["--unregister=-1"]],
     ["equals dash-prefixed -false", ["--unregister=-false"]],
+    ["equals attached help --help", ["--unregister=--help"]],
+    ["equals attached help -h", ["--unregister=-h"]],
     ["equals yes", ["--unregister=yes"]],
     ["equals 0", ["--unregister=0"]],
     ["space bogus", ["--unregister", "bogus"]],
     ["repeated malformed then bare (equals)", ["--unregister=false", "--unregister"]],
     ["repeated dash-prefixed then bare (equals)", ["--unregister=-1", "--unregister"]],
+    ["repeated attached help then bare (equals)", ["--unregister=--help", "--unregister"]],
     ["repeated malformed then bare (space)", ["--unregister", "false", "--unregister"]],
     ["repeated bare then malformed (equals)", ["--unregister", "--unregister=false"]],
     ["repeated bare then malformed (space)", ["--unregister", "--unregister", "false"]],
@@ -220,8 +223,8 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     });
   }
 
-  it("rejects both valued spellings under SCOUTLINE_STRICT_FLAGS=1 without mutating registered bytes", async (t) => {
-    for (const flagArgs of [["--unregister=false"], ["--unregister", "false"]]) {
+  it("rejects both valued spellings and attached help under SCOUTLINE_STRICT_FLAGS=1 without mutating registered bytes", async (t) => {
+    for (const flagArgs of [["--unregister=false"], ["--unregister", "false"], ["--unregister=--help"]]) {
       const fixture = await setupRegisteredFixture(t);
       const { stdout, stderr, code } = await runProcess(["init", ...flagArgs], {
         configDir: fixture.configRoot,
@@ -243,7 +246,13 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
   });
 
   it("rejects before lazy registration refresh fires when stamp has drifted", async (t) => {
-    for (const flagArgs of [["--unregister=false"], ["--unregister", "false"], ["--unregister=-1"]]) {
+    for (const flagArgs of [
+      ["--unregister=false"],
+      ["--unregister", "false"],
+      ["--unregister=-1"],
+      ["--unregister=--help"],
+      ["--unregister=-h"],
+    ]) {
       const fixture = await setupRegisteredFixture(t, { stampVersion: "0.0.1" });
       const { stdout, stderr, code } = await runProcess(["init", ...flagArgs], {
         configDir: fixture.configRoot,
@@ -293,9 +302,10 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     }
   });
 
-  it("preserves help precedence for init --unregister --help, init --help --unregister, and init --unregister=false --help", async (t) => {
+  it("preserves help precedence for init --unregister --help, init --unregister -h, init --help --unregister, and init --unregister=false --help", async (t) => {
     for (const flagArgs of [
       ["--unregister", "--help"],
+      ["--unregister", "-h"],
       ["--help", "--unregister"],
       ["--unregister=false", "--help"],
     ]) {
@@ -321,9 +331,13 @@ describe("#358 init --unregister dispatcher boundary (in-process main())", () =>
       ["init", "--unregister=false"],
       ["init", "--unregister", "false"],
       ["init", "--unregister=-1"],
+      ["init", "--unregister=--help"],
+      ["init", "--unregister=-h"],
+      ["--provider=zai", "init", "--unregister=--help"],
       ["init", "--unregister=false", "--unregister"],
       ["init", "--unregister", "false", "--unregister"],
       ["init", "--unregister=-1", "--unregister"],
+      ["init", "--unregister=--help", "--unregister"],
     ]) {
       const fixture = await setupRegisteredFixture(t, { stampVersion: "0.0.1" });
       const stdout = [];

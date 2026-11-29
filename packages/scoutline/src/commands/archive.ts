@@ -64,6 +64,24 @@ Global Options:
 export const WAYBACK_CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx";
 export const WAYBACK_AVAILABILITY_ENDPOINT = "https://archive.org/wayback/available";
 export const DEFAULT_ARCHIVE_TIMEOUT_MS = 30000;
+const MAX_ARCHIVE_METADATA_BYTES = 50 * 1024 * 1024;
+
+// The optional smaller ceiling is an internal test seam, never a public option.
+async function readArchiveMetadata(res: Response, testMaxBytes?: number): Promise<unknown> {
+  const maxBytes = Number.isSafeInteger(testMaxBytes) && testMaxBytes! > 0
+    ? Math.min(testMaxBytes!, MAX_ARCHIVE_METADATA_BYTES)
+    : MAX_ARCHIVE_METADATA_BYTES;
+  let body: Buffer;
+  try {
+    body = await readBoundedResponseBody(res.body, maxBytes, "Wayback metadata size");
+  } catch (err) {
+    if (err instanceof ValidationError && err.message.startsWith("Wayback metadata size (")) {
+      throw new ValidationError(`Wayback metadata exceeds the ${maxBytes}-byte in-memory ceiling.`);
+    }
+    throw err;
+  }
+  return JSON.parse(new TextDecoder().decode(body)) as unknown;
+}
 
 export interface ArchiveCapture {
   readonly timestamp: string;
@@ -206,7 +224,7 @@ export async function fetchWithArchiveBackoff<T = Response>(
 export async function executeArchiveCdx(
   urlOrPattern: string,
   options: ArchiveCdxOptions = {},
-  dependencies: { sleep?: (ms: number) => Promise<void>; cdxEndpoint?: string } = {},
+  dependencies: { sleep?: (ms: number) => Promise<void>; cdxEndpoint?: string; metadataMaxBytes?: number } = {},
 ): Promise<ArchiveCdxReport> {
   if (!urlOrPattern || urlOrPattern.trim().length === 0) {
     throw new ValidationError("URL or pattern is required for archive cdx.");
@@ -247,7 +265,7 @@ export async function executeArchiveCdx(
         await res.body?.cancel().catch(() => {});
         throw new NetworkError(`CDX query failed with HTTP ${res.status}: ${res.statusText}`);
       }
-      return (await res.json()) as unknown;
+      return readArchiveMetadata(res, dependencies.metadataMaxBytes);
     },
   );
   if (!Array.isArray(raw)) {
@@ -289,7 +307,7 @@ export async function executeArchiveCdx(
 export async function resolveAvailableSnapshot(
   url: string,
   timestampHint?: string,
-  dependencies: { sleep?: (ms: number) => Promise<void>; timeout?: number; availabilityEndpoint?: string } = {},
+  dependencies: { sleep?: (ms: number) => Promise<void>; timeout?: number; availabilityEndpoint?: string; metadataMaxBytes?: number } = {},
 ): Promise<{ timestamp: string; archiveUrl: string }> {
   const queryParams = new URLSearchParams({ url });
   if (timestampHint && timestampHint !== "best") {
@@ -310,7 +328,7 @@ export async function resolveAvailableSnapshot(
           `Wayback availability check failed with HTTP ${res.status}: ${res.statusText}`,
         );
       }
-      return (await res.json()) as {
+      return (await readArchiveMetadata(res, dependencies.metadataMaxBytes)) as {
         archived_snapshots?: {
           closest?: {
             available?: boolean;
@@ -348,6 +366,7 @@ export async function executeArchiveGet(
     sleep?: (ms: number) => Promise<void>;
     availabilityEndpoint?: string;
     replayBaseUrl?: string;
+    metadataMaxBytes?: number;
   } = {},
 ): Promise<ArchiveGetReport> {
   if (!url || url.trim().length === 0) {
@@ -686,6 +705,7 @@ async function selectSnapshotAtOrBefore(
     sleep?: (ms: number) => Promise<void>;
     cdxEndpoint?: string;
     timeout?: number;
+    metadataMaxBytes?: number;
   },
 ): Promise<string> {
   const to = new Date(atMs).toISOString().replace(/\D/g, "").slice(0, 14);
@@ -722,7 +742,7 @@ async function selectSnapshotAtOrBefore(
         await res.body?.cancel().catch(() => {});
         throw new NetworkError(`CDX query failed with HTTP ${res.status}: ${res.statusText}`);
       }
-      return (await res.json()) as unknown;
+      return readArchiveMetadata(res, dependencies.metadataMaxBytes);
     },
   );
   const dataRows = Array.isArray(raw) ? raw.slice(1) : [];
@@ -905,6 +925,7 @@ export async function executeArchiveDiff(
     cdxEndpoint?: string;
     replayBaseUrl?: string;
     now?: () => number;
+    metadataMaxBytes?: number;
   } = {},
 ): Promise<ArchiveDiffReport> {
   if (!url || url.trim().length === 0) {
@@ -924,6 +945,7 @@ export async function executeArchiveDiff(
   const snapshotTimestamp = await selectSnapshotAtOrBefore(url, atMs, options.since, {
     sleep: dependencies.sleep,
     cdxEndpoint: dependencies.cdxEndpoint,
+    metadataMaxBytes: dependencies.metadataMaxBytes,
     ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
   });
   const [snapshot, live] = await Promise.all([

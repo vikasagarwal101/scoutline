@@ -284,7 +284,9 @@ scoutline cache prune [--older-than <D>] [--provider <id>] [--capability <id>]
 ```
 
 Clear can exit 0 even when removals are skipped; counts and bytes reflect
-only files removed. Response clearing waits for the response write lock.
+only files removed. Response clearing waits up to 30 seconds for the response
+write lock. On timeout it reports zero responses removed and can still exit 0;
+tool clearing can still succeed.
 
 `scoutline doctor` embeds a one-line cache summary in its
 `DiagnosticsReport` under `cache.summary` (formatted by the dispatcher;

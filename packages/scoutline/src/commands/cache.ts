@@ -307,7 +307,9 @@ Subcommands:
           Skipped removals can still exit 0; counts and bytes include only
           files actually removed. If the response write lock times out,
           no responses are removed; tool clearing can still succeed.
-          Response staging files are retained and may contain cached data.
+          Clear and prune retain response staging files, which may contain
+          cached data. Remove abandoned stages manually only after all
+          processes using this cache have stopped.
   prune   Delete expired entries from both caches by stored timestamp
           (DESIGN D1: ts, never mtime). Without flags, prune uses the
           effective TTL; with --older-than, that duration replaces the

@@ -399,7 +399,10 @@ and counts and bytes reflect only files actually removed. Response clearing
 waits for the response write lock; a timeout skips response clearing and can
 still exit 0, while tool clearing can succeed. The directories themselves are
 preserved. Response staging files are retained, including abandoned files that
-may contain cached data. Clear never touches the orphaned legacy
+may contain cached data. Clear and prune do not remove them. After all processes
+using this cache have stopped, abandoned response staging files named
+`.<entry>.<pid>.<uuid>.tmp` can be removed manually from `<root>/cache/`.
+Do not remove lock files. Clear never touches the orphaned legacy
 `~/.cache/zai-cli/` directory. The
 default cache root is `~/.scoutline/` on every platform; override it
 with `SCOUTLINE_CACHE_DIR`. See

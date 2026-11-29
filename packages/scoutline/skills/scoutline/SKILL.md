@@ -706,7 +706,7 @@ scoutline history export --since 2026-09-01
 
 # Local cache inspection, clearing, and pruning
 scoutline cache stats                 # inventory both subdirectories
-scoutline cache clear                 # delete every file in cache/ and tools/
+scoutline cache clear                 # best-effort removal of cache entries
 scoutline cache prune --older-than 24h   # delete entries older than 24h (Nh|Nm|Ns|seconds)
 
 # Config (see "Settings via scoutline config" above)

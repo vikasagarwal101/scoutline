@@ -24,6 +24,12 @@ import { TIMEOUT_MS_MAX } from "../dist/lib/timeout.js";
 const CLI = path.resolve("bin/scoutline.js");
 /** The delayed synthetic response is far shorter than any legal timeout. */
 const SYNTHETIC_DELAY_MS = 30;
+/**
+ * Bound the spawned CLI's wall clock. The exact-ceiling row hands the child
+ * a ~25-day fetch timeout, so a regression that stalls the request or output
+ * must fail this suite instead of hanging it.
+ */
+const CLI_DEADLINE_MS = 20000;
 
 function runCli(args, env) {
   return new Promise((resolve, reject) => {
@@ -32,10 +38,28 @@ function runCli(args, env) {
     const child = spawn(process.execPath, [CLI, ...args], { env });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    let deadline;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      settle(value);
+    };
+    deadline = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(
+        reject,
+        new Error(
+          `compiled CLI did not finish within ${CLI_DEADLINE_MS} ms (args: ${args.join(" ")}); ` +
+            `stdout: ${stdout.slice(0, 2000)} stderr: ${stderr.slice(0, 2000)}`,
+        ),
+      );
+    }, CLI_DEADLINE_MS);
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+    child.on("error", (err) => finish(reject, err));
+    child.on("close", (code, signal) => finish(resolve, { code, signal, stdout, stderr }));
   });
 }
 

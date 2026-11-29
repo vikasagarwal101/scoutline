@@ -52,6 +52,8 @@
 
 - **Fact monitoring:** A cancelled tick stops waiting for a pending validation check and leaves the stored state unchanged. Tick timestamps consistently use the configured clock.
 
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 
 - **Requirements quotas (#295):** Documentation now discloses that once a requirements investigation returns a complete or partial result, the usual due quota refresh can contact configured quota-capable providers outside the attempt ledger. `--isolated`, preflight rejections and errors inside the investigation suppress it; a later `--save` failure does not. No behavior changed.

@@ -666,29 +666,20 @@ async function evictIfNeeded(dir: string): Promise<void> {
  */
 export async function clearCache(): Promise<{ cleared: number; bytesFreed: number }> {
   const dir = responseCacheDir();
-  let cleared = 0;
-  let bytesFreed = 0;
   try {
-    const entries = await fs.readdir(dir);
-    for (const name of entries) {
-      if (name === "isolated") continue;
-      const p = path.join(dir, name);
-      try {
-        const s = await fs.stat(p);
-        assertTestSafeWrite(p, "clearCache:unlink");
-        await fs.unlink(p);
-        cleared += 1;
-        bytesFreed += s.size;
-      } catch (error) {
-        if (isTestIsolationViolation(error)) throw error;
-        // skip
-      }
-    }
+    // Avoid creating an absent cache merely to clear it. Once it exists,
+    // serialize the entire scan with publication, eviction, and pruning.
+    await fs.stat(dir);
+    return await withAsyncFileLock(dir, "cache-write", () => clearSubdir(dir, true), {
+      timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+      staleMs: DEFAULT_LOCK_STALE_MS,
+      timeoutLabel: "Cache clear",
+    });
   } catch (error) {
     if (isTestIsolationViolation(error)) throw error;
-    // dir doesn't exist
+    // Missing, inaccessible, or contended cache: best effort.
+    return { cleared: 0, bytesFreed: 0 };
   }
-  return { cleared, bytesFreed };
 }
 
 /**
@@ -696,13 +687,19 @@ export async function clearCache(): Promise<{ cleared: number; bytesFreed: numbe
  * freed. Does NOT remove the directory itself (next invocation recreates
  * entries without a directory-creation race).
  */
-async function clearSubdir(dir: string): Promise<{ cleared: number; bytesFreed: number }> {
+async function clearSubdir(
+  dir: string,
+  response = false,
+): Promise<{ cleared: number; bytesFreed: number }> {
   let cleared = 0;
   let bytesFreed = 0;
   try {
     const entries = await fs.readdir(dir);
     for (const name of entries) {
-      if (name === "isolated") continue;
+      if (
+        name === "isolated" ||
+        (response && (name.endsWith(".lock") || (name.startsWith(".") && name.endsWith(".tmp"))))
+      ) continue;
       const p = path.join(dir, name);
       try {
         const s = await fs.stat(p);
@@ -733,7 +730,7 @@ export async function clearAllCaches(): Promise<{
   bytesFreed: number;
 }> {
   const [responses, tools] = await Promise.all([
-    clearSubdir(responseCacheDir()),
+    clearCache(),
     clearSubdir(toolCacheDir()),
   ]);
   return {

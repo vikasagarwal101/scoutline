@@ -575,6 +575,27 @@ describe("best-effort cache helpers never fail", () => {
     });
   });
 
+  it("both clear entry points preserve response synchronization artifacts", async () => {
+    await withTempDir({}, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        const responseDir = path.join(dir, "cache");
+        await fs.mkdir(responseDir);
+        for (const clear of [clearCache, clearAllCaches]) {
+          await fs.writeFile(path.join(responseDir, "other.lock"), "lock");
+          await fs.writeFile(path.join(responseDir, ".entry.1.uuid.tmp"), "stage");
+          await fs.writeFile(path.join(responseDir, "legacy.json"), "abc");
+          const result = await clear();
+          assert.equal(result.cleared ?? result.responsesCleared, 1);
+          assert.equal(result.bytesFreed, 3);
+          assert.deepEqual((await fs.readdir(responseDir)).sort(), [".entry.1.uuid.tmp", "other.lock"]);
+        }
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
   it("clearAllCaches reports zeros when neither subdir exists", async () => {
     await withTempDir({}, async (dir) => {
       process.env.SCOUTLINE_CACHE_DIR = dir;

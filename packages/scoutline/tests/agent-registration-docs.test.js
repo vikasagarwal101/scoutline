@@ -143,7 +143,8 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Current-prefix merge preserves provider/docs additions and settled caller response/paging rules.
 // Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 // Doctor verification documentation now describes credential matching and isolation.
-const SKILL_BODY_SHA256 = "90ff9ff2df04ba79ff198e4abd9294749a83fb292df8ed4b912f9d3e9bd8f83b";
+// Cache-clear documentation now describes best-effort removal and counts.
+const SKILL_BODY_SHA256 = "f50652840d336c6089ba1f5a92f9d4b460d94203bfa4ef5738ccd9ebac730e6b";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

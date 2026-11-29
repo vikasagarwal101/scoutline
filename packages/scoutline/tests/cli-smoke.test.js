@@ -37,8 +37,8 @@ describe("scoutline executable smoke", () => {
         const env = { ...process.env, TMPDIR: tempRoot, TEMP: tempRoot, TMP: tempRoot };
         delete env.NODE_TEST_CONTEXT;
         const result = spawnSync(process.execPath,
-          ["--test", "--test-name-pattern=load failure", fileURLToPath(import.meta.url)],
-          { env, encoding: "utf8" });
+          ["--test-reporter=spec", "--test-name-pattern=load failure", fileURLToPath(import.meta.url)],
+          { env, encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
         assert.ifError(result.error);
         assert.match(result.stdout, /tests 2/);
         assert.strictEqual(result.status, 0, `TMPDIR=${tempRoot}\n${result.stdout}\n${result.stderr}`);
@@ -82,6 +82,8 @@ describe("scoutline executable smoke", () => {
         const proc = spawn(process.execPath, [tmpBin, "--help"], {
           env: { ...process.env, ...BASE_ENV },
           stdio: ["ignore", "pipe", "pipe"],
+          timeout: 10000,
+          killSignal: "SIGKILL",
         });
         let stdout = "";
         let stderr = "";
@@ -123,6 +125,8 @@ describe("scoutline executable smoke", () => {
             MINIMAX_API_KEY: secretM,
           },
           stdio: ["ignore", "pipe", "pipe"],
+          timeout: 10000,
+          killSignal: "SIGKILL",
         });
         let stdout = "";
         let stderr = "";

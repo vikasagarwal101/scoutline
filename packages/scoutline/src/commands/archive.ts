@@ -1158,6 +1158,33 @@ function parseArchiveTimeout(raw: string | boolean | undefined): number | undefi
   return undefined;
 }
 
+/** Accepted values of `archive get --at`, shared by its two validation errors. */
+const AT_HELP = 'Allowed values: "best" or a 4 to 14 digit timestamp (YYYYMMDDhhmmss).';
+/** The `archive cdx` flags that take a value, each with the hint of its "requires a value" error. */
+const CDX_FILTER_HELP: Readonly<Record<string, string>> = {
+  "--from": "Use a Wayback timestamp such as 2020 or 20200101.",
+  "--to": "Use a Wayback timestamp such as 2020 or 20200101.",
+  "--status": "Use an HTTP status code such as 200.",
+  "--limit": "Must be an integer between 1 and 10000.",
+};
+
+/**
+ * Whether `--flag` occurs in `args` without a value (#341). Same rule as
+ * the parser: the next token is the value only when it exists, is non-empty
+ * and does not start with "-", so `--from`, `--from=` and `--from ""` are
+ * all valueless. The parser keeps only the last occurrence of a repeated
+ * flag, where a later `--from 2020` hid the valueless one, so every
+ * occurrence is read here.
+ */
+function hasValuelessFlag(args: readonly string[], flag: string): boolean {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== flag) continue;
+    const next = args[i + 1];
+    if (!next || next.startsWith("-")) return true;
+  }
+  return false;
+}
+
 /**
  * Dispatcher handler for `archive` in `src/index.ts`. INPUT CONTRACT:
  * `args` are main()-normalized dispatch tokens (the equals-form seam has
@@ -1187,6 +1214,14 @@ export async function handleArchive(
         "URL or pattern is required for archive cdx.",
         "Example: scoutline archive cdx https://example.com/*",
       );
+    }
+
+    // #341: a flag the user named never falls back to the default. Every
+    // occurrence is checked, because the parser keeps only the last one.
+    for (const [flag, hint] of Object.entries(CDX_FILTER_HELP)) {
+      if (hasValuelessFlag(args, flag)) {
+        throw new ValidationError(`${flag} requires a value.`, hint);
+      }
     }
 
     let limit: number | undefined;
@@ -1231,10 +1266,13 @@ export async function handleArchive(
       );
     }
 
+    if (hasValuelessFlag(args, "--at")) {
+      throw new ValidationError("--at requires a value.", AT_HELP);
+    }
     if (typeof flags.at === "string" && flags.at !== "best" && !/^\d{4,14}$/.test(flags.at)) {
       throw new ValidationError(
         `Invalid --at timestamp: "${flags.at}".`,
-        'Allowed values: "best" or a 4 to 14 digit timestamp (YYYYMMDDhhmmss).',
+        AT_HELP,
       );
     }
 

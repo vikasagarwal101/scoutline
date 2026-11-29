@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **Archive flags without a value (#341):** `scoutline archive cdx --limit`, `--from`, `--to` and `--status`, and `scoutline archive get --at`, now return `VALIDATION_ERROR` before any request when any occurrence is named with a missing or empty value (`--limit`, `--limit=`, `--limit ""`), in the default flag mode and under `SCOUTLINE_STRICT_FLAGS`. A valueless occurrence was dropped silently: `--limit` queried with the default of 50, `--from`/`--to`/`--status` queried unfiltered, and `--at` looked up and replayed the best capture. A later valid occurrence of the same flag (`--limit --limit 2`) hid it as well. An omitted flag still means its default, a repeated valid flag still keeps its last value, and `--help` still prints help.
+
 - **Vision batch prompt placeholders (#352):** `{filename}` and `{filepath}` resolve in one pass over the original template, so placeholder-shaped text inside a substituted filename or path (for example a file named `file-{filepath}.png` with `Describe {filename} @ {filepath}`) reaches the provider literally instead of expanding into a malformed nested path. Ordinary and repeated tokens, `$&` and other replacement metacharacters, glob absolute-source and manifest verbatim-source semantics, and the `diff` token rejection are unchanged.
 
 - **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.

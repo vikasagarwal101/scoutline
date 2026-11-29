@@ -119,10 +119,12 @@ if (sub === "rev-parse") {
   if (failOn === "rev-parse") fail("fatal: rev-parse failed");
   const target = args[args.length - 1];
   if (target === "HEAD") {
+    if (failOn === "rev-parse-head") fail("fatal: HEAD rev-parse failed");
     process.stdout.write(state.headSha + "\\n");
     process.exit(0);
   }
   if (target === "refs/heads/main") {
+    if (failOn === "rev-parse-main") fail("fatal: refs/heads/main rev-parse failed");
     process.stdout.write(state.mainSha + "\\n");
     process.exit(0);
   }
@@ -475,18 +477,40 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
       expectedErr: /tag v0\.25\.0 already exists on/,
     },
     {
-      name: "existing tag on pushurl distinct from fetch URL",
+      name: "failed HEAD rev-parse query",
+      state: { failOn: "rev-parse-head" },
+      args: ["0.25.0"],
+      expectedErr: /failed to resolve HEAD commit/,
+    },
+    {
+      name: "failed refs/heads/main rev-parse query",
+      state: { failOn: "rev-parse-main" },
+      args: ["0.25.0"],
+      expectedErr: /failed to resolve refs\/heads\/main/,
+    },
+    {
+      name: "divergent HEAD and refs/heads/main",
       state: {
-        pushUrls: ["https://example.invalid/push-only.git"],
+        headSha: "1111111111111111111111111111111111111111",
+        mainSha: "3333333333333333333333333333333333333333",
+      },
+      args: ["0.25.0"],
+      expectedErr: /HEAD .* does not match refs\/heads\/main/,
+    },
+    {
+      name: "existing tag on pushurl distinct from fetch URL (redacts URL userinfo)",
+      state: {
+        pushUrls: ["https://user:secret-token@example.invalid/push-only.git"],
         remoteTagsByTarget: {
           "https://example.invalid/origin.git": {},
-          "https://example.invalid/push-only.git": {
+          "https://user:secret-token@example.invalid/push-only.git": {
             "refs/tags/v0.25.0": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           },
         },
       },
       args: ["0.25.0"],
-      expectedErr: /tag v0\.25\.0 already exists on https:\/\/example\.invalid\/push-only\.git/,
+      expectedErr: /tag v0\.25\.0 already exists on origin \(push destination #1\)/,
+      forbiddenErr: /secret-token/,
     },
     {
       name: "existing local tag",
@@ -519,6 +543,9 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
         assert.equal(res.signal, null, `unexpected signal termination: ${res.signal}`);
         assert.equal(res.code, 1, `expected exit 1 for ${tc.name}; stdout=${res.stdout}\nstderr=${res.stderr}`);
         assert.match(res.stderr, tc.expectedErr, `expected diagnostic for ${tc.name}`);
+        if (tc.forbiddenErr) {
+          assert.doesNotMatch(res.stderr, tc.forbiddenErr, `secret must not leak in stderr for ${tc.name}`);
+        }
         const after = await readRepoFiles(fx.repoDir);
         const calls = await readCalls(fx.logPath);
         assertNoMutationOrSideEffects(before, after, calls);

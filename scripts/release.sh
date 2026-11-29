@@ -92,14 +92,16 @@ PUSH_URLS="$(git -C "$ROOT" remote get-url --push --all origin)" || {
   echo "no push destination configured for origin" >&2
   exit 1
 }
+PUSH_IDX=0
 while IFS= read -r PUSH_URL; do
   [ -n "$PUSH_URL" ] || continue
+  PUSH_IDX=$((PUSH_IDX + 1))
   REMOTE_TAGS="$(git -C "$ROOT" ls-remote --tags "$PUSH_URL" "refs/tags/v$VERSION")" || {
-    echo "failed to query remote tags on $PUSH_URL" >&2
+    echo "failed to query remote tags on origin (push destination #$PUSH_IDX)" >&2
     exit 1
   }
   if [ -n "$REMOTE_TAGS" ] && printf '%s\n' "$REMOTE_TAGS" | grep -Eq "(^|[[:space:]])refs/tags/v${VERSION//./\\.}(\^\{\})?$"; then
-    echo "tag v$VERSION already exists on $PUSH_URL" >&2; exit 1
+    echo "tag v$VERSION already exists on origin (push destination #$PUSH_IDX)" >&2; exit 1
   fi
 done <<< "$PUSH_URLS"
 

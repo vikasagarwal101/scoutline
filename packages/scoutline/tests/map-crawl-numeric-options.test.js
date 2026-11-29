@@ -65,7 +65,9 @@ function expectRejected(t, command, args) {
   assert.deepEqual(result.operations, [], "invalid flags must reach no operation transport");
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stdout, "");
-  assert.equal(JSON.parse(result.stderr).code, "VALIDATION_ERROR");
+  const error = JSON.parse(result.stderr);
+  assert.equal(error.code, "VALIDATION_ERROR");
+  assert.ok(error.error.includes(args[0].split("=")[0]), error.error);
 }
 
 for (const command of ["map", "crawl"]) {
@@ -93,21 +95,26 @@ for (const command of ["map", "crawl"]) {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.operations.length, 1);
       assert.equal(result.operations[0].body.limit, value);
+      assert.equal(result.operations[0].body.max_depth, undefined);
+      assert.equal(result.operations[0].body.max_breadth, undefined);
     });
   }
+
+  for (const option of ["--depth", "--breadth"]) {
+    test(`${command} rejects malformed ${option} before dispatch`, (t) => {
+      expectRejected(t, command, [option, "3garbage"]);
+    });
+
+    test(`${command} rejects missing ${option} before dispatch`, (t) => {
+      expectRejected(t, command, [option]);
+    });
+  }
+
+  test(`${command} preserves valid --depth and --breadth`, (t) => {
+    const result = run(t, command, ["--depth", "3", "--breadth=4"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.operations.length, 1);
+    assert.equal(result.operations[0].body.max_depth, 3);
+    assert.equal(result.operations[0].body.max_breadth, 4);
+  });
 }
-
-test("crawl rejects malformed --depth before dispatch", (t) => {
-  expectRejected(t, "crawl", ["--depth", "3garbage"]);
-});
-
-test("crawl still rejects missing --depth before dispatch", (t) => {
-  expectRejected(t, "crawl", ["--depth"]);
-});
-
-test("crawl preserves valid --depth", (t) => {
-  const result = run(t, "crawl", ["--depth", "3"]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.operations.length, 1);
-  assert.equal(result.operations[0].body.max_depth, 3);
-});

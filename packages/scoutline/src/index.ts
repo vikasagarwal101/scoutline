@@ -2598,7 +2598,7 @@ async function handleRead(
 
 function parseMapCrawlInteger(
   raw: string | boolean | undefined,
-  option: "--depth" | "--limit",
+  option: "--breadth" | "--depth" | "--limit",
 ): number | undefined {
   if (raw === undefined || raw === false) return undefined;
   const value = typeof raw === "string" && /^\+?\d+$/.test(raw.trim())
@@ -2637,6 +2637,7 @@ async function handleCrawl(
   // VALIDATION_ERROR regardless of provider state.
   const maxChars = parseMaxCharsFlag(flags);
   const depth = parseMapCrawlInteger(flags.depth, "--depth");
+  const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
   const limit = parseMapCrawlInteger(flags.limit, "--limit");
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
@@ -2708,7 +2709,7 @@ async function handleCrawl(
             url,
             {
               depth,
-              breadth: flags.breadth ? parseInt(flags.breadth as string, 10) : undefined,
+              breadth,
               limit,
               selectPaths: flags["select-paths"] as string | undefined,
               excludePaths: flags["exclude-paths"] as string | undefined,
@@ -2808,6 +2809,8 @@ async function handleMap(
   if (typeof url !== "string" || (!url.startsWith("http://") && !url.startsWith("https://"))) {
     throw new ValidationError("URL must start with http:// or https://");
   }
+  const depth = parseMapCrawlInteger(flags.depth, "--depth");
+  const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
   const limit = parseMapCrawlInteger(flags.limit, "--limit");
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
@@ -2875,8 +2878,8 @@ async function handleMap(
           return map(
             url,
             {
-              depth: flags.depth ? parseInt(flags.depth as string, 10) : undefined,
-              breadth: flags.breadth ? parseInt(flags.breadth as string, 10) : undefined,
+              depth,
+              breadth,
               limit,
               selectPaths: flags["select-paths"] as string | undefined,
               excludePaths: flags["exclude-paths"] as string | undefined,

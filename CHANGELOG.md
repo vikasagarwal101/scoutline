@@ -42,7 +42,7 @@
 - **Batch outputs (#360):** Existing directory aliases are checked for duplicate output destinations before any operation runs. Declared output paths and atomic writes remain unchanged.
 
 - **Isolated Brave searches (#322):** a successful Brave web search under `--isolated` wrote the shared quota snapshot from the response's rate-limit headers, because that passive harvest writes through its own store and bypassed the flag's shared-state skip. The harvest now stays off under the flag. Results, accounting and routing are unchanged, and a normal search or one under the env-only `SCOUTLINE_ISOLATED=1` mode still harvests.
-- **Map and crawl numeric options (#362):** missing or malformed `--limit` values and malformed or missing crawl `--depth` values return `VALIDATION_ERROR` before any map or crawl request.
+- **Map and crawl numeric options (#362):** missing, malformed, zero, negative, or unsafe integer values for `--limit`, `--depth`, or `--breadth` return `VALIDATION_ERROR` before any map or crawl request.
 
 - **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
 

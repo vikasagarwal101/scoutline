@@ -379,6 +379,14 @@ never rewrites, migrates, or deletes
 legacy v0.2 `zai-cli` cache files in the orphaned `~/.cache/zai-cli/`
 directory.
 
+## Recovering a Failed Watch Purge
+
+If `watch remove <name-or-id> --purge` fails after retiring a target, correct
+the underlying error and retry `watch remove <original-id> --purge`. Record the
+ID before removal: retired targets no longer appear in `watch list`. The target
+remains unavailable to ticks while cleanup is pending. Purges that failed in
+older versions without pending-purge state cannot use this retry.
+
 ## Cache Stats and Clearing
 
 ```bash

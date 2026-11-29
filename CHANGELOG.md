@@ -56,6 +56,8 @@
 
 - **Requirements output:** Evidence display digests and the result hash now match the redacted data written to stdout and saved JSON.
 
+- **TypeScript tool discovery (#369):** `tools --typescript --no-vision` and `tools --ts --no-vision` now skip the vision server and its interfaces.
+
 - **Local Git audits:** Reports identify paths left unchecked at the read deadline. Commit provenance is reported only for files read from the verified local commit. Saved audits are labelled local in artifact history.
 
 - **Workflow cancellation:** Interrupted manifest extraction and audit preserve earned results with cancellation details when available.

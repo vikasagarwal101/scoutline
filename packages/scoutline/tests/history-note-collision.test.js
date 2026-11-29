@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 test("compiled history note reports the committed identity in every output mode", () => {
   const root = mkdtempSync(join(tmpdir(), "scoutline-note-collision-"));
@@ -19,14 +20,16 @@ crypto.randomBytes = (size, callback) => {
   const bytes = Buffer.alloc(2); bytes.writeUInt16BE(++serial); return bytes;
 };
 syncBuiltinESMExports();`);
-    const bin = resolve("bin/scoutline.js");
+    const bin = fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
     for (const mode of ["data", "json", "pretty", "compact", "markdown", "refs", "tty"]) {
       const dir = join(root, mode);
       const run = (args, entropy = 0) => {
         const result = spawnSync(process.execPath, ["--import", preload, bin, ...args], {
           encoding: "utf8",
+          timeout: 30_000,
           env: { ...process.env, HOME: root, SCOUTLINE_ARTIFACTS_DIR: dir, NOTE_ENTROPY_START: String(entropy), NODE_OPTIONS: "" },
         });
+        assert.ifError(result.error);
         assert.equal(result.status, 0, result.stderr);
         return result.stdout.trim();
       };

@@ -14,7 +14,7 @@ const alpha = new Promise(r => startAlpha = r), beta = new Promise(r => startBet
 const out = process.stdout.write.bind(process.stdout);
 process.stdout.write = (...args) => { log('stdout'); return out(...args); };
 const err = process.stderr.write.bind(process.stderr);
-process.stderr.write = (...args) => { if (String(args[0]).includes('arm exa dropped')) log('drop'); if (String(args[0]).includes('AUTH_ERROR')) log('terminal'); return err(...args); };
+process.stderr.write = (...args) => { if (String(args[0]).includes('arm exa dropped')) log('drop'); if (String(args[0]).includes('AUTH_ERROR')) { log('terminal'); if (process.env.MODE === 'signal') process.kill(process.pid, 'SIGTERM'); } return err(...args); };
 globalThis.fetch = async (url, init) => {
   const host = new URL(String(url)).hostname;
   const provider = host === 'api.exa.ai' ? 'exa' : host === 'api.tavily.com' ? 'tavily' : 'unexpected';
@@ -47,9 +47,10 @@ async function run(args, mode) {
       const watchdog = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 10000);
       child.stdout.on("data", b => stdout += b); child.stderr.on("data", b => stderr += b);
       child.on("error", error => { clearTimeout(watchdog); reject(error); });
-      child.on("close", code => {
+      child.on("close", (code, signal) => {
         clearTimeout(watchdog);
         if (timedOut) reject(new Error("synthetic CLI timed out"));
+        else if (signal) reject(new Error(`synthetic CLI terminated by ${signal}`));
         else done({ code, stdout, stderr });
       });
     });
@@ -70,7 +71,7 @@ test("fallback waits for started sibling", async () => {
 });
 test("terminal auth error waits and retains first typed rejection", async () => {
   const r = await run([...base, "--provider", "exa", "--no-fallback"], "typed");
-  assert.notEqual(r.code, 0); before(r.events, "exa:beta:start", "exa:alpha:failure");
+  assert.equal(r.code, 1); before(r.events, "exa:beta:start", "exa:alpha:failure");
   before(r.events, "exa:beta:settled", "terminal"); assert.match(r.stdout + r.stderr, /AUTH_ERROR/);
 });
 test("fan-out drops the whole arm after siblings settle", async () => {
@@ -89,13 +90,17 @@ test("healthy merge launches both queries and preserves order", async () => {
 
 test("later-index first rejection remains the reported typed failure", async () => {
   const r = await run([...base, "--provider", "exa", "--no-fallback"], "reverse");
-  assert.notEqual(r.code, 0); before(r.events, "exa:alpha:start", "exa:beta:failure");
+  assert.equal(r.code, 1); before(r.events, "exa:alpha:start", "exa:beta:failure");
   before(r.events, "exa:alpha:settled", "terminal"); assert.match(r.stdout + r.stderr, /AUTH_ERROR/);
   assert.doesNotMatch(r.stdout + r.stderr, /QUOTA_ERROR/);
 });
 
 test("all failed fan-out arms preserve the last arm's typed error", async () => {
   const r = await run([...base, "--provider", "exa,tavily"], "all-fail");
-  assert.notEqual(r.code, 0); before(r.events, "exa:beta:start", "exa:alpha:failure");
+  assert.equal(r.code, 1); before(r.events, "exa:beta:start", "exa:alpha:failure");
   before(r.events, "exa:beta:settled", "drop"); assert.match(r.stderr, /Tavily authentication failed/);
+});
+
+test("signal-terminated CLI is rejected by the harness", async () => {
+  await assert.rejects(run([...base, "--provider", "exa", "--no-fallback"], "signal"), /terminated by SIGTERM/);
 });

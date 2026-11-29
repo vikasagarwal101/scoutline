@@ -1387,7 +1387,9 @@ Each provider entry in the diagnostics report carries:
   record so the user can see when each provider was last verified by
   a successful `doctor` probe. Promotion requires the probed credential to
   match the current stored key; a distinct environment override can be
-  healthy without verifying the stored key. `--isolated` never promotes.
+  healthy without verifying the stored key. Credentials with surrounding
+  whitespace are conservatively ineligible for promotion. `--isolated` never
+  promotes.
 - `availability`: `ok | exhausted | error | unconfigured` — the
   provider's usable-now verdict, derived in precedence order
   (first match wins): a not-configured skip is `unconfigured`; a

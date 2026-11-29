@@ -1014,6 +1014,10 @@ async function serializeConfigWrite<T>(
   // discriminates the two sources.
   const raisedByRun = new WeakSet<object>();
   try {
+    // The lock creates its directory if needed; create our config root
+    // privately first so a permissive umask cannot expose the lock.
+    assertTestSafeWrite(dir, "config-write");
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     return await withAsyncFileLock(
       dir,
       "config-write",

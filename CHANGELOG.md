@@ -26,7 +26,7 @@
 
 ### Fixed
 
-- **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.
+- **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. Credentials with surrounding whitespace are conservatively ineligible for promotion. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.
 
 - **Isolated quota probes (#324):** `scoutline quota --isolated` still created or rewrote the shared quota snapshot when a provider's snapshot was missing or stale, because the live probe's write-through used the store the dispatcher handed the handler. Under the flag the handler now gets no production store: the probe still runs and its row is returned unchanged, and only the write is skipped. Runs without the flag, including the env-only `SCOUTLINE_ISOLATED=1` mode, are unchanged.
 

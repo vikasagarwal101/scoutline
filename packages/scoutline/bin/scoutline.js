@@ -1,5 +1,37 @@
 #!/usr/bin/env node
 
+// Provider sockets can keep the event loop alive after a command finishes.
+// Drain output before retaining the executable's deliberate hard exit.
+const outputErrors = new Set();
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", () => outputErrors.add(stream));
+}
+
+async function exitAfterOutput(status) {
+  // A failed write can already have left the queue before its error event.
+  await new Promise((resolve) => setImmediate(resolve));
+  const streams = [process.stdout, process.stderr];
+  const completed = (await Promise.all(streams.map((stream) => new Promise((resolve) => {
+      if (outputErrors.has(stream) || stream.destroyed) return resolve(false);
+      if (stream.writableLength === 0) return resolve(true);
+      const finish = (ok) => {
+        stream.removeListener("error", failed);
+        stream.removeListener("close", failed);
+        resolve(ok);
+      };
+      const failed = () => finish(false);
+      stream.once("error", failed);
+      stream.once("close", failed);
+      try {
+        // The callback runs after all earlier writes to this stream complete.
+        stream.write("", (error) => finish(!error && !outputErrors.has(stream)));
+      } catch {
+        finish(false);
+      }
+    })))).every(Boolean);
+  process.exit(completed ? status : (status || 1));
+}
+
 import("../dist/index.js")
   .then(async ({ main }) => {
     const { createNodeCommandInvocationAdapter } =
@@ -10,7 +42,7 @@ import("../dist/index.js")
       env: process.env,
     });
     adapter.setExitCode(status);
-    process.exit(status);
+    await exitAfterOutput(status);
   })
   .catch(async (err) => {
     try {
@@ -33,5 +65,5 @@ import("../dist/index.js")
         ),
       );
     }
-    process.exit(1);
+    await exitAfterOutput(1);
   });

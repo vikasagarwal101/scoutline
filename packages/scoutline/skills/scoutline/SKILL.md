@@ -706,7 +706,7 @@ scoutline history export --since 2026-09-01
 
 # Local cache inspection, clearing, and pruning
 scoutline cache stats                 # inventory both subdirectories
-scoutline cache clear                 # best-effort removal of cache entries
+scoutline cache clear                 # best-effort removal from cache/ and tools/
 scoutline cache prune --older-than 24h   # delete entries older than 24h (Nh|Nm|Ns|seconds)
 
 # Config (see "Settings via scoutline config" above)
@@ -1020,7 +1020,8 @@ sibling subdirectories: `cache/` (Provider responses) and `tools/`
 `scoutline cache stats`, `scoutline cache clear`, and
 `scoutline cache prune`. `cache clear` is best effort: skipped removals can
 still exit 0, and counts and bytes include only files removed. Response clearing
-waits for the write lock. Prune deletes expired entries by stored
+waits up to 30 seconds for the write lock. On timeout it removes zero responses
+and can still exit 0; tool clearing can still succeed. Prune deletes expired entries by stored
 timestamp: `--older-than <D>` (`24h`, `90m`, `30s`, or bare seconds)
 replaces the TTL threshold; `--provider`/`--capability` selectors AND
 together and match v2 filenames only (legacy files are age-selected,

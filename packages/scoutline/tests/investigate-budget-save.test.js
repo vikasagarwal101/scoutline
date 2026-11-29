@@ -112,6 +112,33 @@ function assertRoundTrip(pack, contentsByUrl) {
 }
 
 describe("INVESTIGATE_LADDER — passages trim first, late sources drop whole", () => {
+  it("cuts before a surrogate pair and retains the exact UTF-16 source range", () => {
+    const content = "alpha " + "x".repeat(100) + "😀" + "y".repeat(106);
+    const pack = fivePack();
+    pack.sources = [{ ...pack.sources[0], passages: [{ quote: content, charRange: [0, content.length] }] }];
+    const trimmed = INVESTIGATE_LADDER[0].apply(pack).sources[0].passages[0];
+    assert.equal(trimmed.quote, content.slice(0, 106));
+    assert.deepEqual(trimmed.charRange, [0, 106]);
+    assert.equal(trimmed.quote.isWellFormed(), true);
+    assert.equal(content.slice(...trimmed.charRange), trimmed.quote);
+  });
+
+  it("preserves a nonempty short astral quote and halves ordinary text", () => {
+    const pack = fivePack();
+    const quotes = ["😀", "😀a", "abcde", "é漢abcd"];
+    pack.sources = [{ ...pack.sources[0], passages: quotes.map((quote) => ({
+      quote, charRange: [3, 3 + quote.length],
+    })) }];
+    const passages = INVESTIGATE_LADDER[0].apply(pack).sources[0].passages;
+    assert.deepEqual(passages, [
+      { quote: "😀", charRange: [3, 5] },
+      { quote: "😀a", charRange: [3, 6] },
+      { quote: "ab", charRange: [3, 5] },
+      { quote: "é漢a", charRange: [3, 6] },
+    ]);
+    const exhausted = INVESTIGATE_LADDER[0].apply({ ...pack, sources: [{ ...pack.sources[0], passages: passages.slice(0, 2) }] });
+    assert.deepEqual(exhausted.sources[0].passages, passages.slice(0, 2));
+  });
   it("level 1: gentle budget trims quotes only; charRange adjusts; round-trip pin survives", () => {
     const pack = fivePack();
     // The paired contents: each source's full content string the
@@ -345,6 +372,33 @@ function makeContext() {
 }
 
 describe("investigate --max-chars — compaction stamp + mirrored save + history-show recovery", () => {
+  it("keeps an astral boundary well formed in a compacted plain investigation and its full artifact", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const content = "alpha " + "x".repeat(100) + "😀" + "y".repeat(106);
+      const url = "https://e/" + "s".repeat(65);
+      const deps = budgetDeps({ artifactsDir: dir });
+      deps.descriptors = [
+        makeSearchDescriptor("tavily", { alpha: [{ title: "one", url, summary: "s" }] }),
+        makeReaderDescriptor("zai", { [url]: { content } }),
+      ];
+      const unbounded = (await investigate("alpha", { provider: "tavily" }, deps, makeContext().context)).data;
+      const result = await investigate("alpha", { provider: "tavily", maxChars: 834 }, deps, makeContext().context);
+      const data = result.data;
+      assert.ok(data.compaction?.ref);
+      assert.ok(measurePayload(data) <= 834);
+      const passage = data.sources[0].passages[0];
+      assert.equal(passage.quote.isWellFormed(), true);
+      assert.equal(passage.quote, content.slice(...passage.charRange));
+      assert.deepEqual(passage.charRange, [0, 106]);
+      assert.equal(unbounded.sources[0].passages[0].quote, content);
+      const { log } = await readLog(dir);
+      const report = await buildHistoryShowReport(log, data.compaction.ref, async (entry) =>
+        fs.readFile(path.join(dir, entry.masterPath), "utf8"),
+      );
+      assert.deepEqual(report.report.result.sources, unbounded.sources);
+      assert.equal(report.report.result.question, unbounded.question);
+    });
+  });
   it("budgeted pack stamps compaction {budget, ref}; full untrimmed pack recoverable via history show", async (t) => {
     await withTempDir(t, async (dir) => {
       const deps = budgetDeps({ artifactsDir: dir });

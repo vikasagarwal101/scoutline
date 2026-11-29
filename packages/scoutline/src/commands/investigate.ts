@@ -354,12 +354,17 @@ const trimPassagesRule: LadderRule = {
       sources: pack.sources.map((source) => ({
         ...source,
         passages: source.passages.map((passage) => {
-          const half = Math.floor(passage.quote.length / 2);
-          if (half <= 0) return passage;
+          let cut = Math.floor(passage.quote.length / 2);
+          const before = passage.quote.charCodeAt(cut - 1);
+          const after = passage.quote.charCodeAt(cut);
+          if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
+            cut -= 1;
+          }
+          if (cut <= 0) return passage;
           return {
-            quote: passage.quote.slice(0, half),
+            quote: passage.quote.slice(0, cut),
             // charRange adjusts to the truncated slice — the pin holds.
-            charRange: [passage.charRange[0], passage.charRange[0] + half] as [number, number],
+            charRange: [passage.charRange[0], passage.charRange[0] + cut] as [number, number],
           };
         }),
       })),

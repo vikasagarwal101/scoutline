@@ -141,8 +141,9 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #295: the requirements subsection gained the after-result
 // due-quota-refresh disclosure. No other body copy changed.
 // Current-prefix merge preserves provider/docs additions and settled caller response/paging rules.
+// Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 // Doctor verification documentation now describes credential matching and isolation.
-const SKILL_BODY_SHA256 = "1f2d6c4c8fc1bd6635e4133a88c984e3f1944e4f653477a46419e3540717b954";
+const SKILL_BODY_SHA256 = "90ff9ff2df04ba79ff198e4abd9294749a83fb292df8ed4b912f9d3e9bd8f83b";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

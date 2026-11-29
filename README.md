@@ -536,7 +536,9 @@ job or script consumes.
 |---|---|
 | `0` | No change — the first run against a target establishes a baseline and also exits 0 |
 | `1` | Change detected — including a permanent move (`moved`) to a new final URL |
-| `2` | Fetch error (network failure, timeout, or HTTP >= 400); the snapshot ring does not advance |
+| `2` | Fetch error (network failure, timeout, or HTTP >= 400), or output delivery failure. A fetch error does not advance the snapshot ring; output can fail after a snapshot advances, so a retry may not report the same change. |
+
+Pending output drains without a deadline. A consumer that stays open without reading can hold the process open, so no exit code is reported until output drains or the stream fails.
 
 `watch run --all` ticks every target concurrently (one shared `now`) and exits with the worst result
 (`2 > 1 > 0`); each target's outcome is still in the report array. Plain
@@ -594,6 +596,8 @@ Default output is **data-only JSON** for token efficiency. Use `--output-format`
 | `compact` | Condensed text (varies per command) |
 | `markdown` | Formatted text for human reading |
 | `refs` | Citation-style URLs only |
+
+The CLI waits without a deadline for pending output to drain. A consumer that stays open without reading can therefore hold the process open.
 
 ## JSON Error Envelope
 

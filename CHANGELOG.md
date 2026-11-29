@@ -26,9 +26,10 @@
 
 ### Fixed
 
-- **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. Credentials with surrounding whitespace are conservatively ineligible for promotion. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.
+- **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
 - **Isolated quota probes (#324):** `scoutline quota --isolated` still created or rewrote the shared quota snapshot when a provider's snapshot was missing or stale, because the live probe's write-through used the store the dispatcher handed the handler. Under the flag the handler now gets no production store: the probe still runs and its row is returned unchanged, and only the write is skipped. Runs without the flag, including the env-only `SCOUTLINE_ISOLATED=1` mode, are unchanged.
+- **Cold requests under journaling and `--save` (#357):** a cold `search` through Bocha, Jina, Kagi, Parallel or Perplexity, a `read` through Jina or Parallel, or a `research` through Jina, Parallel or Perplexity failed with `UNKNOWN_ERROR` ("Cannot read properties of undefined (reading 'validate')") before any request was sent, whenever the result was captured: under the default journaling, with `--save`, and inside a journaled `batch`. The capture wrapper called the provider method without its receiver; it now keeps it. Runs with `--no-journal` and no `--save`, cache hits and the other providers were not affected and are unchanged.
 
 - **Isolated Brave searches (#322):** a successful Brave web search under `--isolated` wrote the shared quota snapshot from the response's rate-limit headers, because that passive harvest writes through its own store and bypassed the flag's shared-state skip. The harvest now stays off under the flag. Results, accounting and routing are unchanged, and a normal search or one under the env-only `SCOUTLINE_ISOLATED=1` mode still harvests.
 
@@ -43,6 +44,8 @@
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 
 - **Requirements quotas (#295):** Documentation now discloses that once a requirements investigation returns a complete or partial result, the usual due quota refresh can contact configured quota-capable providers outside the attempt ledger. `--isolated`, preflight rejections and errors inside the investigation suppress it; a later `--save` failure does not. No behavior changed.
+
+- **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. Credentials with surrounding whitespace are conservatively ineligible for promotion. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.
 
 - **Concurrent caller rounds:** start and continue return the round they committed, even if another caller commits a newer revision before the response is assembled.
 

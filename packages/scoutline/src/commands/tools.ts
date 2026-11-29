@@ -32,7 +32,10 @@ export async function listTools(
   context?: CommandContext,
 ): Promise<CommandResult> {
   if (options.typescript) {
-    const codeClient = new ZaiCodeModeClient({ env: options.env });
+    const codeClient = new ZaiCodeModeClient({
+      enableVision: options.enableVision === false ? false : undefined,
+      env: options.env,
+    });
     try {
       const interfaces = await codeClient.getAllInterfaces();
       return { kind: "data", data: interfaces };

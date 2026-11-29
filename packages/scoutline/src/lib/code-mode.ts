@@ -61,6 +61,7 @@ function isRegistrationFailureError(error: unknown): boolean {
  */
 export interface ZaiCodeModeClientOptions {
   clientFactory?: () => Promise<CodeModeUtcpClient>;
+  enableVision?: boolean;
   /**
    * T2b — Credential view: resolved env (injected env + file keys).
    * When omitted, ambient `process.env` is used so existing direct
@@ -121,7 +122,7 @@ export class ZaiCodeModeClient {
       // T2b: thread the captured env so the registration template
       // authorises with the resolved credential.
       const result = await this.client.registerManual(
-        buildMcpCallTemplate({ env: this.options.env }),
+        buildMcpCallTemplate({ enableVision: this.options.enableVision, env: this.options.env }),
       );
       if (!result.success) {
         // Registration errors may carry raw Provider response bodies.

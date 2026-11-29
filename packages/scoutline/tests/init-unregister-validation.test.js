@@ -275,6 +275,51 @@ describe("#358 init --unregister valued-flag rejection (compiled CLI)", () => {
     }
   });
 
+  it("does not allow a detached --unregister=init value to masquerade as init or reach reversal", async (t) => {
+    for (const argv of [
+      ["--output-format", "--unregister=init", "--output-format", "json", "--unregister=false"],
+      ["--output-format", "--unregister=init", "--output-format", "json", "--unregister"],
+    ]) {
+      const fixture = await setupRegisteredFixture(t);
+      const { stdout, stderr, code } = await runProcess(argv, {
+        configDir: fixture.configRoot,
+        env: { HOME: fixture.home },
+      });
+
+      assert.equal(code, 1, `${argv.join(" ")} must exit 1`);
+      assert.equal(stdout, "", `${argv.join(" ")} must not print agent registration removed`);
+      const err = JSON.parse(stderr);
+      assert.equal(err.code, "VALIDATION_ERROR");
+
+      await assertSnapshotByteIdentical(fixture.snapshot, argv.join(" "));
+    }
+
+    const helpFixture = await setupRegisteredFixture(t);
+    const helpRun = await runProcess(
+      ["--output-format", "--unregister=init", "--output-format", "json"],
+      {
+        configDir: helpFixture.configRoot,
+        env: { HOME: helpFixture.home },
+      },
+    );
+    assert.equal(helpRun.code, 0);
+    assert.equal(helpRun.stderr, "");
+    assert.match(helpRun.stdout, /Usage:/);
+    assert.doesNotMatch(helpRun.stdout, /agent registration removed/);
+    await assertSnapshotByteIdentical(helpFixture.snapshot, "detached init without command");
+
+    const realInitFixture = await setupRegisteredFixture(t);
+    const realInitRun = await runProcess(
+      ["--output-format", "--unregister=init", "--output-format", "json", "init", "--unregister"],
+      {
+        configDir: realInitFixture.configRoot,
+        env: { HOME: realInitFixture.home },
+      },
+    );
+    assert.equal(realInitRun.code, 0, `genuine init after global override must succeed (stderr=${realInitRun.stderr})`);
+    assert.match(realInitRun.stdout, /agent registration removed/);
+  });
+
   it("preserves bare init --unregister reversal and empty-equals init --unregister= normalization", async (t) => {
     for (const flagArgs of [["--unregister"], ["--unregister="]]) {
       const fixture = await setupRegisteredFixture(t);
@@ -338,6 +383,7 @@ describe("#358 init --unregister dispatcher boundary (in-process main())", () =>
       ["init", "--unregister", "false", "--unregister"],
       ["init", "--unregister=-1", "--unregister"],
       ["init", "--unregister=--help", "--unregister"],
+      ["--output-format", "--unregister=search", "--output-format", "json", "init", "--unregister=false"],
     ]) {
       const fixture = await setupRegisteredFixture(t, { stampVersion: "0.0.1" });
       const stdout = [];

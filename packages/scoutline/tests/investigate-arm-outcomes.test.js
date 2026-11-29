@@ -65,7 +65,7 @@ const withFailures = (t, tavily, thrown) => {
  * fired (both are `kind: "save"` entries; the artifact is the one named by
  * `compaction.ref`).
  */
-async function dispatch(t, { arms, argv, page = PAGE, configFanout = false }) {
+async function dispatch(t, { arms, argv, page = PAGE, configFanout = false, routing }) {
   return withTempDir(t, async (dir) => {
     const stdout = [];
     const stderr = [];
@@ -91,6 +91,7 @@ async function dispatch(t, { arms, argv, page = PAGE, configFanout = false }) {
         env: { SCOUTLINE_ARTIFACTS_DIR: dir },
         providerDescriptors: descriptors,
         configFanout,
+        ...(routing !== undefined ? { routing } : {}),
         now: () => 1_700_000_000_000,
       }),
     );
@@ -243,11 +244,13 @@ describe("investigate: coverage.arms — per-arm search outcomes (#354)", () => 
     assert.deepStrictEqual(decodeInvestigationPack(run.pack), run.pack);
   });
 
-  it("a fan-out that resolved to ONE arm is a single-arm pack too: --provider all and standing fan-out emit no arms", async (t) => {
+  it("a fan-out that resolved to ONE arm is a single-arm pack too: --provider all, standing fan-out and a one-provider routing list emit no arms", async (t) => {
     const pinned = await dispatch(t, { arms: { tavily: OK }, argv: fanout(["tavily"]) });
     const expanded = await dispatch(t, { arms: { tavily: OK }, argv: ["--provider", "all", ...INVESTIGATE] });
     const standing = await dispatch(t, { arms: { tavily: OK }, argv: INVESTIGATE, configFanout: true });
-    for (const [name, run] of [["--provider all", expanded], ["config fanout", standing]]) {
+    // Two providers configured: the one-arm plan comes from the routing list, not from the configured set.
+    const routed = await dispatch(t, { arms: { tavily: OK, exa: OK }, argv: INVESTIGATE, configFanout: true, routing: { search: ["tavily"] } });
+    for (const [name, run] of [["--provider all", expanded], ["config fanout", standing], ["routing list", routed]]) {
       assert.strictEqual(run.status, 0, `${name}: ${run.stderr.join("\n")}`);
       // Fan-out MODE with one arm — a different path from the single pin.
       assert.ok(run.stderr.includes("fanned out to 1 providers (tavily) → 1 unique of 1 results"), `${name}: took the fan-out path`);

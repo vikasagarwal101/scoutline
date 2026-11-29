@@ -60,6 +60,41 @@ export interface EvidenceSource {
   readonly passages: readonly EvidencePassage[];
 }
 
+/**
+ * Closed classification of a dropped search arm (#354): the public error
+ * codes a search arm's pipeline can fail with. This list is the ONLY source
+ * of an arm `reason` — the producer and the decoder both check membership
+ * at RUNTIME (the legacy `ZaiError` stores any string as its `code`), so no
+ * other string can become one.
+ */
+const ARM_DROP_REASONS = [
+  "AUTH_ERROR",
+  "QUOTA_ERROR",
+  "TIMEOUT_ERROR",
+  "NETWORK_ERROR",
+  "VALIDATION_ERROR",
+  "UNSUPPORTED_OPTION",
+  "UNSUPPORTED_CAPABILITY",
+  "API_ERROR",
+  "FILE_ERROR",
+  "CONFIGURATION_ERROR",
+  "UNKNOWN_ERROR",
+] as const;
+
+/** A member of the closed dropped-arm classification. */
+export type ArmDropReason = (typeof ARM_DROP_REASONS)[number];
+
+/**
+ * One search arm's outcome (#354). An `ok` arm counts the rows it returned
+ * BEFORE fusion, across its sub-queries — 0 means it succeeded and found
+ * nothing, which is NOT a drop. A `dropped` arm failed and contributed no
+ * rows; its `reason` is a closed classification, never error prose (house
+ * rule, D5).
+ */
+export type EvidenceArm =
+  | { readonly provider: string; readonly status: "ok"; readonly results: number }
+  | { readonly provider: string; readonly status: "dropped"; readonly reason: ArmDropReason };
+
 /** Coverage block: how much of the planned grid actually produced evidence. */
 export interface EvidenceCoverage {
   /** Number of planned sub-queries. */
@@ -77,6 +112,13 @@ export interface EvidenceCoverage {
    * redacted, no error prose crossing the interface (house rule, D5).
    */
   readonly unread: readonly { readonly url: string; readonly reason: string }[];
+  /**
+   * Per-arm search outcomes (#354): one row per PLANNED arm, in plan
+   * order. ABSENT on single-arm packs (byte-identity pin); present only
+   * when a fan-out assembled the pack. `armsUsed` stays the PLANNED count —
+   * a dropped arm is disclosed here, never by shrinking it.
+   */
+  readonly arms?: readonly EvidenceArm[];
 }
 
 /** The self-contained Investigation deliverable (PRD AC-6). */
@@ -160,6 +202,11 @@ export function isValidContentSha256(value: unknown): value is string {
   return true;
 }
 
+/** {@link ArmDropReason} shape predicate — the decoder and the assembly seam share it. */
+export function isArmDropReason(value: unknown): value is ArmDropReason {
+  return (ARM_DROP_REASONS as readonly string[]).includes(value as string);
+}
+
 // ---------------------------------------------------------------------------
 // Total decoder
 // ---------------------------------------------------------------------------
@@ -215,6 +262,29 @@ function decodeSource(value: unknown): EvidenceSource | null {
   };
 }
 
+/**
+ * Decode one arm row (#354). Rows are discriminated by `status`: an `ok`
+ * row counts its rows, a `dropped` row carries a closed classification.
+ * Anything else — an open-ended reason, prose, a swapped field — is
+ * malformed, so the pack fails closed.
+ */
+function decodeArm(value: unknown): EvidenceArm | null {
+  if (!isPlainObject(value)) return null;
+  if (!isNonEmptyString(value.provider)) return null;
+  if (value.status === "ok") {
+    // A row count is a finite, safe, non-negative integer.
+    return isSafeIndex(value.results)
+      ? { provider: value.provider, status: "ok", results: value.results }
+      : null;
+  }
+  if (value.status === "dropped") {
+    return isArmDropReason(value.reason)
+      ? { provider: value.provider, status: "dropped", reason: value.reason }
+      : null;
+  }
+  return null;
+}
+
 function decodeCoverage(value: unknown): EvidenceCoverage | null {
   if (!isPlainObject(value)) return null;
   if (!isFiniteNumber(value.subQueries)) return null;
@@ -230,6 +300,20 @@ function decodeCoverage(value: unknown): EvidenceCoverage | null {
     if (!isNonEmptyString(raw.reason)) return null;
     unread.push({ url: raw.url, reason: raw.reason });
   }
+  // #354: additive-optional `arms` — absent keeps the canonical subset
+  // (single-arm byte identity); present is validated row by row and fails
+  // closed on any malformed row.
+  const arms: EvidenceArm[] = [];
+  if (value.arms !== undefined) {
+    if (!Array.isArray(value.arms)) return null;
+    for (const raw of value.arms) {
+      const arm = decodeArm(raw);
+      if (arm === null) return null;
+      arms.push(arm);
+    }
+    // One row per planned arm — a short or long list contradicts armsUsed.
+    if (arms.length !== value.armsUsed) return null;
+  }
   return {
     subQueries: value.subQueries,
     armsUsed: value.armsUsed as number,
@@ -237,6 +321,7 @@ function decodeCoverage(value: unknown): EvidenceCoverage | null {
     sourcesRead: value.sourcesRead,
     cacheHits: value.cacheHits as number,
     unread,
+    ...(value.arms !== undefined ? { arms } : {}),
   };
 }
 

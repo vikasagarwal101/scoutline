@@ -572,7 +572,13 @@ Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
 sources drop; the full untrimmed pack is saved and recoverable via
 `scoutline history show <ref>`), `--no-cache`, `--no-journal`, `--save`,
 `--isolated`. Sources surfaced but unread land in `coverage.unread` with
-a reason code — never silently dropped. `--synthesize` attaches an
+a reason code — never silently dropped. On a fan-out, `coverage.arms`
+records each planned arm in plan order — `ok` with the rows it returned
+before fusion, or `dropped` with a closed reason code — so a dropped arm
+is visible in stdout and the saved pack while `coverage.armsUsed` stays
+the planned count. A dropped arm is a partial success (exit 0) only
+while another arm succeeded; if every arm fails, the run fails.
+`--synthesize` attaches an
 additive `brief` via Z.AI chat (Z.AI-only; absent by default; a
 synthesis failure is the run's terminal error, never a degraded pack).
 `--depth`, `--arms`, and `--budget-tokens` are rejected with

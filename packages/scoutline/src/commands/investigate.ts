@@ -63,14 +63,20 @@ import { createHash } from "node:crypto";
 
 import type { CommandContext, CommandResult } from "../command-invocation.js";
 import type { ReaderCapability, ReaderFetchResult } from "../capabilities/reader.js";
-import type { EvidencePack, EvidenceSource } from "../capabilities/investigation.js";
+import {
+  isArmDropReason,
+  type ArmDropReason,
+  type EvidenceArm,
+  type EvidencePack,
+  type EvidenceSource,
+} from "../capabilities/investigation.js";
 import type { FusionMode } from "../lib/config-store.js";
 import { buildProviderCacheKey, type ResponseCache } from "../lib/cache.js";
 import type { RetryPolicy } from "../lib/execution.js";
 import { executeReaderOperation } from "../lib/execution.js";
 import type { ConsumptionSink } from "../lib/consumption.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
-import { UnsupportedCapabilityError, ValidationError } from "../lib/errors.js";
+import { ScoutlineError, UnsupportedCapabilityError, ValidationError } from "../lib/errors.js";
 import { redactSecrets } from "../lib/redact.js";
 import { applyBudget, type BudgetCompaction, type LadderRule } from "../lib/output-budget.js";
 import { persistCompaction } from "../lib/output-budget-persistence.js";
@@ -262,9 +268,19 @@ Default JSON shape (EvidencePack, schemaVersion 1):
       "sourcesConsidered": 5,
       "sourcesRead": 5,
       "cacheHits": 0,
-      "unread": [{ "url": "https://...", "reason": "reader-failed:API_ERROR" }]
+      "unread": [{ "url": "https://...", "reason": "reader-failed:API_ERROR" }],
+      "arms": [{ "provider": "tavily", "status": "ok", "results": 3 },
+               { "provider": "exa", "status": "dropped", "reason": "API_ERROR" }]
     }
   }
+
+Fan-out runs add coverage.arms — one row per planned arm, in plan
+order: an arm that succeeded is "ok" with its pre-fusion result count
+(0 = it found nothing); an arm that failed is "dropped" with a closed
+reason code (never error text). While at least one arm succeeds the
+run is a partial success (exit 0); if every arm fails, the run fails.
+armsUsed stays the planned count, so read arms to learn whether the
+grid was degraded. Single-arm packs omit the key.
 `.trim();
 
 // ---------------------------------------------------------------------------
@@ -772,6 +788,19 @@ function joinSubQueries(subQueries: readonly string[]): string {
   return subQueries.map((s) => s.replace(/\\+$/, "").replace(/\|/g, "\\|")).join("|");
 }
 
+/**
+ * Closed classification of a dropped search arm (#354): a sanctioned error
+ * code, else `UNKNOWN_ERROR`. Membership is checked at RUNTIME — the legacy
+ * `ZaiError` constructor stores ANY string as `code`, so `instanceof`
+ * alone never justifies copying it, and error prose never crosses. The
+ * code is read ONCE: the value returned is the very value the check admitted.
+ */
+function armDropReason(error: unknown): ArmDropReason {
+  if (!(error instanceof ScoutlineError)) return "UNKNOWN_ERROR";
+  const code = error.code;
+  return isArmDropReason(code) ? code : "UNKNOWN_ERROR";
+}
+
 // ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
@@ -877,6 +906,9 @@ export async function investigate(
   let merged: FormattedResult[];
   let armsUsed: number;
   let singleArmProviderId: string | undefined;
+  // #354: filled only on the fan-out path — a single-arm pack stays
+  // byte-identical (the key is never emitted).
+  const arms: EvidenceArm[] = [];
   if (fanoutPlan.mode === "fanout") {
     const fanoutResult = await executeFanoutPlan(
       fanoutPlan,
@@ -892,6 +924,18 @@ export async function investigate(
         },
         fusionMode: deps.fusionMode ?? "rrf",
         dependencies: searchDepsBase,
+        // #354: the executor's own settled partition, one row per planned
+        // arm in plan order. A dropped arm keeps its slot — `armsUsed`
+        // above stays the planned count, this discloses what each did.
+        onArmOutcomes: (outcomes) => {
+          for (const { arm, ...outcome } of outcomes) {
+            arms.push(
+              outcome.status === "ok"
+                ? { provider: arm, status: "ok", results: outcome.results }
+                : { provider: arm, status: "dropped", reason: armDropReason(outcome.error) },
+            );
+          }
+        },
       },
       context,
     );
@@ -982,6 +1026,7 @@ export async function investigate(
       sourcesRead: sources.length,
       cacheHits: searchHits + readerHits.count,
       unread,
+      ...(arms.length > 0 ? { arms } : {}),
     },
     // investigate-verify lane (D3 step 3): the ONLY assembly
     // difference — matchClaimsToEvidence over the read sources.

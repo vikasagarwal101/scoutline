@@ -436,12 +436,14 @@ async function withResearchLock<T>(
   identityHash: string,
   fn: () => Promise<T>,
   deps: ParallelTransportDeps | undefined,
+  signal?: AbortSignal,
 ): Promise<T> {
   return withAsyncFileLock(stateDir, identityHash, fn, {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,
     setTimeout: deps?.setTimeout,
     timeoutLabel: "Parallel AI research",
+    signal,
   });
 }
 
@@ -609,6 +611,28 @@ export class ParallelAdapter implements ProviderAdapter {
           });
 
           try {
+            // Serialize the ownership check with create and recreation so a
+            // late terminal result cannot remove a successor's resume ID.
+            const removeOwnedState = async (id: string): Promise<void> => {
+              const controller = new AbortController();
+              // The lock's contention backoff is at most 500 ms; cancel it
+              // immediately instead of delaying an already-settled result.
+              // Its heartbeat uses a longer timer and remains unchanged.
+              const noWaitTimer = ((callback: () => void, ms?: number) =>
+                ms !== undefined && ms <= 500
+                  ? setTimeout(() => controller.abort(), 0)
+                  : setTimeout(callback, ms)) as typeof setTimeout;
+              await withAsyncFileLock(researchStateDir, identityHash, async () => {
+                const state = await researchStateFile.read(identityHash);
+                if (state?.requestId === id) await researchStateFile.remove(identityHash);
+              }, {
+                timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+                staleMs: DEFAULT_LOCK_STALE_MS,
+                timeoutLabel: "Parallel AI research",
+                setTimeout: noWaitTimer,
+                signal: controller.signal,
+              }).catch(() => {});
+            };
             // 1. Check for an in-flight task (resume after Ctrl-C / crash).
             //    A valid state file means a task was already created
             //    server-side — poll it instead of creating a second one
@@ -667,12 +691,12 @@ export class ParallelAdapter implements ProviderAdapter {
               if (result.status === "completed") {
                 // Best-effort cleanup — a filesystem error here must
                 // not discard a successfully completed paid report.
-                await researchStateFile.remove(identityHash).catch(() => {});
+                await removeOwnedState(runId);
                 return normalizeParallelResearchResult(result, request);
               }
 
               if (result.status === "failed") {
-                await researchStateFile.remove(identityHash).catch(() => {});
+                await removeOwnedState(runId);
                 // Note: normalizeParallelError sanitizes this to a constant
                 // message at the adapter boundary (NFR-006). The provider's
                 // raw error message never reaches the user by design.
@@ -685,20 +709,30 @@ export class ParallelAdapter implements ProviderAdapter {
                 // freshly created task also failed to register, so we
                 // terminate rather than risk unbounded paid creations.
                 if (recreatedAfterNotFound) {
-                  await researchStateFile.remove(identityHash).catch(() => {});
+                  await removeOwnedState(runId);
                   throw new ApiError("Parallel AI research task not found after creation", 500);
                 }
                 recreatedAfterNotFound = true;
-                await researchStateFile.remove(identityHash).catch(() => {});
-                runId = await createParallelResearchTask(
-                  apiKey,
-                  request,
-                  taskParams,
-                  identityHash,
-                  researchStateFile,
-                  transport,
-                  signal,
-                );
+                // Another poller may already have replaced this run.
+                runId = await withResearchLock(researchStateDir, identityHash, async () => {
+                  if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
+                  const state = await researchStateFile.read(identityHash);
+                  if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
+                  if (state !== null && state.requestId !== runId) return state.requestId;
+                  if (state !== null) await researchStateFile.remove(identityHash).catch(() => {});
+                  if (signal?.aborted) {
+                    if (state !== null) {
+                      await researchStateFile.write(identityHash, state).catch(() => {});
+                    }
+                    throw new TimeoutError(0, "Research polling aborted");
+                  }
+                  return createParallelResearchTask(
+                    apiKey, request, taskParams, identityHash, researchStateFile, transport, signal,
+                  );
+                }, transport, signal).catch((error: unknown) => {
+                  if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
+                  throw error;
+                });
                 continue;
               }
 

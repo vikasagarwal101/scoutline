@@ -719,12 +719,13 @@ export function parseBatchManifest(raw: unknown, deps: BatchManifestDeps): Batch
       // write would let the later op silently overwrite the earlier
       // op's result. The operation record keeps the raw declared string.
       const outputKey = path.resolve(rawOutput);
+      // Native realpath walks symlinks before `..`, like the writer.
       // Resolve only the existing parent: rename replaces the final entry,
       // so resolving a final symlink would describe a different destination.
       // Keep the lexical key too, including when realpath is unavailable.
       let physicalKey: string | undefined;
       try {
-        physicalKey = path.join(realpathSync(dir), path.basename(rawOutput));
+        physicalKey = path.join(realpathSync.native(dir), path.basename(rawOutput));
       } catch {
         // Preserve the existing directory probe and write-error contracts.
       }

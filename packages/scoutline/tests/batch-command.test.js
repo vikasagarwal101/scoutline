@@ -978,6 +978,28 @@ describe("batch per-op maxChars → whole-envelope budgeting (ADR-0007 D7)", () 
 });
 
 describe("batch output directory aliases", () => {
+  it("rejects a literal symlink parent followed by dot-dot before dispatch", async () => {
+    const { dir } = writeManifest({});
+    const real = path.join(dir, "real");
+    const nested = path.join(real, "nested");
+    const alias = path.join(dir, "alias");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.symlinkSync(nested, alias, "dir");
+    const literal = `${alias}/../result.json`;
+    const target = path.join(real, "result.json");
+    const { file } = writeManifest({ schemaVersion: 1, operations: [
+      { name: "first", command: "search", input: { query: "first" }, output: target },
+      { name: "second", command: "search", input: { query: "second" }, output: literal },
+    ] });
+    const provider = makeSearchDescriptor("tavily", [{ title: "Synthetic", url: "https://example.com", summary: "test" }]);
+    const result = fakeInvocation();
+    const status = await main(["batch", file, "--concurrency", "1"], batchDeps(result.adapter, [provider], { journalBatchEnabled: false }));
+    assert.strictEqual(status, 1);
+    assert.match(result.stderr.join(""), /duplicate output target/);
+    assert.strictEqual(provider.invokes.length, 0);
+    assert.strictEqual(fs.existsSync(target), false);
+  });
+
   it("rejects aliased destinations before dispatch and preserves distinct outputs", async () => {
     const { dir } = writeManifest({});
     const real = path.join(dir, "real");

@@ -536,6 +536,8 @@ job or script consumes.
 | `1` | Change detected — including a permanent move (`moved`) to a new final URL |
 | `2` | Fetch error (network failure, timeout, or HTTP >= 400), or output delivery failure. A fetch error does not advance the snapshot ring; output can fail after a snapshot advances, so a retry may not report the same change. |
 
+Pending output drains without a deadline. A consumer that stays open without reading can hold the process open, so no exit code is reported until output drains or the stream fails.
+
 `watch run --all` ticks every target concurrently (one shared `now`) and exits with the worst result
 (`2 > 1 > 0`); each target's outcome is still in the report array. Plain
 validation errors (unknown target, invalid flag values) keep the house
@@ -584,8 +586,6 @@ scoutline cache prune --older-than 24h   # delete cache entries older than 24h
 
 Default output is **data-only JSON** for token efficiency. Use `--output-format` (`-O`) to switch:
 
-The CLI waits without a deadline for pending output to drain. A consumer that stays open without reading can therefore hold the process open.
-
 | Mode | Behavior |
 |---|---|
 | `data` (default) | Raw JSON — no envelope |
@@ -594,6 +594,8 @@ The CLI waits without a deadline for pending output to drain. A consumer that st
 | `compact` | Condensed text (varies per command) |
 | `markdown` | Formatted text for human reading |
 | `refs` | Citation-style URLs only |
+
+The CLI waits without a deadline for pending output to drain. A consumer that stays open without reading can therefore hold the process open.
 
 ## JSON Error Envelope
 

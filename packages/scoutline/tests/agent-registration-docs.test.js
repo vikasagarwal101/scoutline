@@ -141,6 +141,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #295: the requirements subsection gained the after-result
 // due-quota-refresh disclosure. No other body copy changed.
 // Current-prefix merge preserves provider/docs additions and settled caller response/paging rules.
+// Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 const SKILL_BODY_SHA256 = "2b741d4b886a0445f585e1c5629fcfe4c51fc226da611fb898f1f8c5c820b83e";
 
 // AC-10 budget: codex/qwen load name+description before any body

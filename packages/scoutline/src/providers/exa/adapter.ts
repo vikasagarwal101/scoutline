@@ -1044,6 +1044,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
         //    the GET (bounded by MAX_POLL_RETRIES) before propagating.
         const MAX_POLL_RETRIES = 3;
         let consecutivePollFailures = 0;
+        let recreatedAfterNotFound = false;
         for (;;) {
           if (signal?.aborted) {
             throw new TimeoutError(0, "Research polling aborted");
@@ -1078,9 +1079,18 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           }
 
           if (poll.status === "not_found") {
-            // 404 — server-side run expired. Delete stale state and
-            // create a fresh run.
+            // A poll may settle after the command has moved to fallback.
+            if (signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
+            if (recreatedAfterNotFound) {
+              throw new ApiError("Exa research task not found after recreation", 500);
+            }
+            recreatedAfterNotFound = true;
             await researchStateFile.remove(identityHash);
+            if (signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
             runId = await createResearchTask(
               apiKey,
               request,

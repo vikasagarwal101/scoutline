@@ -46,6 +46,8 @@
 
 - **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
 
+- **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
+
 - **Search merge settlement (#335):** Started subqueries now finish before fallback, a fan-out arm is dropped, or an error is returned. Parallel launch and the first reported failure are preserved.
 
 - **Requirements output:** Evidence display digests and the result hash now match the redacted data written to stdout and saved JSON.

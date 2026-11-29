@@ -21,6 +21,7 @@ import {
   AuthError,
   ConfigurationError,
   QuotaError,
+  TimeoutError,
   UnsupportedOptionError,
   ValidationError,
 } from "../dist/lib/errors.js";
@@ -847,7 +848,7 @@ describe("Parallel AI Descriptor & Adapter", () => {
       } }, researchStateFile: stateFile,
       researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
     });
-    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal));
+    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
     assert.deepEqual(calls, ["GET"]);
     assert.equal((await read(identityHash)).requestId, "old");
   });
@@ -870,7 +871,7 @@ describe("Parallel AI Descriptor & Adapter", () => {
       } }, researchStateFile: stateFile, researchStateDir: dir,
     });
     try {
-      await assert.rejects(() => adapter.research.run.invoke(request, controller.signal));
+      await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
       assert.equal((await stateFile.read(identityHash)).requestId, "old");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -896,7 +897,7 @@ describe("Parallel AI Descriptor & Adapter", () => {
       } }, researchStateFile: stateFile,
       researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
     });
-    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal));
+    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
     assert.equal(calls, 1);
     assert.equal((await stateFile.read(identityHash)).requestId, "old");
   });

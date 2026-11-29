@@ -48,7 +48,7 @@
 
 - **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
 
-- **Parallel research resume (#363):** A late terminal poll no longer removes a newer run's saved resume ID, preventing an unnecessary additional task creation.
+- **Parallel research resume (#363):** A late terminal poll no longer removes a newer run's saved resume ID, preventing an unnecessary additional task creation. A 404 adopts an already-published successor under the lock. Terminal cleanup is best effort: contention or filesystem failure can leave a finished run's ID to be resumed by the next invocation.
 
 - **Search merge settlement (#335):** Started subqueries now finish before fallback, a fan-out arm is dropped, or an error is returned. Parallel launch and the first reported failure are preserved.
 

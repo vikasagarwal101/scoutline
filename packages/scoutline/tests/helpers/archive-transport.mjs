@@ -27,15 +27,16 @@ const ROUTES = {
 globalThis.fetch = async (raw) => {
   const request = String(raw);
   const url = new URL(request);
-  const log = (line) => appendFileSync(process.env.SCOUTLINE_TEST_TRAFFIC, line + "\n");
-  log(request);
   const route = ROUTES[url.host + url.pathname];
+  const replay = url.host === "web.archive.org" && /^\/web\/\d{14}id_\//.test(url.pathname);
+  // One line per request; a request with no answer is marked and never served.
+  const prefix = route !== undefined || replay ? "" : "unexpected:";
+  appendFileSync(process.env.SCOUTLINE_TEST_TRAFFIC, prefix + request + "\n");
   if (route !== undefined) return route();
-  if (url.host === "web.archive.org" && /^\/web\/\d{14}id_\//.test(url.pathname)) {
+  if (replay) {
     return new Response("<html><body>archived</body></html>", {
       headers: { "content-type": "text/html" },
     });
   }
-  log(`unexpected:${request}`);
   throw new Error("unexpected synthetic transport request: " + request);
 };

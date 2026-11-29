@@ -16,12 +16,21 @@ import * as http from "node:http";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
 import { executeFetch, parseFetchArgs, FETCH_HELP } from "../dist/commands/fetch.js";
 import { TIMEOUT_MS_MAX } from "../dist/lib/timeout.js";
 
-const CLI = path.resolve("bin/scoutline.js");
+// Anchor the binary to THIS test file, not the caller's cwd: the suite must
+// behave the same when run from the package directory (glob/offline gates)
+// and from the repository root.
+const CLI = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "bin",
+  "scoutline.js",
+);
 /** The delayed synthetic response is far shorter than any legal timeout. */
 const SYNTHETIC_DELAY_MS = 30;
 /**

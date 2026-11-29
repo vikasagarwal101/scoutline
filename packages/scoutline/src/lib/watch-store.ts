@@ -31,7 +31,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { randomBytes as cryptoRandomBytes } from "node:crypto";
+import { createHash, randomBytes as cryptoRandomBytes } from "node:crypto";
 import {
   atomicReplaceFile,
   resolveConfigRootPure,
@@ -891,4 +891,180 @@ export async function appendChangeLog(
     },
     lockOptions("Watch change-log append", options.lock),
   );
+}
+
+// Pending captures bridge the JSONL commit and snapshot publication. The tick
+// lock is held by the caller; every operation below also holds the target lock.
+// The record owns one byte offset on a particular log inode and records the
+// preceding tail and exact UTF-8 row. Recovery accepts only an absent row or
+// that complete row at the owned offset, syncs it, then exposes metadata and
+// prunes. A torn row, changed identity, or conflicting tail fails closed and
+// requires repair; neither recovery nor best-effort error logging rewrites it.
+// Snapshot bytes and this record are atomically staged before the log write.
+const PENDING_CAPTURE = "pending-capture.json";
+
+type PendingCapture = {
+  version: 1;
+  metadata: SnapshotMetadata;
+  line: string;
+  offset: number;
+  device: number;
+  inode: number;
+  tail: string;
+  digest: string;
+  report: unknown;
+};
+
+async function pendingCapture(root: string, id: string): Promise<PendingCapture | null> {
+  let raw: string;
+  try { raw = await fs.readFile(path.join(root, id, PENDING_CAPTURE), "utf8"); }
+  catch (error) { if (isEnoent(error)) return null; throw error; }
+  const p = JSON.parse(raw) as PendingCapture;
+  if (p.version !== 1 || !Number.isSafeInteger(p.metadata?.gen) || p.metadata.gen < 1 ||
+      !Number.isSafeInteger(p.offset) || p.offset < 0 || !Number.isSafeInteger(p.device) ||
+      !Number.isSafeInteger(p.inode) || typeof p.tail !== "string" || typeof p.line !== "string" ||
+      !p.line.endsWith("\n") || p.line.slice(0, -1).includes("\n") ||
+      typeof p.metadata.capturedAt !== "string" || !Number.isSafeInteger(p.metadata.byteLength) ||
+      p.metadata.byteLength < 0 || typeof p.digest !== "string" || !/^[a-f0-9]{64}$/.test(p.digest) || p.report === undefined) {
+    throw new ValidationError("Invalid pending watch capture; repair the watch store before retrying.");
+  }
+  const entry = parseChangeLogLine("pending watch capture", p.line.slice(0, -1), 1);
+  const report = p.report as Record<string, unknown> | null;
+  if (entry.gen !== p.metadata.gen || entry.kind === "error" ||
+      !report || typeof report !== "object" || report.schemaVersion !== 1 ||
+      report.gen !== entry.gen || report.result !== entry.kind ||
+      typeof report.target !== "string" || typeof report.nowAt !== "string" ||
+      entry.at !== report.nowAt || entry.exit !== (entry.kind === "change" || entry.kind === "moved" ? 1 : 0) ||
+      (p.metadata.contentType !== undefined && typeof p.metadata.contentType !== "string") ||
+      (p.metadata.finalUrl !== undefined && typeof p.metadata.finalUrl !== "string")) {
+    throw new ValidationError("Pending watch capture does not match its log generation.");
+  }
+  return p;
+}
+
+async function logTail(handle: fs.FileHandle, offset: number): Promise<Buffer> {
+  const length = Math.min(offset, 64);
+  const tail = Buffer.alloc(length);
+  if (length) {
+    const { bytesRead } = await handle.read(tail, 0, length, offset - length);
+    if (bytesRead !== length) throw new ValidationError("Watch log changed during publication.");
+  }
+  return tail;
+}
+
+async function finishPendingCapture(root: string, id: string, target: WatchTarget, pending: PendingCapture): Promise<unknown> {
+  if ((pending.report as { target: string }).target !== target.name) {
+    throw new ValidationError("Pending watch capture names a different target.");
+  }
+  const gen = pending.metadata.gen;
+  const bytes = await fs.readFile(path.join(snapshotDir(root, id), `gen-${gen}.snapshot.bytes`));
+  if (bytes.length !== pending.metadata.byteLength || createHash("sha256").update(bytes).digest("hex") !== pending.digest) {
+    throw new ValidationError("Pending watch snapshot bytes are incomplete or corrupt.");
+  }
+  const metadataPath = snapshotPath(root, id, gen);
+  const expectedMetadata = `${JSON.stringify(pending.metadata)}\n`;
+  let metadataExists = false;
+  try {
+    const existing = await fs.readFile(metadataPath, "utf8");
+    if (existing !== expectedMetadata) throw new ValidationError("Pending watch snapshot metadata conflicts with the store.");
+    metadataExists = true;
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+  }
+  const log = path.join(root, id, WATCH_CHANGELOG_FILENAME);
+  const handle = await fs.open(log, "r+");
+  try {
+    const stat = await handle.stat();
+    await handle.chmod(0o600).catch(() => {});
+    const row = Buffer.from(pending.line, "utf8");
+    const tail = await logTail(handle, pending.offset);
+    if (stat.dev !== pending.device || stat.ino !== pending.inode ||
+        tail.toString("base64") !== pending.tail ||
+        (stat.size !== pending.offset && stat.size !== pending.offset + row.length)) {
+      throw new ValidationError("Pending watch capture conflicts with the change log.");
+    }
+    if (stat.size === pending.offset) {
+      const { bytesWritten } = await handle.write(row, 0, row.length, pending.offset);
+      if (bytesWritten !== row.length) throw new ValidationError("Watch change-log append was incomplete.");
+    } else {
+      const actual = Buffer.alloc(row.length);
+      const { bytesRead } = await handle.read(actual, 0, actual.length, pending.offset);
+      if (bytesRead !== row.length || !actual.equals(row)) {
+        throw new ValidationError("Pending watch capture conflicts with the change log.");
+      }
+    }
+    // A successful append or an ambiguous earlier append must reach storage
+    // before the snapshot becomes the next baseline.
+    await handle.sync();
+  } finally { await handle.close(); }
+  if (!metadataExists) await atomicReplaceFile(metadataPath, expectedMetadata);
+  const listing = await listSnapshots(root, id);
+  for (const stale of listing.slice(0, Math.max(0, listing.length - target.keep))) {
+    await fs.unlink(snapshotPath(root, id, stale.gen)).catch((error: unknown) => { if (!isEnoent(error)) throw error; });
+    await fs.unlink(path.join(snapshotDir(root, id), `gen-${stale.gen}.snapshot.bytes`)).catch((error: unknown) => { if (!isEnoent(error)) throw error; });
+  }
+  const surviving = new Set(listing.slice(-target.keep).map((snapshot) => snapshot.gen));
+  for (const file of await fs.readdir(snapshotDir(root, id))) {
+    const match = /^gen-(\d+)\.snapshot\.bytes$/.exec(file);
+    if (match && !surviving.has(Number(match[1]))) {
+      await fs.unlink(path.join(snapshotDir(root, id), file)).catch((error: unknown) => { if (!isEnoent(error)) throw error; });
+    }
+  }
+  await fs.unlink(path.join(root, id, PENDING_CAPTURE));
+  return pending.report;
+}
+
+export async function recoverWatchCapture(root: string, id: string): Promise<unknown | null> {
+  assertTestSafeWrite(path.join(root, id), "watch:recoverCapture");
+  return withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
+    const target = await requireTargetUnderLock(root, id);
+    const pending = await pendingCapture(root, id);
+    return pending ? finishPendingCapture(root, id, target, pending) : null;
+  }, lockOptions("Watch capture recovery", undefined));
+}
+
+export async function publishWatchCapture(
+  root: string, id: string, options: AppendSnapshotOptions, entry: ChangeLogEntry, report: unknown,
+): Promise<void> {
+  assertTestSafeWrite(path.join(root, id), "watch:publishCapture");
+  await withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
+    const target = await requireTargetUnderLock(root, id);
+    if (await pendingCapture(root, id)) throw new ValidationError("A watch capture is already pending.");
+    const listing = await listSnapshots(root, id);
+    const gen = (listing.at(-1)?.gen ?? 0) + 1;
+    if (entry.gen !== gen) throw new ValidationError("Watch snapshot generation changed during capture.");
+    const log = await fs.open(path.join(root, id, WATCH_CHANGELOG_FILENAME), "a+", 0o600);
+    let stat: Awaited<ReturnType<typeof log.stat>>;
+    let tail: Buffer;
+    try {
+      stat = await log.stat();
+      tail = await logTail(log, stat.size);
+      if (stat.size && tail.at(-1) !== 10) throw new ValidationError("Watch change log has a torn final row.");
+    } finally { await log.close(); }
+    const metadata: SnapshotMetadata = { gen, capturedAt: toIso(options.now), byteLength: options.body.byteLength,
+      ...(options.contentType !== undefined ? { contentType: options.contentType } : {}),
+      ...(options.finalUrl !== undefined ? { finalUrl: options.finalUrl } : {}) };
+    const line = `${JSON.stringify({ ...entry, at: toIso(entry.at) })}\n`;
+    await atomicReplaceFile(path.join(snapshotDir(root, id), `gen-${gen}.snapshot.bytes`), options.body);
+    const pending: PendingCapture = { version: 1, metadata, line, offset: stat.size, device: stat.dev, inode: stat.ino, tail: tail.toString("base64"), digest: createHash("sha256").update(options.body).digest("hex"), report };
+    await atomicReplaceFile(path.join(root, id, PENDING_CAPTURE), `${JSON.stringify(pending)}\n`);
+    await finishPendingCapture(root, id, target, pending);
+  }, lockOptions("Watch capture publication", options.lock));
+}
+
+/** Best effort errors may not append behind an unresolved or torn success. */
+export async function appendWatchFailureIfSafe(root: string, id: string, at: Date): Promise<void> {
+  assertTestSafeWrite(path.join(root, id), "watch:appendFailure");
+  await withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
+    await requireTargetUnderLock(root, id);
+    if (await pendingCapture(root, id)) return;
+    const handle = await fs.open(path.join(root, id, WATCH_CHANGELOG_FILENAME), "a+", 0o600);
+    try {
+      const stat = await handle.stat();
+      await handle.chmod(0o600).catch(() => {});
+      const tail = await logTail(handle, stat.size);
+      if (stat.size && tail.at(-1) !== 10) return;
+      await handle.writeFile(`${JSON.stringify({ at: at.toISOString(), kind: "error", exit: 2, gen: null })}\n`);
+    } finally { await handle.close(); }
+  }, lockOptions("Watch failure append", undefined));
 }

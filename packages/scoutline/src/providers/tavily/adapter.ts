@@ -1072,12 +1072,14 @@ function createTavilyResearchCapability(
          * state would reopen the double-create path. Failures are
          * swallowed (best-effort cleanup).
          */
-        const safeRemoveState = async (id: string): Promise<void> => {
+        const safeRemoveState = async (id: string, abortSignal?: AbortSignal): Promise<void> => {
           await withAsyncFileLock(
             researchStateDir,
             identityHash,
             async () => {
+              if (abortSignal?.aborted) return;
               const state = await researchStateFile.read(identityHash);
+              if (abortSignal?.aborted) return;
               if (state?.requestId === id) {
                 await researchStateFile.remove(identityHash);
               }
@@ -1154,12 +1156,15 @@ function createTavilyResearchCapability(
           }
 
           if (poll.status === "not_found") {
+            if (signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
             // 404 — the server-side task expired/disappeared. Allow at
             // most ONE recreation; a second 404 means the freshly created
             // task also failed to register, so terminate rather than risk
             // unbounded paid creations (mirrors Parallel's guard).
             if (recreatedAfterNotFound) {
-              await safeRemoveState(requestId);
+              await safeRemoveState(requestId, signal);
               throw new ApiError("Tavily research task not found after recreation", 500);
             }
             recreatedAfterNotFound = true;
@@ -1176,7 +1181,13 @@ function createTavilyResearchCapability(
               researchStateDir,
               identityHash,
               async () => {
+                if (signal?.aborted) {
+                  throw new TimeoutError(0, "Research polling aborted");
+                }
                 const state = await researchStateFile.read(identityHash);
+                if (signal?.aborted) {
+                  throw new TimeoutError(0, "Research polling aborted");
+                }
                 if (state !== null && state.requestId !== requestId) {
                   // Another caller already recreated — adopt theirs.
                   return state.requestId;
@@ -1184,6 +1195,9 @@ function createTavilyResearchCapability(
                 // State is null or references the stale requestId.
                 // Remove so createResearchTask's wx-write succeeds.
                 await researchStateFile.remove(identityHash);
+                if (signal?.aborted) {
+                  throw new TimeoutError(0, "Research polling aborted");
+                }
                 return createResearchTask(
                   apiKey,
                   request,

@@ -534,7 +534,7 @@ job or script consumes.
 |---|---|
 | `0` | No change — the first run against a target establishes a baseline and also exits 0 |
 | `1` | Change detected — including a permanent move (`moved`) to a new final URL |
-| `2` | Fetch error (network failure, timeout, or HTTP >= 400); the snapshot ring does not advance |
+| `2` | Fetch error (network failure, timeout, or HTTP >= 400), or output delivery failure. A fetch error does not advance the snapshot ring. |
 
 `watch run --all` ticks every target concurrently (one shared `now`) and exits with the worst result
 (`2 > 1 > 0`); each target's outcome is still in the report array. Plain

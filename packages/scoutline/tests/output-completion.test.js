@@ -65,11 +65,14 @@ test('closed consumer and held-open provider terminate; a slow reader drains', a
   await writeFile(path.join(synthetic, 'dist', 'index.js'), 'export async function main(){ setInterval(()=>{}, 1000); return 0 }');
   assert.equal((await run(executable, [], env)).code, 0);
   // The child waits for stdin, so the pipe is closed before it writes.
-  await writeFile(path.join(synthetic, 'dist', 'index.js'), 'export async function main(){ for await (const c of process.stdin) {} process.stdout.write("x".repeat(1024*1024)); return 0 }');
-  const child = spawn(process.execPath, [executable], { env, stdio: ['pipe', 'pipe', 'ignore'] });
-  child.stdout.destroy(); child.stdin.end();
-  const closed = await new Promise((resolve, reject) => { const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('closed consumer timed out')); }, 3000); child.on('exit', code => { clearTimeout(timer); resolve(code); }); });
-  assert.notEqual(closed, 0);
+  for (const status of [0, 1, 3]) {
+    await writeFile(path.join(synthetic, 'dist', 'index.js'), `export async function main(){ for await (const c of process.stdin) {} process.stdout.write("x".repeat(1024*1024)); return ${status} }`);
+    const child = spawn(process.execPath, [executable], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.stdout.destroy(); child.stdin.end();
+    const closed = await new Promise((resolve, reject) => { const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('closed consumer timed out')); }, 3000); child.on('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); }); });
+    assert.equal(closed.signal, null);
+    assert.equal(closed.code, status > 1 ? status : 2);
+  }
   // A real pipe stays unread longer than five seconds, then receives all bytes.
   await writeFile(path.join(synthetic, 'dist', 'index.js'), 'export async function main(){ process.stdout.write("x".repeat(1024*1024)); return 0 }');
   const start = Date.now();

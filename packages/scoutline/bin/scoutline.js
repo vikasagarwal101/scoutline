@@ -29,7 +29,9 @@ async function exitAfterOutput(status) {
         finish(false);
       }
     })))).every(Boolean);
-  process.exit(completed ? status : (status || 1));
+  // Exit 1 is a successful change-detected result for `watch run`; a failed
+  // delivery must instead signal an error, even if the command returned 1.
+  process.exit(completed ? status : (status > 1 ? status : 2));
 }
 
 import("../dist/index.js")

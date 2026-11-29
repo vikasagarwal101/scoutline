@@ -21,6 +21,7 @@ import {
   AuthError,
   ConfigurationError,
   QuotaError,
+  TimeoutError,
   UnsupportedOptionError,
   ValidationError,
 } from "../dist/lib/errors.js";
@@ -715,6 +716,190 @@ describe("Parallel AI Descriptor & Adapter", () => {
     // Two POSTs: initial create + fresh create after 404
     const posts = calls.filter((c) => c.method === "POST" && c.url.includes("/v1/tasks/runs"));
     assert.equal(posts.length, 2, "must create a fresh task after 404");
+  });
+
+  it("a stale 404 adopts a published successor without creating another task", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "stale 404" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    const state = id => ({ requestId: id, identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    await stateFile.write(identityHash, state("old"));
+    const calls = [];
+    const fetch = async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET" });
+      if (calls.length === 1) {
+        await stateFile.remove(identityHash);
+        await stateFile.write(identityHash, state("successor"));
+        return { ok: false, status: 404, text: async () => "{}" };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(COMPLETED_RESULT.body) };
+    };
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    await adapter.research.run.invoke(request);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].url.includes("/successor/result"));
+    assert.ok(calls.every(call => call.method === "GET"));
+  });
+
+  it("recreates once if an adopted successor also returns 404", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "adopt then recreate" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    const state = id => ({ requestId: id, identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    await stateFile.write(identityHash, state("old"));
+    const calls = [];
+    const fetch = async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET" });
+      if (calls.length === 1) {
+        await stateFile.remove(identityHash);
+        await stateFile.write(identityHash, state("successor"));
+        return { ok: false, status: 404, text: async () => "{}" };
+      }
+      if (calls.length === 2) return { ok: false, status: 404, text: async () => "{}" };
+      if (init?.method === "POST") {
+        return { ok: true, status: 202, text: async () => JSON.stringify({ run_id: "replacement", status: "queued" }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(COMPLETED_RESULT.body) };
+    };
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    const result = await adapter.research.run.invoke(request);
+    assert.equal(result.report, "## Deep Research Report\n\nMulti-step synthesized analysis.");
+    assert.deepEqual(calls.map(call => call.method), ["GET", "GET", "POST", "GET"]);
+    assert.ok(calls[1].url.includes("/successor/result"));
+    assert.ok(calls[3].url.includes("/replacement/result"));
+  });
+
+  it("delivers a completed report while a 404 recreation holds the lock", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "completion during recreation" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    await stateFile.write(identityHash, { requestId: "old", identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    let releasePoll, releaseCreate, seenPoll, seenCreate;
+    const pollGate = new Promise(resolve => { releasePoll = resolve; });
+    const createGate = new Promise(resolve => { releaseCreate = resolve; });
+    const pollStarted = new Promise(resolve => { seenPoll = resolve; });
+    const createStarted = new Promise(resolve => { seenCreate = resolve; });
+    let gets = 0;
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch: async (_url, init) => {
+        if (init?.method === "POST") {
+          seenCreate(); await createGate;
+          return { ok: true, status: 202, text: async () => JSON.stringify({ run_id: "successor", status: "queued" }) };
+        }
+        if (++gets === 1) {
+          seenPoll(); await pollGate;
+          return { ok: true, status: 200, text: async () => JSON.stringify(COMPLETED_RESULT.body) };
+        }
+        if (gets === 2) return { ok: false, status: 404, text: async () => "{}" };
+        return { ok: true, status: 200, text: async () => JSON.stringify(COMPLETED_RESULT.body) };
+      } }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    const completed = adapter.research.run.invoke(request);
+    await pollStarted;
+    const recreating = adapter.research.run.invoke(request);
+    await createStarted;
+    try {
+      releasePoll();
+      const result = await Promise.race([completed, new Promise(resolve => setTimeout(() => resolve(null), 300))]);
+      assert.equal(result?.report, "## Deep Research Report\n\nMulti-step synthesized analysis.");
+    } finally {
+      releaseCreate();
+      await Promise.allSettled([completed, recreating]);
+    }
+  });
+
+  it("an abort while checking a 404 prevents replacement and preserves state", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "abort stale 404" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    await stateFile.write(identityHash, { requestId: "old", identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    const controller = new AbortController();
+    const read = stateFile.read.bind(stateFile);
+    let reads = 0;
+    stateFile.read = async hash => {
+      const state = await read(hash);
+      if (++reads === 2) controller.abort();
+      return state;
+    };
+    const calls = [];
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch: async (url, init) => {
+        calls.push(init?.method ?? "GET");
+        return { ok: false, status: 404, text: async () => "{}" };
+      } }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
+    assert.deepEqual(calls, ["GET"]);
+    assert.equal((await read(identityHash)).requestId, "old");
+  });
+
+  it("an abort while waiting for the 404 lock preserves the old run", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "abort lock 404" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    await stateFile.write(identityHash, { requestId: "old", identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    const dir = mkdtempSync(join(tmpdir(), "parallel-test-research-"));
+    fs.writeFileSync(join(dir, `${identityHash}.lock`), "held");
+    const controller = new AbortController();
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch: async () => {
+        setTimeout(() => controller.abort(), 25);
+        return { ok: false, status: 404, text: async () => "{}" };
+      } }, researchStateFile: stateFile, researchStateDir: dir,
+    });
+    try {
+      await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
+      assert.equal((await stateFile.read(identityHash)).requestId, "old");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an abort during 404 cleanup restores the old run", async () => {
+    const stateFile = createInMemoryAsyncJobStateFile();
+    const request = { query: "abort removal 404" };
+    const identityHash = computeAsyncJobStateHash({
+      provider: "parallel", capability: "research",
+      credentialFingerprint: crypto.createHash("sha256").update(TEST_KEY).digest("hex"), request,
+    });
+    await stateFile.write(identityHash, { requestId: "old", identityHash, createdAt: new Date().toISOString(), status: "pending" });
+    const controller = new AbortController();
+    const remove = stateFile.remove.bind(stateFile);
+    stateFile.remove = async hash => { await remove(hash); controller.abort(); };
+    let calls = 0;
+    const adapter = new ParallelAdapter({ env: { PARALLEL_API_KEY: TEST_KEY } }, {
+      transport: { fetch: async () => {
+        calls++;
+        return { ok: false, status: 404, text: async () => "{}" };
+      } }, researchStateFile: stateFile,
+      researchStateDir: mkdtempSync(join(tmpdir(), "parallel-test-research-")),
+    });
+    await assert.rejects(() => adapter.research.run.invoke(request, controller.signal), TimeoutError);
+    assert.equal(calls, 1);
+    assert.equal((await stateFile.read(identityHash)).requestId, "old");
   });
 
   it("research terminates after repeated 404 instead of unbounded recreation (Cubic P0)", async () => {

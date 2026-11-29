@@ -14,13 +14,17 @@ function run(env, args, extra = {}, timeoutMs = 12000) {
   const child = spawn(process.execPath, ["--import", preload, cli, ...args], { env: { ...env, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "";
   child.stdout.on("data", b => stdout += b); child.stderr.on("data", b => stderr += b);
+  let timer, timedOut = false;
+  const setDeadline = ms => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, ms);
+  };
   const done = new Promise((resolve, reject) => {
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+    setDeadline(timeoutMs);
     child.on("error", error => { clearTimeout(timer); reject(error); });
     child.on("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, timedOut }); });
   });
-  return { child, done };
+  return { child, done, setDeadline };
 }
 async function until(fn) {
   for (let i = 0; i < 300; i++) { if (await fn()) return; await delay(20); }
@@ -104,8 +108,9 @@ test("stalled CLI children are killed and reaped at the deadline", async () => {
   let task;
   try {
     const marker = path.join(dir, "held");
-    task = run(env, ["search", "stalled synthetic query", "--provider", "tavily", "--no-journal"], { HOLD_PUBLICATION: "1", MARKER: marker, RELEASE: path.join(dir, "never") }, 2000);
+    task = run(env, ["search", "stalled synthetic query", "--provider", "tavily", "--no-journal"], { HOLD_PUBLICATION: "1", MARKER: marker, RELEASE: path.join(dir, "never") });
     await until(async () => fs.access(marker).then(() => true, () => false));
+    task.setDeadline(2000);
     const result = await task.done;
     assert.equal(result.timedOut, true);
     assert.equal(result.signal, "SIGKILL");

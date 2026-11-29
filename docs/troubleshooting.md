@@ -373,8 +373,9 @@ ever appears.
 Repository cache hits return before any Adapter invocation and construct no
 transport. To force a fresh call, pass `--no-cache` (the operation still
 validates, computes the identity, invokes, and projects the result, but
-performs no reads or writes). To wipe the local cache, run
-`scoutline cache clear`; `scoutline` never rewrites, migrates, or deletes
+performs no reads or writes). To clear cached entries on a best-effort basis,
+run `scoutline cache clear` (response staging files are retained); `scoutline`
+never rewrites, migrates, or deletes
 legacy v0.2 `zai-cli` cache files in the orphaned `~/.cache/zai-cli/`
 directory.
 

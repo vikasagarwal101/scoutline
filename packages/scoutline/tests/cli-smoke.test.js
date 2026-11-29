@@ -8,9 +8,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as path from "node:path";
+import { tmpdir } from "node:os";
 import { runProcess } from "./helpers/run-process.js";
 
 const BASE_ENV = { Z_AI_API_KEY: "smoke-test-key" };
@@ -18,7 +19,25 @@ const BASE_ENV = { Z_AI_API_KEY: "smoke-test-key" };
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.resolve(__dirname, "..", "bin", "scoutline.js");
 
+function makeSmokeTempDir(prefix) {
+  return mkdtempSync(path.join(tmpdir(), prefix));
+}
+
 describe("scoutline executable smoke", () => {
+  it("creates unique fixture directories under the configured temp root", () => {
+    const first = makeSmokeTempDir("scoutline-smoke-test-");
+    let second;
+    try {
+      second = makeSmokeTempDir("scoutline-smoke-test-");
+      assert.strictEqual(path.dirname(first), tmpdir());
+      assert.strictEqual(path.dirname(second), tmpdir());
+      assert.notStrictEqual(first, second);
+    } finally {
+      rmSync(first, { recursive: true, force: true });
+      if (second) rmSync(second, { recursive: true, force: true });
+    }
+  });
+
   it("--help writes stdout only and exits 0", async () => {
     const result = await runProcess(["--help"], { env: BASE_ENV });
     assert.strictEqual(result.code, 0);
@@ -29,11 +48,11 @@ describe("scoutline executable smoke", () => {
   it("load failure (missing dist) produces structured LOAD_ERROR on stderr and exits 1", async () => {
     // Copy the bin to a temp dir where ../dist/index.js does not exist,
     // so the dynamic import fails and the catch handler fires.
-    const tmpDir = path.join("/tmp", `scoutline-load-test-${process.pid}`);
-    mkdirSync(tmpDir, { recursive: true });
+    const tmpDir = makeSmokeTempDir("scoutline-load-test-");
     const tmpBin = path.join(tmpDir, "scoutline.js");
-    copyFileSync(CLI_PATH, tmpBin);
     try {
+      assert.strictEqual(path.dirname(tmpDir), tmpdir());
+      copyFileSync(CLI_PATH, tmpBin);
       const result = await new Promise((resolve, reject) => {
         const proc = spawn(process.execPath, [tmpBin, "--help"], {
           env: { ...process.env, ...BASE_ENV },
@@ -61,14 +80,14 @@ describe("scoutline executable smoke", () => {
     // tmp dir without dist, then run with credential-bearing env vars.
     // The dynamic import failure must surface a structured LOAD_ERROR
     // envelope whose `error` field is free of the credential material.
-    const tmpDir = path.join("/tmp", `scoutline-load-redact-${process.pid}`);
-    mkdirSync(tmpDir, { recursive: true });
+    const tmpDir = makeSmokeTempDir("scoutline-load-redact-");
     const tmpBin = path.join(tmpDir, "scoutline.js");
-    copyFileSync(CLI_PATH, tmpBin);
     const secret = "smoke-load-secret-XYZ";
     const secretAlias = "smoke-load-secret-alias-UVW";
     const secretM = "smoke-load-secret-minimax-AAA";
     try {
+      assert.strictEqual(path.dirname(tmpDir), tmpdir());
+      copyFileSync(CLI_PATH, tmpBin);
       const result = await new Promise((resolve, reject) => {
         const proc = spawn(process.execPath, [tmpBin, "--help"], {
           env: {

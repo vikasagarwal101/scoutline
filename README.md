@@ -65,7 +65,9 @@ Run `npx scoutline init` once to record API keys in
 Non-interactive terminals are refused — set environment variables
 instead, or run the wizard inside a real TTY. Editing a key resets
 that provider's verification; `scoutline doctor` re-promotes it after
-a successful probe.
+a successful probe of the same key if it is still stored. A distinct
+environment override reports health without verifying the stored key;
+`--isolated` skips verification writes.
 
 ### Using MiniMax
 

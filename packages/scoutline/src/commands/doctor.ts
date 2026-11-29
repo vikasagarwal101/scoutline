@@ -250,6 +250,8 @@ async function probeProvider(
 export async function buildDiagnosticsReport(
   deps: DoctorDiagnosticsDependencies,
 ): Promise<DiagnosticsReportWithAvailability> {
+  // Freeze the credential view used by every probe and the subsequent check.
+  deps = { ...deps, env: { ...deps.env } };
   const secrets = configuredSecrets(deps.env);
   const now = (deps.now ?? Date.now)();
   const thresholdMs = deps.thresholdMs ?? DEFAULT_QUOTA_STALE_THRESHOLD_MS;
@@ -356,7 +358,14 @@ export async function buildDiagnosticsReport(
     for (const entry of sorted) {
       if (entry.status !== "ok") continue;
       try {
-        await deps.verificationPromoter.promote(entry.provider, checkedAt);
+        const names = descriptorById.get(entry.provider)?.credentialEnvVars ?? [];
+        const value = names.map((name) => deps.env[name]).find(
+          (key) => typeof key === "string" && key.trim().length > 0,
+        );
+        // Raw equality is conservative for providers that trim keys: do not
+        // claim identity if the wire value may differ from the stored bytes.
+        const probedKey = value === value?.trim() ? value : undefined;
+        await deps.verificationPromoter.promote(entry.provider, checkedAt, probedKey);
       } catch (error) {
         // Isolated: a write failure does not propagate. The sink (when
         // supplied) lets the dispatcher surface it as a stderr notice
@@ -601,6 +610,9 @@ emits a stderr notice and silently reroutes to the next eligible
 configured supplier when a non-supplier is selected; under
 --no-fallback (or SCOUTLINE_NO_FALLBACK=1) the preflight surfaces
 UNSUPPORTED_CAPABILITY for the selected non-supplier.
+
+A successful probe promotes stored verification only when the probed key
+still matches the stored key. --isolated reports health without promotion.
 
 Availability and ordering: every provider row carries an
 availability field with the closed vocabulary

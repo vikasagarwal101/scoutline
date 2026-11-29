@@ -128,6 +128,8 @@ capability before credentials: capabilities Z.AI does not advertise
 capabilities without Z.AI credentials produce `CONFIGURATION_ERROR`.
 Unknown or empty pins fail fast with `VALIDATION_ERROR`.
 
+`doctor` reports health separately from stored verification: it promotes only
+a matching probed key still in config, and `--isolated` skips promotion.
 `doctor` lists every provider; unpinned `quota` reports all configured
 providers. These observational commands do not use routing or quota
 ranking to choose a supplier.

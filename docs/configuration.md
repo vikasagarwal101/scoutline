@@ -1026,8 +1026,8 @@ process lives. A cache injected through the embedding API still wins over
 the isolated default — dependency injection is never overridden.
 
 Isolation also skips shared-state persistence entirely (ADR-0006 §5):
-the usage ledger and quota-snapshot writes, and background quota refresh,
-do not run.
+the usage ledger and quota-snapshot writes, background quota refresh, and
+doctor verification promotion do not run. Doctor still reports probe health.
 
 ### What refuses
 
@@ -1385,7 +1385,11 @@ Each provider entry in the diagnostics report carries:
   unobserved scaffold as provider ground-truth.
 - `verification`: mirrors Plan A's `config.providers[id].verification`
   record so the user can see when each provider was last verified by
-  a successful `doctor` probe.
+  a successful `doctor` probe. Promotion requires the probed credential to
+  match the current stored key; a distinct environment override can be
+  healthy without verifying the stored key. Credentials with surrounding
+  whitespace are conservatively ineligible for promotion. `--isolated` never
+  promotes.
 - `availability`: `ok | exhausted | error | unconfigured` — the
   provider's usable-now verdict, derived in precedence order
   (first match wins): a not-configured skip is `unconfigured`; a

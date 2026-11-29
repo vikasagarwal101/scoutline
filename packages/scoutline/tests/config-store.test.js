@@ -546,7 +546,7 @@ describe("config key registry", () => {
       providers: { zai: { apiKey: "zai-key", verification: { status: "unverified", checkedAt: 1 } } },
       judge: { route: "typesafe", openrouter: { model: "typesafe/jev-1.14", transmitConsent: true, apiKey: "or-secret" }, typesafe: { model: "jev-1.13.0", transmitConsent: false } },
     }, async (filePath) => {
-      await createDefaultVerificationPromoter({ filePath }).promote("zai", 1_700_000_000_000);
+      await createDefaultVerificationPromoter({ filePath }).promote("zai", 1_700_000_000_000, "zai-key");
       await createDefaultHintShownStore({ filePath }).setHintShown(true);
       const { readConfig } = await import("../dist/lib/config-store.js");
       const saved = await readConfig({ filePath });

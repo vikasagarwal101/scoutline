@@ -17,7 +17,7 @@ test('failed watch log append preserves baseline and retries the change', { time
   const server = http.createServer((_req, res) => { requests++;  res.setHeader('content-type', 'text/plain'); res.end(body); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const run = async (...args) => {
-    try { const r = await exec(process.execPath, [cli, ...args], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, SCOUTLINE_WATCH_DIR: store, ...(preload ? { NODE_OPTIONS: `--require=${preload}` } : {}) }, timeout: 10000, killSignal: 'SIGKILL' }); return { code: 0, stdout: r.stdout }; }
+    try { const r = await exec(process.execPath, [cli, ...args], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, SCOUTLINE_WATCH_DIR: store, ...(preload ? { NODE_OPTIONS: `--require=${JSON.stringify(preload)}` } : {}) }, timeout: 10000, killSignal: 'SIGKILL' }); return { code: 0, stdout: r.stdout }; }
     catch (e) { if (e.killed || e.signal) throw e; return { code: e.code, stdout: e.stdout, stderr: e.stderr }; }
   };
   try {
@@ -40,7 +40,7 @@ test('failed watch log append preserves baseline and retries the change', { time
     assert.equal(JSON.parse((await run('watch', 'run', 'fixture')).stdout).result, 'no-change');
     // Fail the metadata rename after the JSONL row has reached the log.
     preload = path.join(root, 'fail-rename.cjs');
-    await fs.writeFile(preload, `const f = require('node:fs/promises'); const rename = f.rename; f.rename = async (from, to) => { if (to.endsWith('/gen-4.snapshot')) throw Object.assign(new Error('injected metadata failure'), {code:'EIO'}); return rename(from, to); };`);
+    await fs.writeFile(preload, `const f = require('node:fs/promises'); const rename = f.rename; f.rename = async (from, to) => { if (require('node:path').basename(String(to)) === 'gen-4.snapshot') throw Object.assign(new Error('injected metadata failure'), {code:'EIO'}); return rename(from, to); };`);
     body = 'three';
     const interrupted = await run('watch', 'run', 'fixture');
     assert.equal(interrupted.code, 2);
@@ -67,7 +67,7 @@ test('failed watch log append preserves baseline and retries the change', { time
     assert.equal((feed.stdout.match(/<item>/g) ?? []).length, 2);
     // Fail the append itself after staging a pending capture.
     preload = path.join(root, 'fail-append.cjs');
-    await fs.writeFile(preload, `const f = require('node:fs/promises'); const open = f.open; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (String(file).endsWith('/change-log.jsonl') && flags === 'r+') h.write = async () => { throw Object.assign(new Error('injected append failure'), {code:'EIO'}); }; return h; };`);
+    await fs.writeFile(preload, `const f = require('node:fs/promises'); const open = f.open; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (require('node:path').basename(String(file)) === 'change-log.jsonl' && flags === 'r+') h.write = async () => { throw Object.assign(new Error('injected append failure'), {code:'EIO'}); }; return h; };`);
     body = 'four';
     const appendFailed = await run('watch', 'run', 'fixture');
     assert.equal(appendFailed.code, 2);
@@ -83,7 +83,7 @@ test('failed watch log append preserves baseline and retries the change', { time
     assert.equal((await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).kind).filter(kind => kind === 'change').length, 3);
     // A sync error after the row write must also recover without a duplicate.
     preload = path.join(root, 'fail-sync.cjs');
-    await fs.writeFile(preload, `const f = require('node:fs/promises'); const open = f.open; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (String(file).endsWith('/change-log.jsonl') && flags === 'r+') h.sync = async () => { throw Object.assign(new Error('injected sync failure'), {code:'EIO'}); }; return h; };`);
+    await fs.writeFile(preload, `const f = require('node:fs/promises'); const open = f.open; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (require('node:path').basename(String(file)) === 'change-log.jsonl' && flags === 'r+') h.sync = async () => { throw Object.assign(new Error('injected sync failure'), {code:'EIO'}); }; return h; };`);
     body = 'five';
     assert.equal((await run('watch', 'run', 'fixture')).code, 2);
     const unsynced = await fs.readFile(log);
@@ -99,5 +99,30 @@ test('failed watch log append preserves baseline and retries the change', { time
     const overlapping = await Promise.all([run('watch', 'run', 'fixture'), run('watch', 'run', 'fixture')]);
     assert.deepEqual(overlapping.map(r => JSON.parse(r.stdout).result).sort(), ['change', 'no-change']);
     assert.equal((await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).kind).filter(kind => kind === 'change').length, 5);
+    if (process.platform !== 'win32') {
+      // Simulate a directory fsync failure after pending unlink. The outer
+      // failure logger must not append until a later directory barrier succeeds.
+      const marker = path.join(root, 'directory-sync-attempts');
+      preload = path.join(root, 'fail-retirement-sync.cjs');
+      await fs.writeFile(preload, `const f = require('node:fs/promises'); const fs = require('node:fs'); const path = require('node:path'); const unlink = f.unlink, open = f.open; let target; f.unlink = async file => { await unlink(file); if (path.basename(String(file)) === 'pending-capture.json') target = path.dirname(file); }; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (target && String(file) === target && flags === 'r') h.sync = async () => { fs.appendFileSync(${JSON.stringify(marker)}, 'x'); throw Object.assign(new Error('injected directory sync failure'), {code:'EIO'}); }; return h; };`);
+      body = 'seven';
+      const retirement = await run('watch', 'run', 'fixture');
+      assert.equal(retirement.code, 2);
+      assert.equal(JSON.parse(retirement.stdout).result, 'error');
+      assert.ok((await fs.readFile(marker, 'utf8')).length >= 2, 'retirement and error logging both attempted the barrier');
+      const retiredLog = await fs.readFile(log);
+      const afterRetirement = retiredLog.toString('utf8').trim().split('\n').map(line => JSON.parse(line).kind);
+      assert.equal(afterRetirement.at(-1), 'change');
+      assert.equal(afterRetirement.filter(kind => kind === 'change').length, 6);
+      const successMarker = path.join(root, 'successful-directory-sync');
+      preload = path.join(root, 'record-retirement-sync.cjs');
+      await fs.writeFile(preload, `const f = require('node:fs/promises'); const fs = require('node:fs'); const open = f.open; f.open = async (file, flags, ...args) => { const h = await open(file, flags, ...args); if (String(file) === ${JSON.stringify(dir)} && flags === 'r') { const sync = h.sync.bind(h); h.sync = async () => { await sync(); fs.appendFileSync(${JSON.stringify(successMarker)}, 'x'); }; } return h; };`);
+      const retry = await run('watch', 'run', 'fixture');
+      assert.ok((await fs.readFile(successMarker, 'utf8')).length > 0, 'a later directory barrier succeeded');
+      assert.deepEqual((await fs.readFile(log)).subarray(0, retiredLog.length), retiredLog, 'recovery leaves committed bytes untouched');
+      assert.equal(retry.code, 0);
+      assert.equal(JSON.parse(retry.stdout).result, 'no-change');
+      assert.equal((await fs.readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).kind).filter(kind => kind === 'change').length, 6);
+    }
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(root, { recursive: true, force: true }); }
 });

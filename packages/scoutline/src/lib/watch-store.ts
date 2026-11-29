@@ -952,6 +952,14 @@ async function logTail(handle: fs.FileHandle, offset: number): Promise<Buffer> {
   return tail;
 }
 
+// Match atomicReplaceFile: Windows does not offer the same directory-sync
+// guarantee through this API. On other platforms errors remain fatal.
+async function syncWatchTargetDir(root: string, id: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const directory = await fs.open(path.join(root, id), "r");
+  try { await directory.sync(); } finally { await directory.close(); }
+}
+
 async function finishPendingCapture(root: string, id: string, target: WatchTarget, pending: PendingCapture): Promise<unknown> {
   if ((pending.report as { target: string }).target !== target.name) {
     throw new ValidationError("Pending watch capture names a different target.");
@@ -1011,6 +1019,7 @@ async function finishPendingCapture(root: string, id: string, target: WatchTarge
     }
   }
   await fs.unlink(path.join(root, id, PENDING_CAPTURE));
+  await syncWatchTargetDir(root, id);
   return pending.report;
 }
 
@@ -1018,6 +1027,10 @@ export async function recoverWatchCapture(root: string, id: string): Promise<unk
   assertTestSafeWrite(path.join(root, id), "watch:recoverCapture");
   return withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
     const target = await requireTargetUnderLock(root, id);
+    // A previous unlink may have succeeded while its directory sync failed.
+    // Persist it before treating the absence of pending state as permission
+    // for a new fetch or its possible error-log append.
+    await syncWatchTargetDir(root, id);
     const pending = await pendingCapture(root, id);
     return pending ? finishPendingCapture(root, id, target, pending) : null;
   }, lockOptions("Watch capture recovery", undefined));
@@ -1027,8 +1040,10 @@ export async function publishWatchCapture(
   root: string, id: string, options: AppendSnapshotOptions, entry: ChangeLogEntry, report: unknown,
 ): Promise<void> {
   assertTestSafeWrite(path.join(root, id), "watch:publishCapture");
+  validateKind(entry.kind);
   await withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
     const target = await requireTargetUnderLock(root, id);
+    await syncWatchTargetDir(root, id);
     if (await pendingCapture(root, id)) throw new ValidationError("A watch capture is already pending.");
     const listing = await listSnapshots(root, id);
     const gen = (listing.at(-1)?.gen ?? 0) + 1;
@@ -1057,6 +1072,9 @@ export async function appendWatchFailureIfSafe(root: string, id: string, at: Dat
   assertTestSafeWrite(path.join(root, id), "watch:appendFailure");
   await withAsyncFileLock(path.join(root, id), targetLock(id), async () => {
     await requireTargetUnderLock(root, id);
+    // The caller may be reporting a failed sync after a successful unlink.
+    // Never append until the directory has passed a fresh durability barrier.
+    await syncWatchTargetDir(root, id);
     if (await pendingCapture(root, id)) return;
     const handle = await fs.open(path.join(root, id, WATCH_CHANGELOG_FILENAME), "a+", 0o600);
     try {

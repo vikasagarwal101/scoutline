@@ -157,6 +157,10 @@ if (sub === "remote") {
   }
 }
 
+if (sub === "config" && args[1] === "--get-all") {
+  process.exit(1);
+}
+
 if (sub === "status") {
   if (failOn === "status") fail("fatal: status query failed");
   process.stdout.write(state.statusOutput || "");
@@ -199,7 +203,7 @@ if (sub === "ls-remote") {
   const rawTarget = args[args.length - 2] || "";
   const target =
     rawTarget === "__scoutline_push_probe"
-      ? process.env.GIT_CONFIG_VALUE_0 || ""
+      ? process.env["GIT_CONFIG_VALUE_" + (Number(process.env.GIT_CONFIG_COUNT) - 1)] || ""
       : rawTarget;
   const refArg = args[args.length - 1] || "";
   const table = (state.remoteTagsByTarget && state.remoteTagsByTarget[target]) || state.remoteTags || {};
@@ -786,6 +790,35 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
     assert.ok(!pushCmd.includes("--follow-tags"), `push command must not rely on --follow-tags: ${pushCmd}`);
     assert.match(pushCmd, /\bmain\b/, "documented push must name main");
     assert.match(pushCmd, /vX\.Y\.Z/, "documented push must name vX.Y.Z tag");
+  });
+
+  it("preserves caller Git configuration for the probe and rejects a conflicting probe remote before mutation", async () => {
+    const fx = await createRealGitFixture();
+    try {
+      const before = await readRepoFiles(fx.workDir);
+      // The environment override is required for the file transport despite the local denial.
+      const configured = await runCmd("git", ["-C", fx.workDir, "config", "protocol.file.allow", "never"], { env: fx.env });
+      assert.equal(configured.code, 0, configured.stderr);
+      const env = { ...fx.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always" };
+      const dry = await runCmd("bash", [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0", "--dry-run"], { cwd: fx.workDir, env });
+      assert.equal(dry.code, 0, `${dry.stderr}\n${dry.stdout}`);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+
+      const other = path.join(fx.baseDir, "other.git");
+      assert.equal((await runCmd("git", ["init", "--bare", other], { env })).code, 0);
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "push", fx.bareDir, "HEAD:refs/tags/v0.25.0"], { env })).code, 0);
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "remote", "add", "__scoutline_push_probe", other], { env })).code, 0);
+      const callsBefore = await readCalls(fx.logPath);
+      const collision = await runCmd("bash", [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"], { cwd: fx.workDir, env });
+      assert.equal(collision.error, null);
+      assert.equal(collision.signal, null);
+      assert.equal(collision.code, 1);
+      assert.match(collision.stderr, /release probe remote is already configured/);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+      assert.deepEqual(await readCalls(fx.logPath), callsBefore);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
   });
 
   it("disposable bare-target dry-run pushes both main and the lightweight vX.Y.Z tag together", async () => {

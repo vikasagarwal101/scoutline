@@ -92,14 +92,26 @@ PUSH_URLS="$(git -C "$ROOT" remote get-url --push --all origin 2>/dev/null)" || 
   echo "no push destination configured for origin" >&2
   exit 1
 }
+# A configured URL for this remote would take precedence over the appended
+# probe URL. Reject the collision rather than query a different repository.
+if git -C "$ROOT" config --get-all remote.__scoutline_push_probe.url >/dev/null 2>&1; then
+  echo "release probe remote is already configured" >&2
+  exit 1
+else
+  CONFIG_STATUS=$?
+  [ "$CONFIG_STATUS" -eq 1 ] || { echo "failed to inspect release probe remote configuration" >&2; exit 1; }
+fi
+PROBE_INDEX="${GIT_CONFIG_COUNT:-0}"
+[[ "$PROBE_INDEX" =~ ^[0-9]+$ ]] || { echo "invalid GIT_CONFIG_COUNT" >&2; exit 1; }
+PROBE_INDEX=$((10#$PROBE_INDEX))
 PUSH_IDX=0
 while IFS= read -r PUSH_URL; do
   [ -n "$PUSH_URL" ] || continue
   PUSH_IDX=$((PUSH_IDX + 1))
   REMOTE_TAGS="$(
-    GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="remote.__scoutline_push_probe.url" \
-    GIT_CONFIG_VALUE_0="$PUSH_URL" \
+    export "GIT_CONFIG_COUNT=$((PROBE_INDEX + 1))"
+    export "GIT_CONFIG_KEY_$PROBE_INDEX=remote.__scoutline_push_probe.url"
+    export "GIT_CONFIG_VALUE_$PROBE_INDEX=$PUSH_URL"
     git -C "$ROOT" ls-remote --tags __scoutline_push_probe "refs/tags/v$VERSION" 2>/dev/null
   )" || {
     echo "failed to query remote tags on origin (push destination #$PUSH_IDX)" >&2

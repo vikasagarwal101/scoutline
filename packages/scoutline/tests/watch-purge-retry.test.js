@@ -15,6 +15,7 @@ test('compiled watch purge retries a retired ID without touching new targets', a
   const preload = path.join(root, 'preload.mjs');
   await mkdir(path.join(root, 'home'));
   await writeFile(preload, `import fs from 'node:fs/promises';
+    import path from 'node:path';
     import { syncBuiltinESMExports } from 'node:module';
     globalThis.fetch = async (input) => {
       if (String(input) !== 'https://example.invalid/probe') throw Error('unexpected fetch');
@@ -22,7 +23,7 @@ test('compiled watch purge retries a retired ID without touching new targets', a
     };
     const original = fs.rm;
     fs.rm = async (p, options) => {
-      if (process.env.FAIL_PURGE === '1' && String(p).endsWith('/snapshots')) {
+      if (process.env.FAIL_PURGE === '1' && path.basename(String(p)) === 'snapshots') {
         const error = new Error('synthetic purge failure'); error.code = 'EACCES'; throw error;
       }
       return original(p, options);
@@ -66,6 +67,11 @@ test('compiled watch purge retries a retired ID without touching new targets', a
   registry = JSON.parse(await readFile(path.join(watch, 'targets.json')));
   assert.deepEqual(registry.pendingPurges, []);
   assert.deepEqual(registry.targets.map((row) => row.id).sort(), [replacement.id, idName.id].sort());
+  const repeated = run(['remove', old.id, '--purge']);
+  assert.equal(repeated.status, 1);
+  assert.equal(repeated.data.code, 'VALIDATION_ERROR');
+  await access(path.join(watch, idName.id, 'change-log.jsonl'));
+  assert.equal(run(['remove', idName.id, '--purge']).status, 0);
   assert.equal(run(['remove', replacement.id, '--purge']).status, 0);
   await assert.rejects(access(path.join(watch, replacement.id)), { code: 'ENOENT' });
 });

@@ -523,6 +523,11 @@ export async function removeTarget(
       const pending = options.purge
         ? registry.pendingPurges?.find((candidate) => candidate.id === ref)
         : undefined;
+      // A retired ID identifies only its pending purge, never a new target
+      // whose name happens to equal that ID, including after cleanup finishes.
+      if (options.purge && !liveById && !pending && registry.retiredIds?.includes(ref)) {
+        throw unknownTargetError(ref);
+      }
       const target = liveById ?? pending ??
         registry.targets.find((candidate) => candidate.name === ref);
       if (!target) throw unknownTargetError(ref);

@@ -384,8 +384,10 @@ directory.
 If `watch remove <name-or-id> --purge` fails after retiring a target, correct
 the underlying error and retry `watch remove <original-id> --purge`. Record the
 ID before removal: retired targets no longer appear in `watch list`. The target
-remains unavailable to ticks while cleanup is pending. Purges that failed in
-older versions without pending-purge state cannot use this retry.
+remains unavailable to ticks while cleanup is pending. For purge, a retired ID
+does not select a new target with that ID as its name; use the new target's own
+ID. Purges that failed in older versions without pending-purge state cannot use
+this retry.
 
 ## Cache Stats and Clearing
 

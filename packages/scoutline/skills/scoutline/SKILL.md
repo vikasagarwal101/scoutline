@@ -938,7 +938,10 @@ each gain an `isolated/<pid>` segment. Page targets only (http(s)) in v1.
 | --- | --- |
 | `0` | No change — first run establishes a baseline (also exit 0) |
 | `1` | Change, including a permanent move (`moved`) to a new final URL |
-| `2` | Fetch error (network/timeout/HTTP >= 400); the snapshot ring does not advance |
+| `2` | Fetch error (network/timeout/HTTP >= 400), or output delivery failure. A fetch error does not advance the snapshot ring; an output failure can occur after it advances. |
+
+Pending output drains without a deadline, so a consumer that stays open
+without reading can hold the process open.
 
 `--all` ticks every target and exits worst-wins (2 > 1 > 0); every
 target's outcome stays in the report array. Plain validation errors

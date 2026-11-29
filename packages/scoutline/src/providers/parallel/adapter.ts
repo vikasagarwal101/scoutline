@@ -614,14 +614,6 @@ export class ParallelAdapter implements ProviderAdapter {
             // Serialize the ownership check with create and recreation so a
             // late terminal result cannot remove a successor's resume ID.
             const removeOwnedState = async (id: string): Promise<void> => {
-              const controller = new AbortController();
-              // The lock's contention backoff is at most 500 ms; cancel it
-              // immediately instead of delaying an already-settled result.
-              // Its heartbeat uses a longer timer and remains unchanged.
-              const noWaitTimer = ((callback: () => void, ms?: number) =>
-                ms !== undefined && ms <= 500
-                  ? setTimeout(() => controller.abort(), 0)
-                  : setTimeout(callback, ms)) as typeof setTimeout;
               await withAsyncFileLock(researchStateDir, identityHash, async () => {
                 const state = await researchStateFile.read(identityHash);
                 if (state?.requestId === id) await researchStateFile.remove(identityHash);
@@ -629,8 +621,7 @@ export class ParallelAdapter implements ProviderAdapter {
                 timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
                 staleMs: DEFAULT_LOCK_STALE_MS,
                 timeoutLabel: "Parallel AI research",
-                setTimeout: noWaitTimer,
-                signal: controller.signal,
+                noWait: true,
               }).catch(() => {});
             };
             // 1. Check for an in-flight task (resume after Ctrl-C / crash).

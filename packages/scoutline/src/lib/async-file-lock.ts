@@ -35,6 +35,8 @@ export const DEFAULT_LOCK_STALE_MS = 10 * 60 * 1000;
  * Options for {@link withAsyncFileLock}.
  */
 export interface AsyncFileLockOptions {
+  /** Fail on the first contention without waiting or breaking a stale lock. */
+  readonly noWait?: boolean;
   /** How long to wait for a contended lock before giving up (ms). */
   readonly timeoutMs: number;
   /** A lock older than this is treated as stale and broken (ms). */
@@ -217,6 +219,7 @@ export async function withAsyncFileLock<T>(
       // Only EEXIST from the wx-create is a lock-contention signal.
       // Errors from fn() (below) propagate directly without retry.
       if (!isEexistError(err)) throw err;
+      if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
       if (Date.now() > deadline) {
         throw lockDeadline();
       }

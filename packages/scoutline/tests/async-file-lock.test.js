@@ -10,7 +10,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { breakStaleLock, withAsyncFileLock } from "../dist/lib/async-file-lock.js";
+import { breakStaleLock, LockTimeoutError, withAsyncFileLock } from "../dist/lib/async-file-lock.js";
 import { executeProviderOperation } from "../dist/lib/execution.js";
 import { TimeoutError } from "../dist/lib/errors.js";
 
@@ -30,6 +30,35 @@ async function capture(fn) {
     return { ok: false, value: undefined, err };
   }
 }
+
+describe("opt-in no-wait acquisition", () => {
+  it("does not touch or wait on an existing stale lock", async (t) => {
+    const dir = await mkTmp(t, "try-lock-held");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "owner");
+    await fs.utimes(lock, new Date(0), new Date(0));
+    let invoked = false;
+    await assert.rejects(() => withAsyncFileLock(dir, "held", async () => {
+      invoked = true;
+    }, {
+      timeoutMs: 10000, staleMs: 1, timeoutLabel: "test", noWait: true,
+      setTimeout: () => { throw new Error("must not schedule a retry"); },
+    }), LockTimeoutError);
+    assert.equal(invoked, false);
+    assert.equal(await fs.readFile(lock, "utf8"), "owner");
+  });
+
+  it("runs and releases an uncontended lock", async (t) => {
+    const dir = await mkTmp(t, "try-lock-free");
+    const lock = path.join(dir, "free.lock");
+    const result = await withAsyncFileLock(dir, "free", async () => {
+      await fs.access(lock);
+      return "done";
+    }, { timeoutMs: 10000, staleMs: 600000, timeoutLabel: "test", noWait: true });
+    assert.equal(result, "done");
+    await assert.rejects(() => fs.access(lock), { code: "ENOENT" });
+  });
+});
 
 /** Shared displacement-race body for #46a and #48a: two acquirers, one lock. */
 async function displacementRace(t, lockName, timeoutLabel) {

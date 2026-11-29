@@ -199,6 +199,10 @@ if (sub === "tag") {
 }
 
 if (sub === "ls-remote") {
+  if (args[1] === "--get-url") {
+    process.stdout.write(process.env["GIT_CONFIG_VALUE_" + (Number(process.env.GIT_CONFIG_COUNT) - 1)] + "\\n");
+    process.exit(0);
+  }
   if (failOn === "ls-remote") fail("fatal: could not read from remote repository");
   const rawTarget = args[args.length - 2] || "";
   const target =
@@ -816,6 +820,46 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       assert.match(collision.stderr, /release probe remote is already configured/);
       assert.deepEqual(await readRepoFiles(fx.workDir), before);
       assert.deepEqual(await readCalls(fx.logPath), callsBefore);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a second URL rewrite before mutation when it would probe a different push destination", async () => {
+    const fx = await createRealGitFixture();
+    try {
+      const other = path.join(fx.baseDir, "other.git");
+      assert.equal((await runCmd("git", ["init", "--bare", other], { env: fx.env })).code, 0);
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "push", fx.bareDir, "HEAD:refs/tags/v0.25.0"], { env: fx.env })).code, 0);
+      await fs.writeFile(path.join(fx.workDir, "extra"), "new commit\n");
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "add", "extra"], { env: fx.env })).code, 0);
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "commit", "-m", "advance"], { env: fx.env })).code, 0);
+      for (const args of [
+        ["remote", "set-url", "origin", "alias:repo"],
+        ["config", `url.${fx.bareDir}.pushInsteadOf`, "alias:repo"],
+        ["config", `url.${other}.insteadOf`, fx.bareDir],
+      ]) {
+        const result = await runCmd("git", ["-C", fx.workDir, ...args], { env: fx.env });
+        assert.equal(result.code, 0, result.stderr);
+      }
+      const pushUrl = await runCmd("git", ["-C", fx.workDir, "remote", "get-url", "--push", "origin"], { env: fx.env });
+      assert.equal(pushUrl.stdout.trim(), fx.bareDir);
+      const wrongProbe = await runCmd("git", ["-C", fx.workDir, "-c", `remote.probe.url=${fx.bareDir}`, "ls-remote", "--tags", "probe", "refs/tags/v0.25.0"], { env: fx.env });
+      assert.equal(wrongProbe.code, 0, wrongProbe.stderr);
+      assert.equal(wrongProbe.stdout, "", "a second rewrite would query the empty other repository");
+      const pushDry = await runCmd("git", ["-C", fx.workDir, "push", "--dry-run", "origin", "HEAD:refs/tags/v0.25.0"], { env: fx.env });
+      assert.notEqual(pushDry.code, 0, "the actual push target already has a different tag");
+      assert.match(pushDry.stderr, /already exists/);
+      const before = await readRepoFiles(fx.workDir);
+      const head = (await runCmd("git", ["-C", fx.workDir, "rev-parse", "HEAD"], { env: fx.env })).stdout;
+      const result = await runCmd("bash", [path.join(fx.workDir, "scripts", "release.sh"), "0.25.0"], { cwd: fx.workDir, env: fx.env });
+      assert.equal(result.error, null);
+      assert.equal(result.signal, null);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /changes when resolved for the release probe/);
+      assert.deepEqual(await readRepoFiles(fx.workDir), before);
+      assert.equal((await runCmd("git", ["-C", fx.workDir, "rev-parse", "HEAD"], { env: fx.env })).stdout, head);
+      assert.deepEqual(await readCalls(fx.logPath), []);
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }

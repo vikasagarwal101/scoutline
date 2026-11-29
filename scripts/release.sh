@@ -112,6 +112,13 @@ while IFS= read -r PUSH_URL; do
     export "GIT_CONFIG_COUNT=$((PROBE_INDEX + 1))"
     export "GIT_CONFIG_KEY_$PROBE_INDEX=remote.__scoutline_push_probe.url"
     export "GIT_CONFIG_VALUE_$PROBE_INDEX=$PUSH_URL"
+    # get-url --push has already expanded rewrites. A second insteadOf
+    # rewrite on the probe would inspect a different repository.
+    PROBE_URL="$(git -C "$ROOT" ls-remote --get-url __scoutline_push_probe 2>/dev/null)" || exit 1
+    [ "$PROBE_URL" = "$PUSH_URL" ] || {
+      echo "push destination #$PUSH_IDX changes when resolved for the release probe" >&2
+      exit 1
+    }
     git -C "$ROOT" ls-remote --tags __scoutline_push_probe "refs/tags/v$VERSION" 2>/dev/null
   )" || {
     echo "failed to query remote tags on origin (push destination #$PUSH_IDX)" >&2

@@ -7,8 +7,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as path from "node:path";
 import { tmpdir } from "node:os";
@@ -24,13 +24,37 @@ function makeSmokeTempDir(prefix) {
 }
 
 describe("scoutline executable smoke", () => {
+  it("keeps load-failure fixtures isolated from a temp root's dist and path spelling", () => {
+    const root = makeSmokeTempDir("scoutline-smoke-parent-");
+    try {
+      const dist = path.join(root, "dist");
+      mkdirSync(dist);
+      writeFileSync(path.join(dist, "package.json"), '{"type":"module"}');
+      writeFileSync(path.join(dist, "index.js"), "export async function main() { return 0; }");
+      writeFileSync(path.join(dist, "node-command-invocation-adapter.js"),
+        "export function createNodeCommandInvocationAdapter() { return { setExitCode() {} }; }");
+      for (const tempRoot of [root, `${root}/.`]) {
+        const env = { ...process.env, TMPDIR: tempRoot };
+        delete env.NODE_TEST_CONTEXT;
+        const result = spawnSync(process.execPath,
+          ["--test", "--test-name-pattern=load failure", fileURLToPath(import.meta.url)],
+          { env, encoding: "utf8" });
+        assert.ifError(result.error);
+        assert.match(result.stdout, /tests 2/);
+        assert.strictEqual(result.status, 0, `TMPDIR=${tempRoot}\n${result.stdout}\n${result.stderr}`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("creates unique fixture directories under the configured temp root", () => {
     const first = makeSmokeTempDir("scoutline-smoke-test-");
     let second;
     try {
       second = makeSmokeTempDir("scoutline-smoke-test-");
-      assert.strictEqual(path.dirname(first), tmpdir());
-      assert.strictEqual(path.dirname(second), tmpdir());
+      assert.strictEqual(path.resolve(path.dirname(first)), path.resolve(tmpdir()));
+      assert.strictEqual(path.resolve(path.dirname(second)), path.resolve(tmpdir()));
       assert.notStrictEqual(first, second);
     } finally {
       rmSync(first, { recursive: true, force: true });
@@ -49,9 +73,10 @@ describe("scoutline executable smoke", () => {
     // Copy the bin to a temp dir where ../dist/index.js does not exist,
     // so the dynamic import fails and the catch handler fires.
     const tmpDir = makeSmokeTempDir("scoutline-load-test-");
-    const tmpBin = path.join(tmpDir, "scoutline.js");
+    const tmpBin = path.join(tmpDir, "bin", "scoutline.js");
     try {
-      assert.strictEqual(path.dirname(tmpDir), tmpdir());
+      assert.strictEqual(path.resolve(path.dirname(tmpDir)), path.resolve(tmpdir()));
+      mkdirSync(path.dirname(tmpBin));
       copyFileSync(CLI_PATH, tmpBin);
       const result = await new Promise((resolve, reject) => {
         const proc = spawn(process.execPath, [tmpBin, "--help"], {
@@ -81,12 +106,13 @@ describe("scoutline executable smoke", () => {
     // The dynamic import failure must surface a structured LOAD_ERROR
     // envelope whose `error` field is free of the credential material.
     const tmpDir = makeSmokeTempDir("scoutline-load-redact-");
-    const tmpBin = path.join(tmpDir, "scoutline.js");
+    const tmpBin = path.join(tmpDir, "bin", "scoutline.js");
     const secret = "smoke-load-secret-XYZ";
     const secretAlias = "smoke-load-secret-alias-UVW";
     const secretM = "smoke-load-secret-minimax-AAA";
     try {
-      assert.strictEqual(path.dirname(tmpDir), tmpdir());
+      assert.strictEqual(path.resolve(path.dirname(tmpDir)), path.resolve(tmpdir()));
+      mkdirSync(path.dirname(tmpBin));
       copyFileSync(CLI_PATH, tmpBin);
       const result = await new Promise((resolve, reject) => {
         const proc = spawn(process.execPath, [tmpBin, "--help"], {

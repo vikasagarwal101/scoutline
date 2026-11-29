@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { main } from "../dist/index.js";
+import { createDefaultQuotaStore } from "../dist/lib/quota-store.js";
+import { BUILT_IN_PROVIDER_DESCRIPTORS } from "../dist/providers/registry.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 
 async function run(args) {
@@ -37,6 +42,56 @@ for (const flag of ["--output-format", "-O"]) {
     assert.equal(result.writes, 0);
   });
 }
+
+test("reported quota sequence rejects before synthetic Brave transport or state writes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "scoutline-396-quota-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const originalDescriptors = BUILT_IN_PROVIDER_DESCRIPTORS.slice();
+  const originalConfigDir = process.env.SCOUTLINE_CONFIG_DIR;
+  process.env.SCOUTLINE_CONFIG_DIR = root;
+  t.after(() => {
+    BUILT_IN_PROVIDER_DESCRIPTORS.splice(0, Infinity, ...originalDescriptors);
+    if (originalConfigDir === undefined) delete process.env.SCOUTLINE_CONFIG_DIR;
+    else process.env.SCOUTLINE_CONFIG_DIR = originalConfigDir;
+  });
+  for (const flag of ["--output-format", "-O", null]) {
+    const configRoot = join(root, flag ?? "positive");
+    await mkdir(configRoot);
+    process.env.SCOUTLINE_CONFIG_DIR = configRoot;
+    const statePath = join(configRoot, "state.json");
+    let requests = 0, stdout = "", stderr = "";
+    const descriptor = {
+      id: "brave", isConfigured: () => true, capabilities: () => new Set(["quota"]),
+      create: () => ({ quota: { async invoke() {
+        requests++;
+        return { provider: "brave", status: "ok", categories: [{ name: "search", unit: "requests", current: { used: 1, limit: 10 } }] };
+      } } }),
+    };
+    BUILT_IN_PROVIDER_DESCRIPTORS.splice(0, Infinity, descriptor);
+    const invocation = {
+      stdoutIsTTY: false, stdinIsTTY: false, environmentOutputMode: "data",
+      readStdin: async () => "", writeStdout: (s) => { stdout += s; },
+      writeStderr: (s) => { stderr += s; }, runQuietly: async (fn) => fn(), setExitCode() {},
+    };
+    const args = ["quota", "--provider", "brave", ...(flag ? [flag, "--raw"] : []), "--output-format", "data"];
+    const code = await main(args, { invocation,
+      env: { BRAVE_API_KEY: "synthetic-brave-key", SCOUTLINE_CONFIG_DIR: configRoot },
+      quotaStore: createDefaultQuotaStore({ filePath: statePath }), agentRegistrationCheck: async () => {},
+    });
+    if (flag) {
+      assert.equal(code, 1, stderr);
+      assert.equal(stdout, "");
+      assert.equal(JSON.parse(stderr).code, "VALIDATION_ERROR");
+      assert.match(JSON.parse(stderr).error, /requires a value/);
+      assert.equal(requests, 0);
+      await assert.rejects(stat(statePath), { code: "ENOENT" });
+    } else {
+      assert.equal(code, 0, stderr);
+      assert.ok(requests > 0);
+      assert.ok(JSON.parse(await readFile(statePath, "utf8")).quota.brave);
+    }
+  }
+});
 
 test("valid space, equals, and repeated formats retain precedence", async () => {
   for (const args of [

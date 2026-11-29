@@ -48,6 +48,7 @@ import {
     listSnapshots,
     readSnapshot,
     appendChangeLog,
+    publishWatchCapture,
     readChangeLog,
     WATCH_REGISTRY_FILENAME,
 } from "../dist/lib/watch-store.js";
@@ -932,3 +933,22 @@ async function withHeldTargetLock(root, id) {
         await fs.unlink(lockPath).catch(() => {});
     };
 }
+
+
+describe("watch capture publication validation", () => {
+    it("rejects an unknown log kind before staging or writing evidence", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/", now: NOW_1, randomBytes: byteStream(3) });
+            await assert.rejects(
+                publishWatchCapture(root, target.id,
+                    { body: new Uint8Array([1]), now: NOW_1 },
+                    { at: NOW_1, kind: "not-a-kind", exit: 0, gen: 1 },
+                    { schemaVersion: 1, target: target.name, gen: 1, result: "not-a-kind", nowAt: NOW_1.toISOString() }),
+                ValidationError,
+            );
+            assert.deepEqual(await listSnapshots(root, target.id), []);
+            assert.deepEqual(await readChangeLog(root, target.id), []);
+            await assert.rejects(fs.access(path.join(root, target.id, "pending-capture.json")), { code: "ENOENT" });
+        });
+    });
+});

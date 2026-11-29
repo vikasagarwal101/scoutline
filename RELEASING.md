@@ -2,11 +2,11 @@
 
 This project uses manual releases with Git tags and release notes derived from CHANGELOG.md.
 
-**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise every gate without shipping). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — the CHANGELOG retitle, non-empty release notes, tag placement, and registry propagation. The manual checklist remains as the reference for what it does.
+**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise every gate without shipping). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, non-empty release notes, tag placement, and registry propagation. The manual checklist remains as the reference for what it does.
 
 ## Checklist
 
-1. Make sure the working tree is clean.
+1. Make sure you are on `main`, the working tree is clean, and tag `vX.Y.Z` does not already exist locally or on `origin`.
 2. Update `CHANGELOG.md` with the new version and date (retitled from the shared `## [Unreleased]` section).
 3. Build and test the CLI (tests import `dist/` — build before test):
 
@@ -23,10 +23,10 @@ npm run test:offline   # publish gate
 git tag vX.Y.Z
 ```
 
-5. Push the branch and tag together:
+5. Push the branch and tag together (`git tag vX.Y.Z` creates a lightweight tag, which `--follow-tags` skips, so name both refs explicitly):
 
 ```bash
-git push --follow-tags origin main
+git push --atomic origin main refs/tags/vX.Y.Z
 ```
 
 6. Create a GitHub Release and paste the matching CHANGELOG section as release notes:

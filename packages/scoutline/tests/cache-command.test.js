@@ -909,14 +909,9 @@ describe("CLI: scoutline cache prune (Ticket 5)", () => {
     assert.strictEqual(stderr.trim(), JSON.stringify(err), "envelope is compact data mode");
   });
 
-  it("binds a mode flag shadowing --output-format's value exactly like extractGlobalOptions", async () => {
-    // Review P3 (round 3): `--output-format --pretty-output` binds the
-    // follower as the (invalid) format value in extractGlobalOptions, so
-    // the best-effort re-derivation must consume it the same way instead
-    // of rescuing it as the --pretty-output flag; the invalid value then
-    // drops through the lenient resolver to the deterministic compact
-    // fallback rather than diverging from the normal path's read of the
-    // same tokens.
+  it("keeps the compact fallback when a mode flag follows a valueless --output-format", async () => {
+    // Extraction rejects the missing value; best-effort formatting retains
+    // its existing consumption and falls back to compact data mode.
     const { stdout, stderr, code } = await runProcess(
       ["cache", "prune", "--output-format", "--pretty-output", "--provider"],
       { env: BASE_ENV },
@@ -926,7 +921,7 @@ describe("CLI: scoutline cache prune (Ticket 5)", () => {
     const err = JSON.parse(stderr);
     assert.strictEqual(err.success, false);
     assert.strictEqual(err.code, "VALIDATION_ERROR");
-    assert.ok(/--provider requires a value/.test(err.error), `error: ${err.error}`);
+    assert.ok(/--output-format requires a value/.test(err.error), `error: ${err.error}`);
     assert.strictEqual(stderr.trim(), JSON.stringify(err), "envelope is compact data mode");
   });
 

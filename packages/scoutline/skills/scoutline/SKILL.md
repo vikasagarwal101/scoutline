@@ -414,6 +414,12 @@ billable searches + up to K reads (default `--sources` 5).
 
 Sources surfaced but unread land in `coverage.unread` with a reason code
 (`no-reader-supplier`, `reader-failed:<code>`) — never silently dropped.
+On a fan-out, `coverage.arms` records each planned arm in plan order:
+`ok` with the rows it returned before fusion, or `dropped` with a closed
+reason code. A dropped arm is a partial success (exit 0) only while
+another arm succeeded; if every arm fails, the run fails. stdout and
+the saved pack disclose the drop, `coverage.armsUsed` stays the planned
+count, so check `arms` to learn whether the search grid was degraded.
 `--max-chars` is the output budget: passages trim first, late sources
 drop; the full untrimmed pack is saved and recoverable via
 `scoutline history show <ref>` (the `compaction {budget, ref}` stamp

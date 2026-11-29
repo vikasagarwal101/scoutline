@@ -957,6 +957,14 @@ export interface FanoutExecutionOptions {
   readonly fusionMode: FusionMode;
   readonly dependencies: FanoutExecutionDependencies;
   readonly secrets?: string[];
+  /**
+   * #354: opt-in observer for the settled per-arm outcomes. Called ONCE
+   * after the arms settle (and only when at least one succeeded), with one
+   * {@link FanoutArmOutcome} per planned arm in plan order — the same
+   * partition the notices and the merge are built from. Omitted (the
+   * `search` command) → the executor does nothing extra.
+   */
+  readonly onArmOutcomes?: (outcomes: readonly FanoutArmOutcome[]) => void;
 }
 
 interface FanoutArmSuccess {
@@ -964,6 +972,16 @@ interface FanoutArmSuccess {
   /** One FormattedResult[] per sub-query (DESIGN D3's grid column). */
   readonly results: FormattedResult[][];
 }
+
+/**
+ * One PLANNED arm's settled outcome (#354), reported to an opt-in observer
+ * in plan order. `ok` counts the rows the arm returned BEFORE fusion (0 =
+ * it settled empty); `dropped` carries whatever the arm threw for the
+ * observer to classify — the executor itself never puts it in a result.
+ */
+export type FanoutArmOutcome =
+  | { readonly arm: ProviderId; readonly status: "ok"; readonly results: number }
+  | { readonly arm: ProviderId; readonly status: "dropped"; readonly error: unknown };
 
 /**
  * Run a single arm: create the adapter, run one executeSearch PER
@@ -1123,6 +1141,23 @@ export async function executeFanoutPlan(
     if (last) throw last.error;
     throw new Error(
       "Fan-out produced no successes and no failures; plan was empty after filtering.",
+    );
+  }
+
+  // #354: the settled partition IS the arm assessment. An opt-in observer
+  // gets it ONCE — one row per PLANNED arm, in plan order — the same truth
+  // the notices above and the grid below were built from.
+  if (options.onArmOutcomes !== undefined) {
+    options.onArmOutcomes(
+      settled.map((entry, index): FanoutArmOutcome =>
+        entry.status === "fulfilled"
+          ? {
+              arm: arms[index]!,
+              status: "ok",
+              results: entry.value.results.reduce((total, list) => total + list.length, 0),
+            }
+          : { arm: arms[index]!, status: "dropped", error: entry.reason },
+      ),
     );
   }
 

@@ -26,7 +26,7 @@
  */
 
 import { STOPWORDS, tokenizeTerms } from "./context-file.js";
-import { normalizeTerms, splitWindows } from "./investigate-extract.js";
+import { compileWholeWordPattern, normalizeTerms, splitWindows } from "./investigate-extract.js";
 import type { EvidenceSource } from "../capabilities/investigation.js";
 
 // ---------------------------------------------------------------------------
@@ -116,7 +116,7 @@ export const NEGATION_CUES: readonly string[] = Object.freeze([
   "seldom",
 ]);
 
-const CUE_LITERALS: readonly string[] = NEGATION_CUES;
+const CUE_PATTERNS = NEGATION_CUES.map(compileWholeWordPattern);
 
 // ---------------------------------------------------------------------------
 // Claim↔evidence matching
@@ -152,30 +152,6 @@ export interface MatchClaimsArgs {
   readonly sources: readonly EvidenceSource[];
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Compare NFC copies only. ASCII terms keep the boundary guard
- * (letters, numbers, marks and underscore). Non-ASCII terms match as
- * substrings: unspaced scripts (CJK) have no word separators, so the
- * boundary class can never fire between letters (issue #271).
- */
-function containsWholeWord(content: string, term: string): boolean {
-  content = content.normalize("NFC");
-  term = term.normalize("NFC");
-  const asciiTerm = /^[\x00-\x7f]*$/.test(term);
-  const body = escapeRegExp(term);
-  const re = new RegExp(
-    asciiTerm
-      ? `(^|[^\\p{L}\\p{N}\\p{M}_])${body}(?:[^\\p{L}\\p{N}\\p{M}_]|$)`
-      : body,
-    "iu",
-  );
-  return re.test(content);
-}
-
 /**
  * Claim terms: lowercase tokens via the shared Unicode tokenizer
  * (issue #271, apostrophe grammar — ASCII behavior byte-identical),
@@ -196,21 +172,24 @@ export function claimTerms(claim: string): string[] {
  * = no matches).
  */
 export function matchClaimsToEvidence({ statement, claims, sources }: MatchClaimsArgs): VerifyBlock {
+  const passages = sources.flatMap((source, sourceIndex) =>
+    source.passages.map(({ quote }, passageIndex) => ({
+      quote,
+      normalizedQuote: quote.normalize("NFC"),
+      sourceIndex,
+      passageIndex,
+    })),
+  );
   const rows: ClaimRow[] = claims.map((text) => {
-    const terms = claimTerms(text);
+    const patterns = claimTerms(text).map(compileWholeWordPattern);
     const evidence: ClaimEvidencePointer[] = [];
     let cueBearers = 0;
-    sources.forEach((source, sourceIndex) => {
-      source.passages.forEach((passage, passageIndex) => {
-        const matched = terms.some((term) => containsWholeWord(passage.quote, term));
-        if (!matched) return;
-        evidence.push({ sourceIndex, passageIndex });
-        const carriesCue = CUE_LITERALS.some((cue) =>
-          containsWholeWord(passage.quote.toLowerCase(), cue),
-        );
-        if (carriesCue) cueBearers += 1;
-      });
-    });
+    for (const { quote, normalizedQuote, sourceIndex, passageIndex } of passages) {
+      if (!patterns.some((pattern) => pattern.test(normalizedQuote))) continue;
+      evidence.push({ sourceIndex, passageIndex });
+      const cueText = quote.toLowerCase().normalize("NFC");
+      if (CUE_PATTERNS.some((pattern) => pattern.test(cueText))) cueBearers += 1;
+    }
     const verdict: ClaimVerdict =
       evidence.length === 0 ? "unresolved" : cueBearers > 0 ? "contradicted" : "corroborated";
     return { text, verdict, negationCues: cueBearers, evidence };

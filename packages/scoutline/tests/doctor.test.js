@@ -1093,7 +1093,7 @@ describe("createDefaultVerificationPromoter (config-store, T3b)", () => {
         { filePath },
       );
       const promoter = createDefaultVerificationPromoter({ filePath });
-      await promoter.promote("zai", 5_000);
+      await promoter.promote("zai", 5_000, "key");
       const { readConfig } = await import("../dist/lib/config-store.js");
       const updated = await readConfig({ filePath });
       assert.strictEqual(updated.providers.zai.verification.status, "verified");
@@ -1120,7 +1120,7 @@ describe("createDefaultVerificationPromoter (config-store, T3b)", () => {
         { filePath },
       );
       const promoter = createDefaultVerificationPromoter({ filePath });
-      await promoter.promote("zai", 10_000);
+      await promoter.promote("zai", 10_000, "key");
       const updated = await readConfig({ filePath });
       // Unchanged.
       assert.strictEqual(updated.providers.zai.verification.checkedAt, 9_000);
@@ -1134,7 +1134,7 @@ describe("createDefaultVerificationPromoter (config-store, T3b)", () => {
       const filePath = path.join(dir, "config.json");
       await writeConfig({ version: 1, providers: { zai: { apiKey: "key" } } }, { filePath });
       const promoter = createDefaultVerificationPromoter({ filePath });
-      await promoter.promote("zai", 7_000);
+      await promoter.promote("zai", 7_000, "key");
       const updated = await readConfig({ filePath });
       assert.strictEqual(updated.providers.zai.verification, undefined);
     });
@@ -1146,7 +1146,7 @@ describe("createDefaultVerificationPromoter (config-store, T3b)", () => {
       const filePath = path.join(dir, "config.json");
       const promoter = createDefaultVerificationPromoter({ filePath });
       // Must not throw.
-      await promoter.promote("zai", 1);
+      await promoter.promote("zai", 1, "key");
       // No file created.
       const fs2 = await import("node:fs/promises");
       await assert.rejects(fs2.readFile(filePath, "utf8"));

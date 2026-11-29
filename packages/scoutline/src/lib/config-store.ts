@@ -591,6 +591,14 @@ export async function writeConfig(
   config: ScoutlineConfig,
   options: WriteConfigOptions = {},
 ): Promise<void> {
+  return serializeConfigWrite(options, () => writeConfigUnlocked(config, options));
+}
+
+// Caller must hold the config-write lock.
+async function writeConfigUnlocked(
+  config: ScoutlineConfig,
+  options: WriteConfigOptions,
+): Promise<void> {
   const parsed = parseConfig(JSON.stringify(config));
   const onWarning =
     options.onWarning ??
@@ -1024,6 +1032,7 @@ async function serializeConfigWrite<T>(
       },
     );
   } catch (error) {
+    if (isTestIsolationViolation(error)) throw error;
     if (typeof error === "object" && error !== null && raisedByRun.has(error)) {
       throw error;
     }
@@ -1189,7 +1198,7 @@ export async function setConfigValue(
         "This is an internal invariant failure; please report it.",
       );
     }
-    await writeConfig(reparsed.config, options);
+    await writeConfigUnlocked(reparsed.config, options);
     return reparsed.config;
   });
 }
@@ -1293,7 +1302,7 @@ export async function unsetConfigValue(
         'Run "scoutline config --help" for the settable keys.',
       );
     }
-    await writeConfig(next, options);
+    await writeConfigUnlocked(next, options);
     return next;
   });
 }
@@ -1414,7 +1423,7 @@ export function resolveEnvFromConfig(
  *     stays unaffected).
  */
 export interface VerificationPromotionStore {
-  promote(providerId: ProviderId, checkedAt: number): Promise<void>;
+  promote(providerId: ProviderId, checkedAt: number, probedKey?: string): Promise<void>;
 }
 
 /**
@@ -1423,30 +1432,33 @@ export interface VerificationPromotionStore {
  * `unverified` to `verified`, and rewrites the file atomically. A
  * record that is absent, has no verification field, or is already
  * `verified` is a no-op (no write, no error). The read-modify-write is
- * not cross-process locked; Doctor is a single-shot CLI command and the
- * atomic rename keeps the final state crash-safe against partial writes.
+ * serialized with other config publications; the credential must still
+ * match the key used by the successful probe.
  */
 export function createDefaultVerificationPromoter(
   options: WriteConfigOptions = {},
 ): VerificationPromotionStore {
   return {
-    async promote(providerId, checkedAt) {
-      const inspection = await inspectConfig(options);
-      if (inspection.status !== "valid") return;
-      const existing = inspection.config.providers[providerId];
-      if (!existing || !existing.verification) return;
-      if (existing.verification.status === "verified") return;
-      const updated: ScoutlineConfig = {
-        ...inspection.config,
-        providers: {
-          ...inspection.config.providers,
-          [providerId]: {
-            ...existing,
-            verification: { status: "verified", checkedAt },
+    async promote(providerId, checkedAt, probedKey) {
+      if (!probedKey) return;
+      return serializeConfigWrite(options, async () => {
+        const inspection = await inspectConfig(options);
+        if (inspection.status !== "valid") return;
+        const existing = inspection.config.providers[providerId];
+        if (!existing || existing.apiKey !== probedKey || !existing.verification) return;
+        if (existing.verification.status === "verified") return;
+        const updated: ScoutlineConfig = {
+          ...inspection.config,
+          providers: {
+            ...inspection.config.providers,
+            [providerId]: {
+              ...existing,
+              verification: { status: "verified", checkedAt },
+            },
           },
-        },
-      };
-      await writeConfig(updated, options);
+        };
+        await writeConfigUnlocked(updated, options);
+      });
     },
   };
 }
@@ -1486,20 +1498,22 @@ export interface HintShownStore {
 export function createDefaultHintShownStore(options: WriteConfigOptions = {}): HintShownStore {
   return {
     async setHintShown() {
-      const inspection = await inspectConfig(options);
-      if (inspection.status === "corrupt") return;
-      if (inspection.status === "valid") {
-        if (inspection.config.hintShown === true) return;
-        const updated: ScoutlineConfig = {
-          ...inspection.config,
-          hintShown: true,
-        };
-        await writeConfig(updated, options);
-        return;
-      }
-      // Absent — create a minimal config carrying just the marker so the
-      // hint does not repeat. This is the common env-only-install case.
-      await writeConfig({ version: CONFIG_VERSION, providers: {}, hintShown: true }, options);
+      return serializeConfigWrite(options, async () => {
+        const inspection = await inspectConfig(options);
+        if (inspection.status === "corrupt") return;
+        if (inspection.status === "valid") {
+          if (inspection.config.hintShown === true) return;
+          const updated: ScoutlineConfig = {
+            ...inspection.config,
+            hintShown: true,
+          };
+          await writeConfigUnlocked(updated, options);
+          return;
+        }
+        // Absent — create a minimal config carrying just the marker so the
+        // hint does not repeat. This is the common env-only-install case.
+        await writeConfigUnlocked({ version: CONFIG_VERSION, providers: {}, hintShown: true }, options);
+      });
     },
   };
 }

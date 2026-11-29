@@ -3877,9 +3877,10 @@ async function handleDoctor(
             verificationPromoter: deps.verificationPromoter,
             now: deps.now ?? Date.now,
             onPromotionError: (providerId, error) => {
-              const message = error instanceof Error ? error.message : String(error);
+              const rawMessage = error instanceof Error ? error.message : String(error);
+              const message = redactSecrets(rawMessage, deps.secrets);
               deps.invocation.writeStderr(
-                `scoutline: verification promotion failed for "${providerId}": ${message}\n`,
+                `scoutline: verification promotion failed for "${providerId}": ${String(message)}\n`,
               );
             },
             // PB-T5: thread the snapshot + verification records through
@@ -6665,7 +6666,7 @@ export interface MainDependencies {
    * double so Doctor's promotion assertions stay hermetic. When
    * omitted, the production promoter is constructed at dispatch time.
    *
-   * Doctor calls `promote(providerId, checkedAt)` after a successful
+   * Doctor calls `promote(providerId, checkedAt, probedKey)` after a successful
    * probe to flip the matching record from `unverified` to `verified`.
    * Best-effort: a write failure is isolated and never turns a
    * successful probe into a Doctor failure.
@@ -7336,14 +7337,14 @@ export async function main(
     scienceRandom,
     researchRegisterInterrupt: dependencies.researchRegisterInterrupt,
     // Promoter wiring (T3b). When the caller explicitly injects a
-    // promoter, use it (tests assert behavior this way). Otherwise, in
+    // promoter, use it unless --isolated is set. Otherwise, in
     // PRODUCTION (no injected config reader), construct the default
     // real-file promoter. When a test injects `loadScoutlineConfig`
     // (hermetic in-memory config), promotion is DISABLED so the
     // default promoter never reaches the user's real
     // ~/.scoutline/config.json during a test run.
     verificationPromoter:
-      dependencies.verificationPromoter ??
+      isolated ? undefined : dependencies.verificationPromoter ??
       (loadScoutlineConfig ? undefined : createDefaultVerificationPromoter()),
     // PB-T2: thread the production consumption sink through. `consume`
     // is constructed once in `main` (below) and shared by every

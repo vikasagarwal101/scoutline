@@ -26,7 +26,7 @@
 
 ### Fixed
 
-- **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status.
+- **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
 - **Isolated quota probes (#324):** `scoutline quota --isolated` still created or rewrote the shared quota snapshot when a provider's snapshot was missing or stale, because the live probe's write-through used the store the dispatcher handed the handler. Under the flag the handler now gets no production store: the probe still runs and its row is returned unchanged, and only the write is skipped. Runs without the flag, including the env-only `SCOUTLINE_ISOLATED=1` mode, are unchanged.
 

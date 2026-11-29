@@ -3,11 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const root = resolve(import.meta.dirname, '..');
 const preload = join(root, 'tests/helpers/tools-vision-http.mjs');
 const vision = join(root, 'tests/helpers/tools-vision-child.mjs');
+
+test('synthetic transport rejects unexpected paths on the MCP host', () => {
+  const result = spawnSync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e',
+    "await fetch('https://api.z.ai/api/mcp/unexpected/mcp').then(() => process.exit(1), () => {});",
+  ], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
 
 async function probe(args, extra = {}) {
   const home = mkdtempSync(join(tmpdir(), 'tools-vision-'));

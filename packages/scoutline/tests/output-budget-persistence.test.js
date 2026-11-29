@@ -244,6 +244,27 @@ describe("PR #103 fix-round — corrupt-log notice propagation", () => {
 });
 
 describe("PR #103 R2 — requestId collision retry", () => {
+  it("reports the occupied ID when cross-format retries are exhausted", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const constantBytes = (size) => new Uint8Array(size).fill(1);
+      const occupied = newRequestId(NOW, constantBytes);
+      await fs.writeFile(path.join(dir, `${occupied}.md`), "legacy master");
+      await assert.rejects(
+        () => persistCompaction(makeEnvelope(1), { budget: 5, note: "floor" }, META,
+          { ...persistenceOptions(dir), randomBytes: constantBytes }),
+        (error) => {
+          assert.equal(error.code, "FILE_ERROR");
+          assert.match(error.message, /request ID/i);
+          assert.ok(error.message.includes(occupied));
+          assert.doesNotMatch(error.message, /overwrite|\.json/);
+          assert.match(error.help, /retry.*fresh request ID/i);
+          return true;
+        },
+      );
+      assert.equal(await fs.readFile(path.join(dir, `${occupied}.md`), "utf8"), "legacy master");
+      assert.deepEqual(await fs.readdir(dir), [`${occupied}.md`]);
+    });
+  });
   it("reserves an orphan markdown master's ID before publishing JSON", async (t) => {
     await withTempDir(t, async (dir) => {
       const occupied = newRequestId(NOW, byteStream(5));

@@ -627,8 +627,8 @@ export async function writeArtifactWithLogEntry(
   const target = path.join(dir, `${requestId}.${extension}`);
   const refuse = (): FileError =>
     new ArtifactIdCollisionError(
-      `Refusing to overwrite existing artifact: ${target}`,
-      "Pass --save-force to overwrite the existing artifact.",
+      `Refusing to reuse existing artifact request ID: ${requestId}`,
+      "Retry the command to generate a fresh request ID.",
     );
   let notice: string | undefined;
   await withAsyncFileLock(

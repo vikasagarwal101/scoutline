@@ -6877,8 +6877,42 @@ export async function main(
   // boolean key.
   const normalizedArgs = normalizeEqualsFormFlags(args);
   let extracted: ReturnType<typeof extractGlobalOptions>;
+  let initAlignedRest: string[];
   try {
     extracted = extractGlobalOptions(normalizedArgs);
+    // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
+    // deriving `init` command admission, help precedence, validation, and
+    // reversal so:
+    //   1. A detached value (e.g. `--output-format --unregister=init`) cannot
+    //      masquerade as the `init` command.
+    //   2. Attached help-like text (`--unregister=--help`, `--unregister=-h`)
+    //      and dash-prefixed values (`--unregister=-1`) keep their
+    //      attached-value boundary rather than acting as synthetic
+    //      `--help`/`-1` flags.
+    //   3. Top-level `--help`/`-h`/`--version`/`-v` short-circuits stay
+    //      untouched, and any error thrown by the aligned extraction shares
+    //      this formatted error boundary rather than escaping `main()`.
+    const hasValuedEqualsUnregisterInArgs = args.some(
+      (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
+    );
+    const firstRest = extracted.rest[0];
+    const buildArgsForInit = () =>
+      args.flatMap((arg) =>
+        arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+          ? [arg]
+          : normalizeEqualsFormFlags([arg]),
+      );
+    if (hasValuedEqualsUnregisterInArgs && firstRest === "init") {
+      initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+    } else if (hasValuedEqualsUnregisterInArgs && extracted.rest.includes("init")) {
+      try {
+        initAlignedRest = extractGlobalOptions(buildArgsForInit()).rest;
+      } catch {
+        initAlignedRest = extracted.rest;
+      }
+    } else {
+      initAlignedRest = extracted.rest;
+    }
   } catch (error) {
     invocation.writeStderr(
       formatErrorOutput(error, bestEffortOutputMode(normalizedArgs, invocation), envSecrets),
@@ -6976,21 +7010,24 @@ export async function main(
     return getErrorExitCode(error);
   }
 
+  const effectiveRest =
+    rest[0] === "init" || initAlignedRest[0] === "init" ? initAlignedRest : rest;
+
   // Credential-free commands: --help / --version short-circuit before any
   // config-file load so a corrupt or unreadable config.json never blocks
   // them (T2a — command classification).
-  if (rest.length === 0 || rest[0] === "--help" || rest[0] === "-h") {
+  if (effectiveRest.length === 0 || effectiveRest[0] === "--help" || effectiveRest[0] === "-h") {
     invocation.writeStdout(MAIN_HELP);
     return 0;
   }
 
-  if (rest[0] === "--version" || rest[0] === "-v") {
+  if (effectiveRest[0] === "--version" || effectiveRest[0] === "-v") {
     invocation.writeStdout(VERSION);
     return 0;
   }
 
-  const command = rest[0] ?? "";
-  const commandArgs = rest.slice(1);
+  const command = effectiveRest[0] ?? "";
+  const commandArgs = effectiveRest.slice(1);
 
   // Experimental lane flags must not turn documentation into input parsing,
   // record work or a paid investigation. Keep plain-mode flag precedence intact.
@@ -7078,7 +7115,12 @@ export async function main(
   // any disk or network work (the agent-registration check below), so a
   // doomed run costs nothing. Bare `--help`/`--version` already
   // returned above.
-  if (!isCommandHelpInvocation(commandArgs)) {
+  // Hoisted above the pre-dispatch gates, save guards, and credential-free
+  // short-circuits: a command-help invocation (`<cmd> --help`) is
+  // documentation, not a run, so pre-dispatch gates and save guards must
+  // not refuse it. The credentialed section below reuses this binding.
+  const isHelpInvocation = isCommandHelpInvocation(commandArgs);
+  if (!isHelpInvocation) {
     try {
       validateEnvDoors(env, command, provider);
     } catch (error) {
@@ -7094,7 +7136,8 @@ export async function main(
   // with the batch-style error. The lenient default (unset/empty env)
   // stays byte-identical — unknown flags are accepted and dropped.
   if (typeof env.SCOUTLINE_STRICT_FLAGS === "string" && env.SCOUTLINE_STRICT_FLAGS.length > 0) {
-    const unknownFlag = findUnknownStrictFlag(command, commandArgs);
+    const strictCommandArgs = command === "init" ? normalizeEqualsFormFlags(commandArgs) : commandArgs;
+    const unknownFlag = findUnknownStrictFlag(command, strictCommandArgs);
     if (unknownFlag !== undefined) {
       invocation.writeStderr(
         formatErrorOutput(
@@ -7107,6 +7150,30 @@ export async function main(
         ),
       );
       return 1;
+    }
+  }
+
+  // #358: `init --unregister` is a bare switch. Reject valued `--unregister`
+  // spellings (`--unregister=false`, `--unregister false`, `--unregister=-1`,
+  // `--unregister=--help`, or any nonempty value, including when followed by
+  // a bare `--unregister` that would mask it under last-value parsing)
+  // BEFORE any lazy registration refresh, reversal, or wizard prompt. Check
+  // preserved equals-form tokens too so dash-prefixed values cannot hide as
+  // separate flags after #263 normalization. Genuine explicit help
+  // precedence (`isHelpInvocation`) and the #263 empty-equals (`--unregister=`)
+  // valueless normalization stay intact.
+  if (command === "init" && !isHelpInvocation) {
+    const hasValuedEqualsToken = commandArgs.some(
+      (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
+    );
+    const unregisterValues = collectLongFlagValues(commandArgs, "unregister");
+    if (hasValuedEqualsToken || unregisterValues.some((value) => value !== true)) {
+      const error = new ValidationError(
+        "--unregister is a boolean flag and takes no value",
+        "Pass the bare --unregister switch to reverse agent registration, or omit it.",
+      );
+      invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
+      return getErrorExitCode(error);
     }
   }
 
@@ -7133,12 +7200,6 @@ export async function main(
       } (command continues)\n`,
     );
   }
-  // Hoisted above the save guards and the credential-free short-circuits:
-  // a command-help invocation (`<cmd> --help`) is documentation, not a
-  // run, so the pre-dispatch save guards must not refuse it even when the
-  // `--save` export target already exists. The credentialed section below
-  // reuses this binding.
-  const isHelpInvocation = isCommandHelpInvocation(commandArgs);
 
   // ADR-0007 D5 — rejection matrix, fired at parse time before any
   // dispatch: a command without an Output Budget ladder that carries

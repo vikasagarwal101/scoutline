@@ -40,6 +40,7 @@ test("compiled clear waits for a staged response while writers and prune contend
   try {
     const first = run(env, ["search", "first synthetic query", "--provider", "tavily", "--no-journal"], { HOLD_PUBLICATION: "1", MARKER: marker, RELEASE: release }); children.push(first);
     await until(async () => fs.access(marker).then(() => true, () => false));
+    first.setDeadline(12000);
     const staged = await fs.readFile(marker, "utf8");
     const lock = path.join(cache, "cache/cache-write.lock");
     const inode = (await fs.stat(lock)).ino;

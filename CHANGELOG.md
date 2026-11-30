@@ -38,9 +38,9 @@
 
 - **Vision batch prompt placeholders (#352):** `{filename}` and `{filepath}` resolve in one pass over the original template, so placeholder-shaped text inside a substituted filename or path (for example a file named `file-{filepath}.png` with `Describe {filename} @ {filepath}`) reaches the provider literally instead of expanding into a malformed nested path. Ordinary and repeated tokens, `$&` and other replacement metacharacters, glob absolute-source and manifest verbatim-source semantics, and the `diff` token rejection are unchanged.
 
-- **Code Mode tool names that collide (#422):** `scoutline code run`, `code eval`, `code interfaces` and `tools --typescript` return `VALIDATION_ERROR` (exit 1) and call no tool when two advertised MCP tools map to one guest name, such as `foo-bar` beside `foo_bar`, or a dotted `foo.bar` beside `foo_bar`. The error names both tools. The later registration used to answer for both, whichever order the server advertised them in, so a chain could call a different tool than the one it named, and `code interfaces` listed one access path for two tools. Catalogs without a collision are unchanged, and this failure does not start the registration auth probe.
-
 - Code Mode interfaces quote escaped property names and represent JSON enum literals and draft-07 tuple positions. (#420)
+
+- **Code Mode tool names that collide (#422):** `scoutline code run`, `code eval`, `code interfaces` and `tools --typescript` return `VALIDATION_ERROR` (exit 1) and call no tool when two advertised MCP tools map to one guest name, such as `foo-bar` beside `foo_bar`, or a dotted `foo.bar` beside `foo_bar`. The error names both tools. The later registration used to answer for both, whichever order the server advertised them in, so a chain could call a different tool than the one it named, and `code interfaces` listed one access path for two tools. Catalogs without a collision are unchanged, and this failure does not start the registration auth probe.
 
 - **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.
 

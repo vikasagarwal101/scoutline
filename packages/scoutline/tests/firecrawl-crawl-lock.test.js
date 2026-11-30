@@ -142,8 +142,8 @@ async function overlap(t, active) {
 test("a waiting Firecrawl crawl resumes the job the lock holder persisted instead of creating one, even when /crawl/active is empty (#334)", async (t) => {
   const { runs: [winner, waiter], ledger } = await overlap(t, "empty");
   settled([winner, waiter], ledger);
-  assert.deepEqual(ledger.events("winner").slice(0, 3), ["lock-acquired", "active", "create job-winner-1"]);
-  assert.deepEqual(ledger.events("waiter").slice(0, 2), ["lock-contended", "lock-acquired"],
+  assert.deepEqual(ledger.events("winner"), ["lock-acquired", "active", "create job-winner-1"]);
+  assert.deepEqual(ledger.events("waiter"), ["lock-contended", "lock-acquired"],
     "the waiter resumes the persisted job: no active listing, no create POST");
   assert.deepEqual(ledger.creates, ["winner job-winner-1"]);
   assert.deepEqual(ledger.events("waiter").filter((event) => event === "active" || event.startsWith("create")), []);
@@ -169,7 +169,7 @@ test("control: a crawl that finds the running job already persisted resumes it w
   const runs = [await first, await second];
   const ledger = readLedger(await pair.lines());
   settled(runs, ledger);
-  assert.deepEqual(ledger.events("second").filter((event) => event === "active" || event.startsWith("create")), [], "state present up front: no listing or create");
+  assert.deepEqual(ledger.events("second"), [], "state present up front: straight to polling");
   assert.deepEqual(runs.map(pages), [["# job-first-1"], ["# job-first-1"]]);
 });
 
@@ -209,8 +209,8 @@ test("after a resumed job vanishes, the runs recreating it share one replacement
   settled([a, b], ledger);
   const maker = other === "a" ? "b" : "a";
   assert.deepEqual(ledger.creates, ["seeder job-seeder-1", `${maker} job-${maker}-1`]);
-  assert.deepEqual(ledger.events(maker).slice(0, 3), ["lock-acquired", "active", `create job-${maker}-1`]);
-  assert.deepEqual(ledger.events(other).slice(0, 2), ["lock-contended", "lock-acquired"],
+  assert.deepEqual(ledger.events(maker), ["lock-acquired", "active", `create job-${maker}-1`]);
+  assert.deepEqual(ledger.events(other), ["lock-contended", "lock-acquired"],
     "the other run resumes the replacement: no active listing, no create POST");
   assert.deepEqual(ledger.events(other).filter((event) => event === "active" || event.startsWith("create")), []);
   assert.deepEqual([a, b].map(pages), [[`# job-${maker}-1`], [`# job-${maker}-1`]]);
@@ -246,31 +246,6 @@ test("a delayed stale 404 adopts the persisted successor without another create 
   settled(runs, ledger);
   assert.deepEqual(ledger.creates, ["seeder job-seeder-1", "a job-a-1"]);
   assert.deepEqual(runs.map(pages), [["# job-a-1"], ["# job-a-1"]]);
-});
-
-test("a delayed terminal result cannot remove a successor's resume record (#390)", async (t) => {
-  const pair = await openPair(t);
-  const seeder = pair.start("seeder");
-  await pair.see("seeder poll");
-  await pair.open("terminal-old", "job-seeder-1");
-  const old = pair.start("old");
-  await pair.see("old terminal-held job-seeder-1");
-  const next = pair.start("next");
-  await pair.see("next poll job-seeder-1");
-  pair.kill("seeder");
-  await pair.open("vanish", "job-seeder-1");
-  await pair.see("next poll job-next-1");
-  await pair.open("release-terminal-old");
-  const oldRun = await old;
-  assert.equal(oldRun.code, 0, oldRun.stderr);
-  const files = (await readdir(join(pair.root, "cache", "crawl"))).filter((name) => name.endsWith(".json"));
-  assert.equal(files.length, 1, "successor remains resumable");
-  const state = JSON.parse(await readFile(join(pair.root, "cache", "crawl", files[0]), "utf8"));
-  assert.equal(state.requestId, "job-next-1");
-  await pair.open("complete");
-  const nextRun = await next;
-  assert.equal(nextRun.code, 0, nextRun.stderr);
-  assert.deepEqual(readLedger(await pair.lines()).creates, ["seeder job-seeder-1", "next job-next-1"]);
 });
 
 async function adoptedSuccessorThenVanish(t, exhaust) {

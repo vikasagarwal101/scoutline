@@ -877,29 +877,6 @@ describe("Firecrawl Crawl Adapter", () => {
     assert.equal(stateFile.store.size, 1, "state file preserved after collect failure");
   });
 
-  it("returns a completed result when the terminal ownership probe fails, retaining state", async () => {
-    const backing = createInMemoryAsyncJobStateFile();
-    let reads = 0;
-    const stateFile = {
-      ...backing,
-      async read(hash) {
-        if (++reads === 3) throw new Error("synthetic ownership read failure");
-        return backing.read(hash);
-      },
-    };
-    const fn = async (url, init) => {
-      if (init?.method === "POST") return makeResponse({ json: { success: true, id: "job-owned" } });
-      if (String(url).endsWith("/active")) return makeResponse({ json: { success: true, crawls: [] } });
-      return makeResponse({ json: { success: true, status: "completed", data: [] } });
-    };
-    const descriptor = createFirecrawlDescriptor({ transport: { fetch: fn, env: {} }, crawlStateFile: stateFile,
-      crawlStateDir: mkdtempSync(join(tmpdir(), "firecrawl-test-crawl-")) });
-    const adapter = descriptor.create({ env: { FIRECRAWL_API_KEY: TEST_API_KEY } });
-    const result = await adapter.crawl.fetch.invoke({ url: "https://owned.example" });
-    assert.equal(result.totalPages, 0);
-    assert.equal(backing.store.size, 1);
-  });
-
   it("throws when a recreated job also vanishes (bounds the recreate loop)", async () => {
     const fn = async (url, init) => {
       const u = String(url);

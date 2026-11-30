@@ -1146,24 +1146,6 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
           )).id;
         }
 
-        // Terminal results can arrive after another invocation replaced this
-        // job. Serialize the ownership check with replacement persistence.
-        const removeOwnedState = async (jobId: string): Promise<void> => {
-          try {
-            await withAsyncFileLock(stateDir, identityHash, async () => {
-              const current = await stateFile.read(identityHash);
-              if (current?.requestId === jobId) await stateFile.remove(identityHash);
-            }, {
-              timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
-              staleMs: DEFAULT_LOCK_STALE_MS,
-              timeoutLabel: "Firecrawl crawl",
-              noWait: true,
-            });
-          } catch {
-            // Preserve the terminal outcome; a later run can resume retained state.
-          }
-        };
-
         // 3. Poll status to terminal, then collect the result once. We do
         //    NOT accumulate data[] across pre-completion polls — the
         //    completed response carries the full set (G0 #1).
@@ -1182,18 +1164,18 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // stays so a re-run re-polls this already-completed (and paid-
             // for) job instead of POSTing a second, doubly-charging one.
             const result = await collectCrawlResult(poll, apiKey, request, transport);
-            await removeOwnedState(id);
+            await stateFile.remove(identityHash);
             return result;
           }
           if (poll.status === "failed") {
-            await removeOwnedState(id);
+            await stateFile.remove(identityHash);
             throw new ApiError("Firecrawl crawl job failed", 500);
           }
           if (poll.status === "cancelled") {
             // F-3: "cancelled" is a documented terminal poll status. Drop
             // state and throw a typed terminal — 499 is the standard
             // client-closed-request code, keeping the retry classifier clean.
-            await removeOwnedState(id);
+            await stateFile.remove(identityHash);
             throw new ApiError("Firecrawl crawl job cancelled", 499);
           }
           if (poll.status === "not_found") {

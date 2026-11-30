@@ -134,11 +134,6 @@ globalThis.fetch = async (raw, init) => {
       }
       return new Response(null, { status: 404 });
     }
-    if (existsSync(file(`terminal-${ROLE}`)) && readFileSync(file(`terminal-${ROLE}`), "utf8") === id) {
-      log("terminal-held", id);
-      await waitFor(`release-terminal-${ROLE}`);
-      return Response.json({ success: true, status: "completed", data: [{ markdown: `# ${id}`, metadata: { sourceURL: "https://offline.test/page" } }] });
-    }
     if (vanished() === id) {
       if (existsSync(file(`delay-404-${ROLE}`))) {
         log("404-held", id);

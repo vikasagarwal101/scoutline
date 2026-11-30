@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **Quota credential rotation (#392, #393):** Unacknowledged usage now survives credential switches, and a same-time foreign debit no longer replaces an observed quota. The state file retains at most one accounting entry per credential with pending usage until it is acknowledged or cleared; it stores fingerprints rather than credentials.
+
 - Fixed Code Mode hanging after it printed a result. Code Mode now runs in a QuickJS worker and closes its MCP sessions before returning, including waiting for a stdio child to exit after cancellation. Existing tool chains can still call tools with or without `await`. (#327)
 
 - **Archive flags without a value (#341):** `scoutline archive cdx --limit`, `--from`, `--to` and `--status`, and `scoutline archive get --at`, now return `VALIDATION_ERROR` before any request when any occurrence is named with a missing or empty value (`--limit`, `--limit=`, `--limit ""`), in the default flag mode and under `SCOUTLINE_STRICT_FLAGS`. A valueless occurrence was dropped silently: `--limit` queried with the default of 50, `--from`/`--to`/`--status` queried unfiltered, and `--at` looked up and replayed the best capture. A later valid occurrence of the same flag (`--limit --limit 2`) hid it as well. An omitted flag still means its default, a repeated valid flag still keeps its last value, and `--help` still prints help.

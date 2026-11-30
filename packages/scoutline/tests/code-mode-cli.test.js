@@ -307,6 +307,11 @@ test("code run and code eval reject malformed --timeout before any MCP traffic",
     { label: "missing value hidden by another option", args: ["--timeout", "--logs"] },
     { label: "empty equals form", args: ["--timeout="] },
     { label: "junk suffix", args: ["--timeout", "1000ms"] },
+    // ECMAScript `$` without `m` is strict end-of-input, so these pin
+    // the full-string check against a switch to `m` or a Python/PCRE
+    // "final line terminator" rule (#434 review).
+    { label: "trailing line terminator", args: ["--timeout", "1000\n"] },
+    { label: "trailing CRLF", args: ["--timeout", "1000\r\n"] },
     { label: "fraction", args: ["--timeout", "1.5"] },
     { label: "text", args: ["--timeout", "bogus"] },
     { label: "zero", args: ["--timeout", "0"] },

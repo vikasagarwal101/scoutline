@@ -54,6 +54,9 @@ export function parseCodeTimeout(
       `Usage: --timeout <ms>, a positive integer (default: 30000, max: ${TIMEOUT_MS_MAX}).`,
     );
   }
+  // ECMAScript `$` without the `m` flag matches only at end of input
+  // (the "before a final line terminator" rule is Python/PCRE, not
+  // JavaScript), so this full-string check already rejects "1000\n".
   if (!/^\d+$/.test(raw)) {
     throw new ValidationError(
       `Invalid --timeout value "${raw}".`,

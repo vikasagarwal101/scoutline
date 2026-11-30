@@ -13,16 +13,19 @@ globalThis.fetch = async (input, options) => {
   const { method, id, params } = await request.json();
   record(method + " " + url.pathname);
   if (id === undefined) return new Response(null, { status: 202 });
+  if (id === "scoutline-auth-probe") return new Response(null, { status: 401 });
   if (method === "tools/list" && params?.cursor) {
     record("unexpected next page");
     throw new Error("Fixture only serves the first tool page");
   }
   if (method === "tools/call" && params.arguments.message === "hold") {
     return new Promise((_, reject) => {
-      request.signal.addEventListener("abort", () => {
+      const abort = () => {
         record("held request aborted");
         reject(request.signal.reason);
-      }, { once: true });
+      };
+      if (request.signal.aborted) abort();
+      else request.signal.addEventListener("abort", abort, { once: true });
     });
   }
   const result = method === "initialize"

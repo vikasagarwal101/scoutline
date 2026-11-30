@@ -26,8 +26,11 @@ async function runCode(t, args, { script, stdio, natural = false, nextPage = fal
   if (stdio) {
     await writeFile(stdioLedger, "");
     t.after(async () => {
-      const pid = Number((await readFile(stdioLedger, "utf8").catch(() => "")).match(/^pid (\d+)$/m)?.[1]);
-      if (pid > 0 && childIsAlive(pid)) process.kill(pid, "SIGKILL");
+      const events = await readFile(stdioLedger, "utf8").catch(() => "");
+      for (const [, rawPid] of events.matchAll(/^(?:pid|descendant) (\d+)$/gm)) {
+        const pid = Number(rawPid);
+        if (pid > 0 && childIsAlive(pid)) process.kill(pid, "SIGKILL");
+      }
     });
   }
   t.after(() => rm(dir, { force: true, recursive: true }));
@@ -182,4 +185,44 @@ test("a Code Mode client can rediscover tools after a chain deadline", async t =
   assert.deepEqual(result.second, { result: "echo:again", logs: [] });
   assert.equal(ledger.match(/^tools\/call /gm)?.length, 2);
   assert.equal(ledger.match(/^initialize \/api\/mcp\/web_search_prime\/mcp$/gm)?.length, 2);
+});
+
+test("a descendant retaining MCP stdout cannot keep the CLI alive", {
+  skip: process.platform === "win32" ? "requires POSIX subprocess semantics" : false,
+}, async t => {
+  const { result, stdio } = await runCode(t, ["eval", "return 42;", "--logs", "--timeout", "1800"], {
+    stdio: "inherited-pipe",
+  });
+  assert.deepEqual(result, { result: 42, logs: [] });
+  const descendant = Number(stdio.match(/^descendant (\d+)$/m)?.[1]);
+  assert.ok(descendant > 0);
+  assert.equal(childIsAlive(descendant), true, "fixture descendant must still be holding stdout");
+  assert.match(stdio, /^stdin closed$/m);
+  const pid = Number(stdio.match(/^pid (\d+)$/m)?.[1]);
+  assert.ok(pid > 0);
+  assert.equal(childIsAlive(pid), false, "the launched stdio process should already be gone");
+});
+
+test("incomplete stdio cleanup preserves the registration failure auth probe", {
+  skip: process.platform === "win32" ? "requires POSIX subprocess semantics" : false,
+}, async t => {
+  const { result } = await runCode(t, [], {
+    stdio: "inherited-pipe-failure",
+    moduleCode: url => `
+      import { ZaiCodeModeClient } from ${JSON.stringify(url)};
+      const client = new ZaiCodeModeClient();
+      try {
+        await client.getAllInterfaces();
+        console.log(JSON.stringify({ code: "unexpected success" }));
+      } catch (error) {
+        console.log(JSON.stringify({ code: error.code, message: error.message }));
+      } finally {
+        await client.close();
+        // As in the CLI, provider handles may outlive the completed command.
+        process.exit(0);
+      }
+    `,
+  });
+  assert.equal(result.code, "AUTH_ERROR");
+  assert.doesNotMatch(result.message, /fixture registration failure|stdio close event/);
 });

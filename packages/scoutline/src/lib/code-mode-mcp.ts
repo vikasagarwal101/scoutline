@@ -23,6 +23,24 @@ type StdioServer = {
 };
 type Session = { client: Client; childClosed?: Promise<void> };
 
+// The pinned SDK allows 2 s for EOF, then 2 s for SIGTERM, then sends
+// SIGKILL. Keep the join beyond that escalation, but a descendant that
+// retains a pipe must not tie the CLI's lifetime to an external process.
+const STDIO_CLOSE_EVENT_TIMEOUT_MS = 6000;
+
+async function joinStdioClose(closed: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([closed, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Code Mode stdio close event timed out")),
+        STDIO_CLOSE_EVENT_TIMEOUT_MS);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
 export interface CodeModeClient {
   readonly closed?: boolean;
   registerManual(template: Template): Promise<{ success: boolean }>;
@@ -98,7 +116,8 @@ export class DirectCodeModeClient implements CodeModeClient {
       return { success: true };
     } catch {
       // The wrapper owns public classification, including its bounded auth probe.
-      await this.close();
+      // An incomplete cleanup must not replace the registration sentinel.
+      await this.close().catch(() => undefined);
       return { success: false };
     }
   }
@@ -161,8 +180,11 @@ export class DirectCodeModeClient implements CodeModeClient {
     this.tools.clear();
     const results = await Promise.allSettled(sessions.map(async ({ client, childClosed }) => {
       // The SDK can resolve close() after sending SIGKILL, before the child has exited.
-      const [closing] = await Promise.allSettled([client.close(), childClosed]);
-      if (closing.status === "rejected") throw closing.reason;
+      const closing = await Promise.allSettled([
+        client.close(),
+        childClosed && joinStdioClose(childClosed),
+      ]);
+      if (closing.some(result => result.status === "rejected")) throw new Error("MCP session close failed");
     }));
     if (results.some(result => result.status === "rejected")) throw new Error("Code Mode MCP cleanup failed");
   }

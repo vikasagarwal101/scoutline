@@ -313,3 +313,99 @@ async function adoptedSuccessorThenVanish(t, exhaust) {
 
 test("an adopted successor can vanish before this invocation creates its first replacement (#390)", (t) => adoptedSuccessorThenVanish(t, false));
 test("a vanished replacement after adoption cannot trigger another create (#390)", (t) => adoptedSuccessorThenVanish(t, true));
+
+
+test("recovery excludes every previously vanished active job (#390)", async (t) => {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll job-seeder-1");
+  pair.kill("seeder");
+  await pair.open("cycle", JSON.stringify(["job-seeder-1", "job-ghost"]));
+  const actor = pair.start("actor");
+  await pair.see(/^actor (poll job-actor-1|cycle-limit)/);
+  const ledgerBefore = readLedger(await pair.lines());
+  assert.deepEqual(ledgerBefore.creates, ["seeder job-seeder-1", "actor job-actor-1"], (await pair.lines()).join("\n"));
+  assert.deepEqual(ledgerBefore.polled("actor"), ["job-seeder-1", "job-ghost", "job-actor-1"]);
+  const raw = await pair.lines();
+  assert.equal(raw.filter((line) => line === "actor poll job-seeder-1").length, 1);
+  assert.equal(raw.filter((line) => line === "actor poll job-ghost").length, 1);
+  const files = (await readdir(join(pair.root, "cache", "crawl"))).filter((name) => name.endsWith(".json"));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(await readFile(join(pair.root, "cache", "crawl", files[0]), "utf8")).requestId, "job-actor-1");
+  await pair.open("complete");
+  const result = await actor;
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(pages(result), ["# job-actor-1"]);
+  assert.deepEqual(await readdir(join(pair.root, "cache", "crawl")), []);
+});
+
+
+async function preserveDifferentSuccessor(t, successor) {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll job-seeder-1");
+  pair.kill("seeder");
+  await pair.open("cycle", JSON.stringify(["job-seeder-1", "job-ghost"]));
+  await pair.open("hold-cycle-actor", "job-ghost");
+  const actor = pair.start("actor");
+  await pair.see("actor cycle-held job-ghost");
+  const dir = join(pair.root, "cache", "crawl");
+  const files = (await readdir(dir)).filter((name) => name.endsWith(".json"));
+  assert.equal(files.length, 1);
+  const statePath = join(dir, files[0]);
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  assert.equal(state.requestId, "job-ghost");
+  // Simulate another lock holder publishing a different ID during the poll.
+  await writeFile(statePath, JSON.stringify({ ...state, requestId: successor }));
+  if (successor !== "job-seeder-1") await pair.open("cycle", JSON.stringify(["job-seeder-1", "job-ghost", successor]));
+  await pair.open("release-cycle-actor");
+  const result = await actor;
+  const lines = await pair.lines();
+  assert.notEqual(result.code, 0);
+  assert.equal(lines.filter((line) => line === "actor poll job-seeder-1").length, 1, lines.join("\n"));
+  if (successor !== "job-seeder-1") assert.equal(lines.filter((line) => line === `actor poll ${successor}`).length, 0, lines.join("\n"));
+  assert.deepEqual(readLedger(lines).creates, ["seeder job-seeder-1"]);
+  assert.equal(JSON.parse(await readFile(statePath, "utf8")).requestId, successor);
+}
+
+test("a different persisted successor already seen missing is retained and never re-polled (#390)", (t) => preserveDifferentSuccessor(t, "job-seeder-1"));
+test("an untried different successor is retained when adoption is exhausted (#390)", (t) => preserveDifferentSuccessor(t, "job-new-owner"));
+
+test("recovery limits adoption even when each active job has a new ID (#390)", async (t) => {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll job-seeder-1");
+  pair.kill("seeder");
+  await pair.open("distinct");
+  const actor = pair.start("actor");
+  await pair.see(/^actor (poll job-actor-1|cycle-limit)/);
+  const lines = await pair.lines();
+  const ledger = readLedger(lines);
+  assert.deepEqual(ledger.creates, ["seeder job-seeder-1", "actor job-actor-1"], lines.join("\n"));
+  assert.deepEqual(ledger.polled("actor"), ["job-seeder-1", "job-distinct-1", "job-actor-1"]);
+  await pair.open("complete");
+  const result = await actor;
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(pages(result), ["# job-actor-1"]);
+});
+
+
+test("a persistence race preserves another owner when adoption is exhausted (#390)", async (t) => {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll job-seeder-1");
+  pair.kill("seeder");
+  await pair.open("distinct");
+  await pair.open("race-owner");
+  const actor = pair.start("actor");
+  await pair.see("actor race-owner job-other-owner");
+  const result = await actor;
+  const lines = await pair.lines();
+  assert.notEqual(result.code, 0);
+  assert.equal(lines.filter((line) => line === "actor poll job-other-owner").length, 0, lines.join("\n"));
+  assert.deepEqual(readLedger(lines).creates, ["seeder job-seeder-1", "actor job-actor-1"]);
+  const dir = join(pair.root, "cache", "crawl");
+  const files = (await readdir(dir)).filter((name) => name.endsWith(".json"));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(await readFile(join(dir, files[0]), "utf8")).requestId, "job-other-owner");
+});

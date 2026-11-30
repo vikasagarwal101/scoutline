@@ -1000,33 +1000,52 @@ async function reclaimOrCreateCrawlJob(
   transport: FirecrawlTransportDeps | undefined,
   stateDir: string | undefined,
   failedId?: string,
+  failedIds: ReadonlySet<string> = new Set(),
+  mayAdopt = true,
   mayRecreate = true,
-): Promise<{ id: string; replacementAttempted: boolean }> {
+): Promise<{ id: string; adopted: boolean; replacementAttempted: boolean }> {
   return withCrawlLock(
     stateDir,
     identityHash,
     async () => {
-      // A late 404 belongs to the polled ID, not necessarily the current
-      // record. Only its owner may remove it or create a replacement.
       const persisted = await stateFile.read(identityHash);
       if (failedId !== undefined) {
         if (persisted !== null && persisted.requestId !== failedId) {
-          return { id: persisted.requestId, replacementAttempted: false };
+          // A different owner must never be deleted, even when it is known
+          // missing or this invocation has exhausted its adoption budget.
+          if (!mayAdopt || failedIds.has(persisted.requestId)) {
+            throw new ApiError("Firecrawl crawl successor could not be resumed", 500);
+          }
+          return { id: persisted.requestId, adopted: true, replacementAttempted: false };
         }
-        if (persisted === null || !mayRecreate) {
+        if (persisted === null) {
           throw new ApiError("Firecrawl crawl job could not be found after recreate", 500);
         }
-        await stateFile.remove(identityHash);
       } else if (persisted !== null) {
-        return { id: persisted.requestId, replacementAttempted: false };
+        return { id: persisted.requestId, adopted: false, replacementAttempted: false };
       }
-      const active = await listActiveFirecrawlCrawls(apiKey, transport);
-      const matched = matchActiveCrawl(active.filter((job) => job.id !== failedId), request, params);
+
+      // Do not remove the owned record until there is an allowed transition.
+      const active = mayAdopt ? await listActiveFirecrawlCrawls(apiKey, transport) : [];
+      const matched = matchActiveCrawl(active.filter((job) => !failedIds.has(job.id)), request, params);
       if (matched !== undefined) {
-        return { id: await persistCrawlId(stateFile, identityHash, matched), replacementAttempted: false };
+        if (failedId !== undefined) await stateFile.remove(identityHash);
+        return { id: await persistCrawlId(stateFile, identityHash, matched), adopted: failedId !== undefined, replacementAttempted: false };
       }
+      if (failedId !== undefined && !mayRecreate) {
+        throw new ApiError("Firecrawl crawl job could not be found after recreate", 500);
+      }
+      if (failedId !== undefined) await stateFile.remove(identityHash);
       const created = await createFirecrawlCrawl(apiKey, request.url, params, transport);
-      return { id: await persistCrawlId(stateFile, identityHash, created.id), replacementAttempted: failedId !== undefined };
+      const selectedId = await persistCrawlId(stateFile, identityHash, created.id);
+      if (failedId !== undefined && selectedId !== created.id && !mayAdopt) {
+        throw new ApiError("Firecrawl crawl successor could not be resumed", 500);
+      }
+      return {
+        id: selectedId,
+        adopted: failedId !== undefined && selectedId !== created.id,
+        replacementAttempted: failedId !== undefined,
+      };
     },
     transport,
   );
@@ -1149,6 +1168,8 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
         //    NOT accumulate data[] across pre-completion polls — the
         //    completed response carries the full set (G0 #1).
         let recreated = false;
+        let adopted = false;
+        const failedIds = new Set<string>();
         for (;;) {
           if (signal?.aborted) {
             throw new TimeoutError(0, "Crawl polling aborted");
@@ -1180,6 +1201,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // but at most once. A pathological server that 404s every
             // freshly-created job would otherwise loop and re-POST
             // indefinitely (each POST charges credits).
+            failedIds.add(id);
             const recovery = await reclaimOrCreateCrawlJob(
               apiKey,
               request,
@@ -1189,9 +1211,17 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
               transport,
               stateDir,
               id,
+              failedIds,
+              !adopted,
               !recreated,
             );
+            // A concurrent writer can win persistence after selection (or
+            // the provider can reuse an ID). Never poll a known missing ID.
+            if (failedIds.has(recovery.id)) {
+              throw new ApiError("Firecrawl crawl successor could not be resumed", 500);
+            }
             id = recovery.id;
+            adopted ||= recovery.adopted;
             recreated ||= recovery.replacementAttempted;
             continue;
           }

@@ -28,6 +28,8 @@
 
 - **Code Mode execution errors (#330):** `code run` and `code eval` now exit 1 with a redacted `CODE_EXECUTION_ERROR` for syntax, uncaught runtime, worker, and deadline failures, including with `--logs`. Successful null results and console logs retain their output shape.
 
+- **Code Mode `--timeout` validation (#345):** `scoutline code run` and `scoutline code eval` now reject a missing, empty, junk-suffixed, fractional, non-positive, or above-ceiling `--timeout` with a flag-specific `VALIDATION_ERROR` before any MCP registration or executor startup. Values like `--timeout 1000ms`, `--timeout bogus`, `--timeout 0`, and `--timeout 2147483648` previously reached the executor as a silently truncated budget, `NaN`, or a native timer that fires almost immediately; the junk case still registered tools and surfaced an execution timeout instead of a flag error. An omitted flag keeps its 30,000 ms default, plain positive integers through 2,147,483,647 remain accepted on both `run` and `eval`, the `--timeout=<ms>` equals form is equivalent, and a repeated flag keeps its last occurrence. Execution failures continue to report `CODE_EXECUTION_ERROR`, separate from flag validation.
+
 - Fixed Code Mode hanging after it printed a result. Code Mode now runs in a QuickJS worker and closes its MCP sessions before returning, including waiting for a stdio child to exit after cancellation. Existing tool chains can still call tools with or without `await`. (#327)
 
 - **Code Mode MCP results (#421):** a tool response that declares `isError: true` now reaches guest code as a catchable error instead of a successful value, and the Provider's diagnostic text stays out of guest output. The declared failure is classified after the MCP session call returns, so an application message that reads like a transport failure no longer evicts the session and replays the tool call. Empty and whitespace-only successful text is preserved verbatim instead of being coerced to numeric `0`; genuine numeric `0`, structured content, and the established successful result shape are unchanged.
@@ -117,8 +119,6 @@
 - Empty or whitespace-only `--provider` pins now fail validation before
   configured search fan-out can create or bill provider arms. Explicit
   provider IDs, lists, and `all` retain precedence over environment pins.
-
-- **Code Mode `--timeout` validation (#345):** `scoutline code run` and `scoutline code eval` now reject a missing, empty, junk-suffixed, fractional, non-positive, or above-ceiling `--timeout` with a flag-specific `VALIDATION_ERROR` before any MCP registration or executor startup. Values like `--timeout 1000ms`, `--timeout bogus`, `--timeout 0`, and `--timeout 2147483648` previously reached the executor as a silently truncated budget, `NaN`, or a native timer that fires almost immediately; the junk case still registered tools and surfaced an execution timeout instead of a flag error. An omitted flag keeps its 30,000 ms default, plain positive integers through 2,147,483,647 remain accepted on both `run` and `eval`, the `--timeout=<ms>` equals form is equivalent, and a repeated flag keeps its last occurrence. Execution failures continue to report `CODE_EXECUTION_ERROR`, separate from flag validation.
 
 ## [0.24.2] - 2026-09-27
 

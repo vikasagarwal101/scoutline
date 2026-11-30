@@ -250,7 +250,7 @@ export class DirectCodeModeClient implements CodeModeClient {
         const [first, second] = [claimant, name].sort();
         throw new ValidationError(
           `Code Mode tool discovery failed: "${first}" and "${second}" both map to one guest name`,
-          "Rename one of the tools on its MCP server so the two names stay different after punctuation is replaced with underscores",
+          "Ask the MCP server operator to rename one of the conflicting tools. If the collision comes from a custom Vision server, disable it with Z_AI_VISION_MCP=0.",
         );
       }
       access.set(guest, name);

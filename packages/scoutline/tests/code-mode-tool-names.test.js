@@ -21,7 +21,7 @@ const discovery = [
 ];
 const chain = 'return scoutline_zai.search_foo_bar({ message: "x" });';
 const apiKey = "fixture_api_key_9c1";
-const help = "Rename one of the tools on its MCP server so the two names stay different after punctuation is replaced with underscores";
+const help = "Ask the MCP server operator to rename one of the conflicting tools. If the collision comes from a custom Vision server, disable it with Z_AI_VISION_MCP=0.";
 
 async function run(t, args, tools) {
   const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-names-"));

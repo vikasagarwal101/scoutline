@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {contract, root, scratch} from './helpers/caller-review-harness.mjs';
 
 // Deliberately retain the synthetic records: the caller decides when to delete them.
-for (const fault of [false, true]) test(`compiled pre-dispatch cancellation: owner release ${fault?'fails':'succeeds'}`, async () => {
+for (const fault of [false, true]) test(`compiled pre-dispatch cancellation: owner release ${fault?'fails':'succeeds'}`, {skip: process.platform !== 'linux' && 'requires Linux abstract-socket ownership gate'}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'caller-release-405-'));
   const home = await mkdtemp(join(tmpdir(),'caller-release-405-home-'));
   const trace = join(dir,'trace.jsonl'); await writeFile(trace,'');

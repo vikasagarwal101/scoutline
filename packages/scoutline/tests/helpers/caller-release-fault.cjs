@@ -9,7 +9,7 @@ const rename = fs.promises.rename;
 let interrupted = false;
 fs.promises.rename = async function(source, target) {
   const result = await rename.call(this, source, target);
-  if (String(target).endsWith('/requirements.json')) {
+  if (path.basename(String(target)) === 'requirements.json') {
     record({event:'boundary', revisionExists:fs.existsSync(path.join(path.dirname(target),'revisions')), ref:path.basename(path.dirname(target)), recordDir:path.dirname(target)});
     interrupted = true;
     process.kill(process.pid, 'SIGINT');

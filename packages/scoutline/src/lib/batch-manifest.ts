@@ -19,7 +19,7 @@
  */
 
 import * as path from "node:path";
-import { realpathSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, statSync } from "node:fs";
 import { ValidationError } from "./errors.js";
 import { PROVIDER_IDS } from "../providers/types.js";
 import type { ProviderCapability, ProviderDescriptor, ProviderId } from "../providers/types.js";
@@ -434,6 +434,7 @@ export interface BatchManifest {
 export interface BatchManifestDeps {
   readonly descriptors: readonly ProviderDescriptor[];
   readonly dirExists: (dir: string) => boolean;
+  readonly probeOutputCollisions?: boolean;
   /**
    * #157b: true when the enclosing CLI run is under `--isolated`. The
    * stateful async-job commands (research/crawl) then reject per-op: a
@@ -571,6 +572,82 @@ function validateInputObject(
         }
         break;
       }
+    }
+  }
+}
+
+/** Compare exact basenames in a private child without touching output entries. */
+function probeOutputDestinations(operations: readonly BatchOperation[]): void {
+  if (operations.filter((op) => op.output !== undefined).length < 2) return;
+  const groups = new Map<string, { name: string; output: string; index: number }[]>();
+  for (const [index, op] of operations.entries()) {
+    if (op.output === undefined) continue;
+    let parent: string;
+    try {
+      parent = realpathSync.native(path.dirname(op.output));
+    } catch {
+      throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`);
+    }
+    const entries = groups.get(parent) ?? [];
+    entries.push({ name: op.name, output: op.output, index });
+    groups.set(parent, entries);
+  }
+  for (const [parent, entries] of groups) {
+    if (entries.length < 2) continue;
+    let scratch: string | undefined;
+    let failure: unknown;
+    try {
+      scratch = mkdtempSync(path.join(parent, ".scoutline-probe-Aa-"));
+      if (statSync(parent, { bigint: true }).dev !== statSync(scratch, { bigint: true }).dev) {
+        throw new Error("probe device differs");
+      }
+      const sameEntry = (left: string, right: string): boolean => {
+        try {
+          const a = lstatSync(left, { bigint: true });
+          const b = lstatSync(right, { bigint: true });
+          return a.dev === b.dev && a.ino === b.ino;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      };
+      const alternate = path.join(parent, path.basename(scratch).replace(".scoutline-probe-Aa-", ".scoutline-probe-aA-"));
+      const parentFold = sameEntry(scratch, alternate);
+      const marker = path.join(scratch, ".scoutline-case-Aa");
+      closeSync(openSync(marker, "wx", 0o600));
+      const childFold = sameEntry(marker, path.join(scratch, ".scoutline-case-aA"));
+      rmSync(marker);
+      if (parentFold !== childFold) throw new Error("parent and child case behavior differ");
+      const owners = new Map<string, string>();
+      for (const entry of entries) {
+        const candidate = path.join(scratch, path.basename(entry.output));
+        try {
+          closeSync(openSync(candidate, "wx", 0o600));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          const st = lstatSync(candidate, { bigint: true });
+          const owner = owners.get(`${st.dev}:${st.ino}`);
+          if (st.ino === 0n || owner === undefined) throw new Error("ambiguous probe entry identity");
+          throw new ValidationError(
+            `operations[${entry.index}]: duplicate output target "${entry.output}" (already declared by operation "${owner}")`,
+          );
+        }
+        const st = lstatSync(candidate, { bigint: true });
+        if (st.ino === 0n) throw new Error("unavailable probe entry identity");
+        owners.set(`${st.dev}:${st.ino}`, entry.name);
+      }
+    } catch (error) {
+      failure = error;
+    } finally {
+      if (scratch !== undefined) {
+        try { rmSync(scratch, { recursive: true }); } catch {
+          failure = new ValidationError(`could not clean batch output probe "${scratch}"; remove it before retrying`);
+        }
+      }
+    }
+    if (failure instanceof ValidationError) throw failure;
+    if (failure !== undefined) {
+      throw new ValidationError(`cannot verify distinct batch output targets in "${parent}"; check directory access and filename limits`);
     }
   }
 }
@@ -754,6 +831,7 @@ export function parseBatchManifest(raw: unknown, deps: BatchManifestDeps): Batch
     } as unknown as BatchOperation);
   }
 
+  if (deps.probeOutputCollisions === true) probeOutputDestinations(operations);
   return { schemaVersion: 1, operations };
 }
 

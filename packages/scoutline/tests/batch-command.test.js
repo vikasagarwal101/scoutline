@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import fsDefault from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { mock } from "node:test";
 import { main } from "../dist/index.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 
@@ -1041,5 +1044,71 @@ describe("batch output directory aliases", () => {
       assert.strictEqual(result.outputWriteError, undefined);
       assert.strictEqual(fs.readFileSync(output, "utf8"), result.stdout);
     }
+  });
+});
+
+describe("batch destination probe", () => {
+  function outputs(dir) {
+    return { schemaVersion: 1, operations: [
+      { name: "one", command: "search", input: { query: "one" }, output: path.join(dir, "One.json") },
+      { name: "two", command: "search", input: { query: "two" }, output: path.join(dir, "two.json") },
+    ] };
+  }
+  it("keeps dry runs probe-free and rejects a failed probe before provider activity", async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const provider = makeSearchDescriptor("zai", []);
+    const original = fsDefault.mkdtempSync;
+    mock.method(fsDefault, "mkdtempSync", (...args) => {
+      if (String(args[0]).includes(".scoutline-probe-")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return original(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const dry = fakeInvocation();
+      assert.equal(await main(["batch", file, "--dry-run"], batchDeps(dry.adapter, [provider])), 0);
+      const live = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(live.adapter, [provider])), 1);
+      assert.match(live.stderr.join(""), /cannot verify distinct batch output targets/);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-probe-")), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+  it("rejects cleanup failure before provider activity and identifies the reservation", async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const provider = makeSearchDescriptor("zai", []);
+    const original = fsDefault.rmSync;
+    mock.method(fsDefault, "rmSync", (target, ...args) => {
+      if (path.basename(String(target)).startsWith(".scoutline-probe-")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return original(target, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.match(io.stderr.join(""), /could not clean batch output probe/);
+      assert.equal(provider.invokes.length, 0);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(".scoutline-probe-")) fs.rmSync(path.join(dir, name), { recursive: true });
+    }
+  });
+  it("replaces a final symlink without writing its target", async () => {
+    const { dir } = writeManifest({});
+    const target = path.join(dir, "target");
+    fs.writeFileSync(target, "keep");
+    fs.symlinkSync(target, path.join(dir, "One.json"));
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const provider = makeSearchDescriptor("zai", [{ title: "result", url: "https://example.test", summary: "result" }]);
+    const io = fakeInvocation();
+    assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 0);
+    assert.equal(fs.readFileSync(target, "utf8"), "keep");
+    assert.equal(fs.lstatSync(path.join(dir, "One.json")).isSymbolicLink(), false);
+    assert.equal(provider.invokes.length, 2);
+    assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-probe-")), false);
   });
 });

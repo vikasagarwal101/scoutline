@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Batch destination case collisions (#384)
+
+- Real batch and vision batch runs check exact output names in a temporary
+  private child of each shared destination directory before dispatch. A
+  collision rejects before provider work; cleanup or probe failure also
+  rejects. The probe requires directory creation/removal and can exceed
+  path limits; parent/child device and basic case parity do not establish
+  all filesystem-specific child or Unicode rules. Dry runs retain their
+  read-only checks and make no probe writes.
+
 ### Added
 
 - **`investigate` workflow mode (EXPERIMENTAL, v3 consumer public integration):** `scoutline investigate --workflow <file|->` runs ONE reviewed v3 consumer workflow from a bounded JSON document (1 MiB ceiling). The envelope is exact — `{ "schemaVersion": 1, "kind": "...", "request": {...} }` with kind one of `comparison`, `monitor`, `extraction`, `audit`, `resolution`; unknown keys/kinds and mode conflicts (positional question, `--requirements*`, `--caller-request*`, plain-mode controls) reject with `VALIDATION_ERROR` BEFORE any runtime construction. Each kind forwards to its reviewed lane callable through the same runtime selection, owned SIGINT (exit 130, including a blocked stdin read), judge consent and one-basis redaction as requirements mode; the delivered envelope is kind-tagged with `resultSha256` over the UTF-8 bytes of `JSON.stringify` of the delivered redacted object excluding its own digest field (comparison engine results also carry an independent digest), and evidence display digests are computed against the delivered content (the shared projector no longer records display hashes before the final redaction can act). `monitor` runs one explicit tick against a caller-owned `stateRoot` (no implicit store; late commits exit 2); `extraction` runs the closed release-manifest set (`Version:`/`License:` grammar, unverified claimed-URL attribution) with judgment routed only through the authorized runtime judge — a request can never carry its own judge, and no consent stays an honest partial; `audit` pins one full revision of an EXISTING local repository and materializes declared paths through bounded local Git object reads only (`ls-tree` mode screen refuses symlinks/submodules; no fetch, hooks or shell); `resolution` preserves exact correction binding and selects a value only when every material alternative is accounted for. Engine closed-evidence capability (private adapter declaration on deps, never a contract key): extraction and audit close a field's contrary coverage only while every declared source is retained byte-exact — no search is faked as successful, open-search semantics elsewhere are unchanged, and absent/refused declared sources block only the fields that name them.

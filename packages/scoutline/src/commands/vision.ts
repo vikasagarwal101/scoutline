@@ -809,6 +809,7 @@ export async function handleVisionBatch(
     manifest = parseBatchManifest(raw, {
       descriptors: deps.providerDescriptors,
       dirExists: (dir) => existsSync(dir),
+      probeOutputCollisions: !dryRun,
     });
     // `promptTemplate` overrides `input.prompt`, substituted against
     // the op's own `source`.
@@ -870,6 +871,7 @@ export async function handleVisionBatch(
     manifest = parseBatchManifest(raw, {
       descriptors: deps.providerDescriptors,
       dirExists: (dir) => existsSync(dir),
+      probeOutputCollisions: !dryRun,
     });
   }
 

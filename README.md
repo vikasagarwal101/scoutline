@@ -382,6 +382,13 @@ cat manifest.json | scoutline batch -                # manifest on stdin
 touching the cache, or writing per-op output files. Optional per-op `output`
 paths write captured stdout via temp-file + rename; `--fail-fast` stops
 scheduling after the first failure (unscheduled operations are recorded).
+Before a real run, outputs sharing a directory are checked for filename
+collisions using a temporary private directory, removed before dispatch.
+This requires permission to create and remove a directory and may reject
+names that exceed the probe path's limits. The check compares parent and
+child device and basic case behavior; filesystems with different child
+directory or Unicode name rules may not be fully represented. Dry runs
+perform only the existing read-only destination checks.
 
 `scoutline vision batch` runs many media inputs through the same runner: a
 single-directory glob (`.jpg .jpeg .png .webp .mp4 .mov .m4v .avi .webm

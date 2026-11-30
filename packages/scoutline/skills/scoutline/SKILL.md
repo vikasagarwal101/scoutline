@@ -385,6 +385,12 @@ default 1); `--fail-fast` stops scheduling after the first failure; optional
 per-op `output` writes captured stdout (temp + rename); `vision batch` adds
 per-input files plus `out/summary.json` (`--out` required for more than one
 input).
+Real runs check shared output directories for name collisions using a
+temporary private child, removed before dispatch. This needs directory
+create/remove permission and can reject paths too long for the probe.
+Parent/child device and basic case behavior are checked, but differing
+child directory or Unicode rules can limit the result. Dry runs do not
+write probes and retain the read-only duplicate checks.
 
 ## Investigation (`investigate`, ADR-0013)
 

@@ -3581,6 +3581,8 @@ AND capability-advertised, reason: ready | provider not configured |
 capability not advertised — but nothing executes: no transport, no
 cache reads or writes, no per-op output files. Per-handler flag
 semantics (post-compiler) are not validated in a dry run.
+Real runs check shared output directories using a temporary private child
+before dispatch. Dry runs do not perform that filesystem name probe.
 
 Examples:
   scoutline batch manifest.json
@@ -3724,6 +3726,7 @@ async function handleBatch(
   const manifest = parseBatchManifest(rawManifest, {
     descriptors: deps.providerDescriptors,
     dirExists: (dir) => existsSync(dir),
+    probeOutputCollisions: flags["dry-run"] !== true,
     // #157b: under --isolated, stateful ops reject per-op at parse time.
     // The injected env carries the isolation stamp from main() (the same
     // env view the artifact/cache resolvers read). PR #183 F1: the shared

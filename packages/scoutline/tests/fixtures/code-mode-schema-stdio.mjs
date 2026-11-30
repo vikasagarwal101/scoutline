@@ -1,10 +1,11 @@
 import { createInterface } from "node:readline";
 const schema = { type: "object", properties: {
-  "dash-key": { type: "object", properties: { 'quote"key': { type: "string" } }, required: ['quote"key'] },
+  "dash-key": { type: "object", properties: { 'quote"key': { type: "string" }, "inner-dash": { type: "boolean" } }, required: ['quote"key', "inner-dash"] },
+  'top"quote': { type: "string" },
   fixed: { type: "array", items: [{ type: "string" }, { type: "integer" }], minItems: 2, additionalItems: false },
   flexible: { type: "array", items: [{ type: "string" }, { type: "number" }], minItems: 1 },
   choice: { enum: ["yes", 3, null, ["x", 2], { "odd-key": true }] },
-}, required: ["dash-key", "fixed", "flexible", "choice"] };
+}, required: ["dash-key", 'top"quote', "fixed", "flexible", "choice"] };
 createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;

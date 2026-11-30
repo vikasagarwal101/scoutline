@@ -36,7 +36,7 @@ test("CLI and guest interfaces preserve schema member, tuple and enum types", as
   for (const [index, interfaces] of [all, one].entries()) {
     // Export solely in the compiler harness so assignments can refer to the generated types.
     const source = `${interfaces.replace(/interface vision_schema(Input|Output)/g, "export interface vision_schema$1")}
-const good: scoutline_zai.vision_schemaInput = { "dash-key": { 'quote"key': "ok" }, fixed: ["x", 1], flexible: ["x"], choice: { "odd-key": true } };
+const good: scoutline_zai.vision_schemaInput = { "dash-key": { 'quote"key': "ok", "inner-dash": true }, 'top"quote': "ok", fixed: ["x", 1], flexible: ["x"], choice: { "odd-key": true } };
 const out: scoutline_zai.vision_schemaOutput = good;
 const more: scoutline_zai.vision_schemaInput = { ...good, flexible: ["x", 2, false] };
 const arr: scoutline_zai.vision_schemaInput = { ...good, choice: ["x", 2] };
@@ -48,6 +48,8 @@ const short: scoutline_zai.vision_schemaInput = { ...good, fixed: ["x"] };
 const long: scoutline_zai.vision_schemaInput = { ...good, fixed: ["x", 1, true] };
 // @ts-expect-error invalid enum object
 const invalid: scoutline_zai.vision_schemaInput = { ...good, choice: { "odd-key": false } };
+// @ts-expect-error output enum remains constrained
+const invalidOutput: scoutline_zai.vision_schemaOutput = { ...good, choice: "no" };
 // @ts-expect-error required escaped member
 const missing: scoutline_zai.vision_schemaInput = { ...good, "dash-key": {} };
 `;

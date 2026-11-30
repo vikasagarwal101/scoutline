@@ -3,6 +3,7 @@ import { MessageChannel, Worker } from "node:worker_threads";
 export interface CodeModeResult {
   result: unknown;
   logs: string[];
+  error?: string;
 }
 
 export type ToolRequest = {
@@ -86,14 +87,17 @@ export async function runCodeModeChain(options: RunOptions): Promise<CodeModeRes
       await Promise.allSettled([worker.terminate(), options.close(), ...pending]);
     }
     if (outcome === "timeout") {
-      logs.push(`[ERROR] Code execution failed: Script execution timeout after ${options.timeout}ms`);
-      return { result: null, logs };
+      const error = `Script execution timeout after ${options.timeout}ms`;
+      return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
     }
     if (completion?.kind === "result") return { result: completion.value, logs };
-    logs.push(`[ERROR] Code execution failed: ${completion?.message ?? "Code Mode worker exited without a result"}`);
-    return { result: null, logs };
+    const message = completion?.message ?? "Code Mode worker exited without a result";
+    // Never truncate through a credential before invocation redaction can see it.
+    const error = message.length <= 4096 ? message : "Code Mode error message exceeded the diagnostic limit";
+    return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
   } catch {
-    return { result: null, logs: [...logs, "[ERROR] Code execution failed: Code Mode worker failed"] };
+    const error = "Code Mode worker failed";
+    return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
   } finally {
     stopping = true;
     clearTimeout(timer);

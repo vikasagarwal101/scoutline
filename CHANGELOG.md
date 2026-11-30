@@ -26,13 +26,21 @@
 
 ### Fixed
 
+- **Code Mode execution errors (#330):** `code run` and `code eval` now exit 1 with a redacted `CODE_EXECUTION_ERROR` for syntax, uncaught runtime, worker, and deadline failures, including with `--logs`. Successful null results and console logs retain their output shape.
+
 - Fixed Code Mode hanging after it printed a result. Code Mode now runs in a QuickJS worker and closes its MCP sessions before returning, including waiting for a stdio child to exit after cancellation. Existing tool chains can still call tools with or without `await`. (#327)
 
-- Code Mode interfaces quote escaped property names and represent JSON enum literals and draft-07 tuple positions. (#420)
+- **Code Mode MCP results (#421):** a tool response that declares `isError: true` now reaches guest code as a catchable error instead of a successful value, and the Provider's diagnostic text stays out of guest output. The declared failure is classified after the MCP session call returns, so an application message that reads like a transport failure no longer evicts the session and replays the tool call. Empty and whitespace-only successful text is preserved verbatim instead of being coerced to numeric `0`; genuine numeric `0`, structured content, and the established successful result shape are unchanged.
 
 - **Archive flags without a value (#341):** `scoutline archive cdx --limit`, `--from`, `--to` and `--status`, and `scoutline archive get --at`, now return `VALIDATION_ERROR` before any request when any occurrence is named with a missing or empty value (`--limit`, `--limit=`, `--limit ""`), in the default flag mode and under `SCOUTLINE_STRICT_FLAGS`. A valueless occurrence was dropped silently: `--limit` queried with the default of 50, `--from`/`--to`/`--status` queried unfiltered, and `--at` looked up and replayed the best capture. A later valid occurrence of the same flag (`--limit --limit 2`) hid it as well. An omitted flag still means its default, a repeated valid flag still keeps its last value, and `--help` still prints help.
 
+- **Archive flag validation (#410, #412, #414, #416):** `scoutline archive` returns `VALIDATION_ERROR` before any request in four more cases. Under `SCOUTLINE_STRICT_FLAGS`, an option that another subcommand reads is rejected for the selected one (`archive get <url> --limit 5`, `archive cdx <url> --at 2020`), with the subcommand read even when options come before it; without strict flags such an option is still ignored. A `--timeout`, or a `diff` `--since`, named without a value is rejected even when a later repeat is valid (`--timeout --timeout 300`, `--since --since 30d`). A whitespace-only `--from`, `--to` or `--status` is rejected instead of being sent. `--from` and `--to` must be a Wayback timestamp of 1 to 14 digits (`2020`, `20200101`); any nonblank `--status` is still sent as supplied. Valid repeats keep their last value, and `--help` still prints help.
+
 - **Vision batch prompt placeholders (#352):** `{filename}` and `{filepath}` resolve in one pass over the original template, so placeholder-shaped text inside a substituted filename or path (for example a file named `file-{filepath}.png` with `Describe {filename} @ {filepath}`) reaches the provider literally instead of expanding into a malformed nested path. Ordinary and repeated tokens, `$&` and other replacement metacharacters, glob absolute-source and manifest verbatim-source semantics, and the `diff` token rejection are unchanged.
+
+- **Code Mode tool names that collide (#422):** `scoutline code run`, `code eval`, `code interfaces` and `tools --typescript` return `VALIDATION_ERROR` (exit 1) and call no tool when two advertised MCP tools map to one guest name, such as `foo-bar` beside `foo_bar`, or a dotted `foo.bar` beside `foo_bar`. The error names both tools. The later registration used to answer for both, whichever order the server advertised them in, so a chain could call a different tool than the one it named, and `code interfaces` listed one access path for two tools. Catalogs without a collision are unchanged, and this failure does not start the registration auth probe.
+
+- Code Mode interfaces quote escaped property names and represent JSON enum literals and draft-07 tuple positions. (#420)
 
 - **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.
 
@@ -94,6 +102,8 @@
 
 - **Bounded investigation API redirects:** requirements/caller acquisition refuses redirects on its app-to-supplier API requests, preventing hidden follow-up hops inside one counted fetch. This does not enforce the remote Reader's content-URL DNS or redirect policy; normal Reader commands are unchanged.
 - **Bounded investigation timeouts:** direct acquisition calls refuse a `NaN`, infinite or over-ceiling `timeoutMs` with `VALIDATION_ERROR` before any reservation or request, instead of starting a paid request under a timer Node coerces to 1 ms. Requirements and caller modes pass the engine's bounded remaining time and are unchanged.
+
+- **Caller cancellation release diagnostic:** pre-dispatch cancellation reports an observed ownership-release failure without asserting ownership state after process exit; the interrupted start reference remains available in error help.
 
 - **Caller attribution and late interruption:** evidence pages retain known Reader provider, final URL, cache-service state, serve time and supplied representation metadata across continuation/history. Missing legacy or unobserved attribution stays unknown. An interrupt during publication returns exit 130 and an inspectable reference while preserving the committed round's work outcome; the cancelled response is bounded and rehashed.
 

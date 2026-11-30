@@ -522,6 +522,10 @@ inside the investigation.
 
 ### Caller-assisted Investigation (`investigate --caller-request`, EXPERIMENTAL)
 
+Pre-dispatch cancellation reports an observed ownership-release failure; it does
+not establish ownership state after exit. An interrupted start can retain its
+reference in error help, and the record remains until intentionally deleted.
+
 `investigate --caller-request <file|->` or `--caller-request-json '<json>'`
 executes one of five closed operations (`schemaVersion: 1`):
 `start` and `continue` are explicit bounded rounds over the retained

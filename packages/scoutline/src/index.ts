@@ -124,6 +124,7 @@ import { isExtractMode, type ExtractMode } from "./lib/extract.js";
 import {
   runCodeFile,
   evalCode,
+  parseCodeTimeout,
   printInterfaces,
   printPromptTemplate,
   CODE_HELP,
@@ -5858,7 +5859,11 @@ async function handleCode(
   }
 
   const command = positional[0];
-  const timeout = flags.timeout ? parseInt(flags.timeout as string, 10) : undefined;
+  // #345: validate the execution timeout BEFORE any MCP registration or
+  // executor startup. The flag is consumed only by the two execution
+  // subcommands; `interfaces` and `prompt` never start an executor.
+  const timeout =
+    command === "run" || command === "eval" ? parseCodeTimeout(flags.timeout) : undefined;
   const includeLogs = flags.logs === true;
 
   switch (command) {

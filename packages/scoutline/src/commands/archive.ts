@@ -40,6 +40,9 @@ Subcommands:
   get <url>                Fetch a capture's raw original content (toolbar stripped)
   diff <url>               Compare a Wayback snapshot against the live page
 
+Each subcommand accepts only its own options. With SCOUTLINE_STRICT_FLAGS
+set, an option of another subcommand is rejected instead of ignored.
+
 Options for 'archive cdx':
   --from <timestamp>       Earliest timestamp (e.g. 2020, 20200101)
   --to <timestamp>         Latest timestamp (e.g. 2025, 20251231)
@@ -1127,10 +1130,15 @@ export function parseArchiveTokens(tokens: readonly string[]): {
  * failure mode (valueless boolean form, non-digit/zero, over-ceiling);
  * returns undefined when the flag is absent. Shared by cdx, get, and diff
  * so invalid values fail loudly on every subcommand (#172 — cdx/get
- * previously dropped the flag silently).
+ * previously dropped the flag silently). Every occurrence is read (#412):
+ * the parser keeps the last, so in `--timeout --timeout 300` the valid
+ * repeat hid the occurrence without a value.
  */
-function parseArchiveTimeout(raw: string | boolean | undefined): number | undefined {
-  if (raw !== undefined && typeof raw !== "string") {
+function parseArchiveTimeout(
+  args: readonly string[],
+  raw: string | boolean | undefined,
+): number | undefined {
+  if (hasValuelessFlag(args, "--timeout")) {
     // Boolean form (`--timeout` with no value) is not silently
     // ignored — matches the watch family's --timeout/--since gates.
     throw new ValidationError(
@@ -1169,20 +1177,26 @@ const CDX_FILTER_HELP: Readonly<Record<string, string>> = {
 };
 
 /**
- * Whether `--flag` occurs in `args` without a value (#341). Same rule as
- * the parser: the next token is the value only when it exists, is non-empty
- * and does not start with "-", so `--from`, `--from=` and `--from ""` are
- * all valueless. The parser keeps only the last occurrence of a repeated
- * flag, where a later `--from 2020` hid the valueless one, so every
- * occurrence is read here.
+ * Every value `--flag` takes in `args`, in order; `true` where an occurrence
+ * stands without one (#341). Same rule as the parser: the next token is the
+ * value only when it exists, is non-empty and does not start with "-", so
+ * `--from`, `--from=` and `--from ""` are all valueless. The parser keeps
+ * only the last occurrence of a repeated flag, where a later `--from 2020`
+ * hid the valueless one, so every occurrence is read here.
  */
-function hasValuelessFlag(args: readonly string[], flag: string): boolean {
+function flagValues(args: readonly string[], flag: string): (string | true)[] {
+  const values: (string | true)[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] !== flag) continue;
     const next = args[i + 1];
-    if (!next || next.startsWith("-")) return true;
+    values.push(next && !next.startsWith("-") ? next : true);
   }
-  return false;
+  return values;
+}
+
+/** Whether any occurrence of `--flag` stands without a value. */
+function hasValuelessFlag(args: readonly string[], flag: string): boolean {
+  return flagValues(args, flag).includes(true);
 }
 
 /**
@@ -1223,6 +1237,22 @@ export async function handleArchive(
         throw new ValidationError(`${flag} requires a value.`, hint);
       }
     }
+    // #414, #416: a filter value that was supplied must be usable, at every
+    // occurrence like the valueless forms above. A blank is no filter.
+    // --from/--to carry the CDX server's timestamp, 1 to 14 digits of
+    // yyyyMMddhhmmss with the shorter prefixes it documents. --status is
+    // whatever regex the CDX server filters statuscode by (`2..` for one),
+    // so a nonblank value is forwarded as supplied.
+    for (const flag of ["--from", "--to", "--status"]) {
+      for (const value of flagValues(args, flag)) {
+        if (value === true || value.trim() === "") {
+          throw new ValidationError(`${flag} requires a value.`, CDX_FILTER_HELP[flag]);
+        }
+        if (flag !== "--status" && !/^[0-9]{1,14}$/.test(value)) {
+          throw new ValidationError(`Invalid ${flag} timestamp: "${value}".`, CDX_FILTER_HELP[flag]);
+        }
+      }
+    }
 
     let limit: number | undefined;
     if (typeof flags.limit === "string") {
@@ -1238,7 +1268,7 @@ export async function handleArchive(
       limit = parsedLimit;
     }
 
-    const timeout = parseArchiveTimeout(flags.timeout);
+    const timeout = parseArchiveTimeout(args, flags.timeout);
 
     const options: ArchiveCdxOptions = {
       ...(typeof flags.from === "string" ? { from: flags.from } : {}),
@@ -1276,7 +1306,7 @@ export async function handleArchive(
       );
     }
 
-    const timeout = parseArchiveTimeout(flags.timeout);
+    const timeout = parseArchiveTimeout(args, flags.timeout);
 
     const options: ArchiveGetOptions = {
       ...(typeof flags.at === "string" ? { at: flags.at } : {}),
@@ -1308,8 +1338,16 @@ export async function handleArchive(
       );
     }
     const since = flags.since;
+    // #412: the parser keeps the last occurrence, so `--since --since 30d`
+    // read as valid. Every occurrence must carry a value.
+    if (hasValuelessFlag(args, "--since")) {
+      throw new ValidationError(
+        "--since requires a value.",
+        "Use an ISO date (2026-08-01), ISO datetime (2026-08-01T12:00:00Z), or duration (30d).",
+      );
+    }
 
-    const timeout = parseArchiveTimeout(flags.timeout);
+    const timeout = parseArchiveTimeout(args, flags.timeout);
 
     return invokeCommand(
       deps.invocation,

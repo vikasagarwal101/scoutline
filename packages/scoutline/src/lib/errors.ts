@@ -29,6 +29,7 @@ export type ScoutlineErrorCode =
   | "FILE_ERROR"
   | "UNKNOWN_ERROR"
   | "CONFIGURATION_ERROR"
+  | "CODE_EXECUTION_ERROR"
   | "TEST_ISOLATION_VIOLATION"
   // User-initiated cancellation (SIGINT / caller abort). Not an input
   // defect: no HTTP statusCode semantics, exit 130 per the repo's

@@ -9,6 +9,7 @@
  */
 
 import * as fs from "node:fs/promises";
+import { ScoutlineError } from "../lib/errors.js";
 import { ZaiCodeModeClient } from "../lib/code-mode.js";
 import type { CommandContext, CommandResult } from "../command-invocation.js";
 
@@ -33,6 +34,7 @@ export async function runCodeFile(
   const codeClient = new ZaiCodeModeClient({ env: options.env });
   try {
     const result = await codeClient.callToolChain(code, options.timeout);
+    if (result.error !== undefined) throw new ScoutlineError(`Code execution failed: ${result.error}`, "CODE_EXECUTION_ERROR");
     const data = options.includeLogs ? result : result.result;
     return { kind: "data", data };
   } finally {
@@ -48,6 +50,7 @@ export async function evalCode(
   const codeClient = new ZaiCodeModeClient({ env: options.env });
   try {
     const result = await codeClient.callToolChain(code, options.timeout);
+    if (result.error !== undefined) throw new ScoutlineError(`Code execution failed: ${result.error}`, "CODE_EXECUTION_ERROR");
     const data = options.includeLogs ? result : result.result;
     return { kind: "data", data };
   } finally {
@@ -84,7 +87,9 @@ Usage:
 
 Options:
   --timeout <ms>   Execution timeout (default: 30000)
-  --logs           Include console logs in output
+  --logs           Include console logs in successful output
+
+Execution failures return CODE_EXECUTION_ERROR (exit 1), including with --logs.
 
 Examples:
   scoutline code run ./chain.ts

@@ -167,6 +167,10 @@ credential or transport access:
 
 Vision results are never written to the local response cache.
 
+## Code Mode execution errors
+
+`scoutline code run` and `code eval` report syntax errors, uncaught errors, worker failures, and execution deadlines as `CODE_EXECUTION_ERROR` with exit 1 and a redacted stderr envelope. This also applies with `--logs`; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
+
 ## Raw MCP Tools (Z.AI)
 
 Use these when you need schemas or direct tool invocation.
@@ -183,11 +187,15 @@ scoutline call scoutline.zai.search.webSearchPrime --json '{"search_query":"LLM 
 
 ## Code Mode (Z.AI, TypeScript tool chains)
 
+Each advertised tool gets one guest name such as `scoutline_zai.search_<tool>`: the dotted segments after the namespace are joined with `_`, any character outside letters, digits and underscores becomes `_`, and a segment that starts with a digit gains a leading `_`. When two tools map to the same guest name (for example `foo-bar` and `foo_bar`, or `foo.bar` and `foo_bar`), `code run`, `code eval`, `code interfaces` and `tools --typescript` fail with `VALIDATION_ERROR` (exit 1) before any tool is called.
+
 ```bash
 scoutline code run ./chain.ts
 scoutline code eval "await call('scoutline.zai.search.webSearchPrime', { search_query: 'Z.AI' })"
 scoutline code interfaces
 ```
+
+A tool response that declares an error throws in the guest script, so `try/catch` around the call catches it as `MCP tool call failed`; the Provider's diagnostic text stays out of guest output, and the call is not retried. Empty and whitespace-only success text arrives as that exact string rather than numeric `0`; numeric-looking text, structured content, and other successful results keep their established shapes.
 
 ## Performance Tuning
 

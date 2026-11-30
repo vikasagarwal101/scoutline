@@ -52,6 +52,8 @@ export interface CacheClearReport {
   readonly responsesCleared: number;
   readonly toolsCleared: number;
   readonly bytesFreed: number;
+  readonly responseStagesPurged?: number;
+  readonly responseStagesSkipped?: number | null;
 }
 
 /**
@@ -159,7 +161,9 @@ export function formatCacheClear(result: CacheClearReport): string {
   return (
     `Cleared ${result.responsesCleared} response ${pluralEntry(result.responsesCleared)} ` +
     `and ${result.toolsCleared} tool ${pluralEntry(result.toolsCleared)} ` +
-    `(${formatBytes(result.bytesFreed)} freed)`
+    `(${formatBytes(result.bytesFreed)} freed)` +
+    (result.responseStagesPurged === undefined ? "" :
+      `; response stages: ${result.responseStagesPurged} purged, ${result.responseStagesSkipped === null ? "not scanned" : `${result.responseStagesSkipped ?? 0} skipped`}`)
   );
 }
 
@@ -307,9 +311,10 @@ Subcommands:
           Skipped removals can still exit 0; counts and bytes include only
           files actually removed. If the response write lock times out,
           no responses are removed; tool clearing can still succeed.
-          Clear and prune retain response staging files, which may contain
-          cached data. Remove abandoned stages manually only after all
-          processes using this cache have stopped.
+          On trusted Linux cache storage, clear removes response stages only
+          when their recorded writer is demonstrably gone. Legacy, live,
+          foreign, and unverifiable stages are retained and reported separately.
+          Prune retains all response stages, which may contain cached data.
   prune   Delete expired entries from both caches by stored timestamp
           (DESIGN D1: ts, never mtime). Without flags, prune uses the
           effective TTL; with --older-than, that duration replaces the

@@ -285,25 +285,14 @@ describe("findUnknownStrictFlag (pure)", () => {
         "--timeout",
         "30",
       ],
-      archive: [
-        "diff",
-        "https://example.com",
-        "--since",
-        "30d",
-        "--at",
-        "20230601000000",
-        "--from",
-        "20230101",
-        "--to",
-        "20231231",
-        "--limit",
-        "5",
-        "--status",
-        "200",
-        "--timeout",
-        "30",
-        "--raw",
-      ],
+      // #410: this vector used to be one `diff` invocation that also carried
+      // `--at`, `--from`, `--to`, `--limit`, `--status` and `--raw` — flags
+      // only `get` and `cdx` read. It passed because the archive row was the
+      // union of all three subcommands, so the expectation pinned the defect:
+      // under strict flags `archive diff <url> --at 2020` exited 0 and dispatch
+      // dropped `--at`. What a subcommand reads is its own flags, so the valid
+      // expectation is one subcommand's flags.
+      archive: ["get", "https://example.com", "--at", "20230601000000", "--raw", "--timeout", "30"],
       watch: [
         "add",
         "https://example.com",
@@ -356,6 +345,45 @@ describe("findUnknownStrictFlag (pure)", () => {
       assert.strictEqual(findUnknownStrictFlag("search", ["q", "--count", "5"]), "--count");
     } finally {
       STRICT_FLAG_ALLOWLIST.search = saved;
+    }
+  });
+
+  it("archive checks each flag against the subcommand the parser selects (#410)", () => {
+    // A flag another subcommand reads is unknown to the selected one, and the
+    // subcommand is found behind leading options, as dispatch finds it.
+    for (const [argv, rejected] of [
+      [["get", "https://example.com", "--limit", "5"], "--limit"],
+      [["cdx", "https://example.com", "--at", "2020"], "--at"],
+      [["diff", "https://example.com", "--since", "30d", "--from", "2020"], "--from"],
+      [["--limit", "5", "get", "https://example.com"], "--limit"],
+      [["--at", "2020", "cdx", "https://example.com"], "--at"],
+    ]) {
+      assert.strictEqual(findUnknownStrictFlag("archive", argv), rejected, argv.join(" "));
+    }
+    for (const argv of [
+      ["cdx", "https://example.com", "--from", "2020", "--to", "2021", "--status", "200", "--limit", "5", "--timeout", "30"],
+      ["get", "https://example.com", "--at", "best", "--raw", "--timeout", "30"],
+      ["diff", "https://example.com", "--since", "30d", "--timeout", "30"],
+      ["--timeout", "30", "get", "https://example.com"],
+    ]) {
+      assert.strictEqual(findUnknownStrictFlag("archive", argv), undefined, argv.join(" "));
+    }
+  });
+
+  it("archive with no subcommand, or an unknown one, keeps the union row (#410)", () => {
+    // The handler prints help for the first and names the subcommand for the
+    // second. Neither sends a request, so no flag is silently dropped. The
+    // last vector is named after an inherited property: still an unknown
+    // subcommand, not a flag set to read off the prototype chain.
+    for (const argv of [
+      ["--help"],
+      ["--limit", "5"],
+      ["frobnicate", "--at", "2020"],
+      ["constructor", "https://example.com", "--limit", "5"],
+      ["toString", "https://example.com", "--at", "2020"],
+      ["__proto__", "--raw", "--limit", "5"],
+    ]) {
+      assert.strictEqual(findUnknownStrictFlag("archive", argv), undefined, argv.join(" "));
     }
   });
 });

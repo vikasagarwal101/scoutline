@@ -27,7 +27,7 @@ input.on("line", line => {
     result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "stdio-fixture", version: "1" } };
   } else if (method === "tools/list") {
     if (mode === "inherited-pipe-failure") {
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: "fixture registration failure" } }) + "\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Connection closed (fixture registration failure)" } }) + "\n");
       return;
     }
     result = { tools: [{

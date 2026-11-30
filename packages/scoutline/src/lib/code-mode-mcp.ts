@@ -1,7 +1,8 @@
 import RefParser from "@apidevtools/json-schema-ref-parser";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { buildMcpCallTemplate } from "./mcp-config.js";
 import { codeModeInterfaces, codeModeToolInterface, type CodeModeTool } from "./code-mode-interfaces.js";
 import { runCodeModeChain, type CodeModeResult } from "./code-mode-executor.js";
@@ -21,7 +22,9 @@ type StdioServer = {
   env: Record<string, string>;
   timeout: number;
 };
-type Session = { client: Client; childClosed?: Promise<void> };
+type Server = HttpServer | StdioServer;
+type Session = { client: Client; ready: Promise<void>; childClosed?: Promise<void>; closing?: Promise<void> };
+type ServerSlot = { config: Server; current?: Session; draining?: Promise<void> };
 
 // The pinned SDK allows 2 s for EOF, then 2 s for SIGTERM, then sends
 // SIGKILL. Keep the join beyond that escalation, but a descendant that
@@ -40,6 +43,21 @@ async function joinStdioClose(closed: Promise<void>): Promise<void> {
   }
 }
 
+
+// Match @utcp/mcp 1.2.0's classifier. The typed MCP cases must precede
+// message checks so text from a protocol/application error cannot cause replay.
+function sessionFailure(error: unknown): "transient" | "auth" | "timeout" | undefined {
+  if (error instanceof McpError) {
+    if (error.code === ErrorCode.ConnectionClosed && /\bconnection closed\b/i.test(error.message)) return "transient";
+    return error.code === ErrorCode.RequestTimeout ? "timeout" : undefined;
+  }
+  if (error instanceof StreamableHTTPError && (error.code === 401 || error.code === 403)) return "auth";
+  const message = String((error as { message?: unknown } | null | undefined)?.message ?? error).toLowerCase();
+  if (/\b(?:http[ _-]?)?40[13]\b|unauthorized|forbidden|authentication|authorization|invalid[ _-]?token/.test(message)) return "auth";
+  if (message.includes("timed out") || message.includes("-32001")) return "timeout";
+  if (/closed|disconnected|econnreset|etimedout|already initialized/.test(message)) return "transient";
+  return undefined;
+}
 
 export interface CodeModeClient {
   readonly closed?: boolean;
@@ -87,20 +105,20 @@ function toolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 /** Owns the MCP sessions for one Code Mode invocation. */
 export class DirectCodeModeClient implements CodeModeClient {
   private readonly sessions = new Set<Session>();
-  private readonly tools = new Map<string, { metadata: CodeModeTool; client: Client; remoteName: string; timeout: number }>();
+  private readonly tools = new Map<string, { metadata: CodeModeTool; server: ServerSlot; remoteName: string }>();
   private closing?: Promise<void>;
 
   async registerManual(template: Template): Promise<{ success: boolean }> {
     const namespace = template.name.replace(/[^\w]/g, "_");
     try {
       // These configurations are constructed by buildMcpCallTemplate, never by guest code.
-      const servers = template.config.mcpServers as Record<string, HttpServer | StdioServer>;
-      for (const [serverName, server] of Object.entries(servers)) {
-        const { client } = await this.connect(server);
-        const timeout = server.timeout * 1000;
-        // Match the existing UTCP discovery surface. Following cursors here
-        // would extend registration beyond its existing per-server request.
-        const list = await client.listTools(undefined, { timeout });
+      const servers = template.config.mcpServers as Record<string, Server>;
+      for (const [serverName, config] of Object.entries(servers)) {
+        const server: ServerSlot = { config };
+        const timeout = config.timeout * 1000;
+        // Preserve first-page discovery. Only reconnect when the operation fails
+        // with a legacy transient session error.
+        const list = await this.withSession(server, client => client.listTools(undefined, { timeout }));
         for (const tool of list.tools) {
           const name = `${namespace}.${serverName}.${tool.name}`;
           const [inputs, outputs] = await Promise.all([
@@ -109,7 +127,7 @@ export class DirectCodeModeClient implements CodeModeClient {
           ]);
           this.tools.set(name, {
             metadata: { name, description: tool.description ?? "", inputs, outputs },
-            client, remoteName: tool.name, timeout,
+            server, remoteName: tool.name,
           });
         }
       }
@@ -122,11 +140,10 @@ export class DirectCodeModeClient implements CodeModeClient {
     }
   }
 
-  private async connect(server: HttpServer | StdioServer): Promise<Session> {
+  private connect(server: Server, signal?: AbortSignal): Session {
     const client = new Client({ name: "scoutline-code-mode", version: "1.0.0" });
-    const timeout = server.timeout * 1000;
-    const session: Session = { client };
-    this.sessions.add(session);
+    const options = { timeout: server.timeout * 1000, signal };
+    let session: Session;
     if (server.transport === "stdio") {
       const transport = new StdioClientTransport({
         command: server.command,
@@ -136,18 +153,81 @@ export class DirectCodeModeClient implements CodeModeClient {
         stderr: process.env.UTCP_MCP_CHILD_STDERR === "inherit" ? "inherit" : "ignore",
       });
       const closed = new Promise<void>(resolve => { client.onclose = resolve; });
-      const connecting = client.connect(transport, { timeout });
+      session = { client, ready: client.connect(transport, options) };
       // start() spawns synchronously. A failed spawn with no PID has no child to join.
       if (transport.pid !== null && transport.pid !== undefined) session.childClosed = closed;
-      await connecting;
     } else {
       const transport = new StreamableHTTPClientTransport(new URL(server.url), {
         requestInit: { headers: server.headers },
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1.5, maxReconnectionDelay: 30000 },
       });
-      await client.connect(transport, { timeout });
+      session = { client, ready: client.connect(transport, options) };
     }
+    // Publish ownership before awaiting the handshake, so deadline cleanup
+    // includes a reconnect even when initialization has not answered.
+    this.sessions.add(session);
     return session;
+  }
+
+  private assertActive(signal?: AbortSignal): void {
+    signal?.throwIfAborted();
+    if (this.closed) throw new Error("Code Mode MCP client is shutting down");
+  }
+
+  private async withSession<T>(
+    server: ServerSlot, operation: (client: Client) => Promise<T>, signal?: AbortSignal,
+  ): Promise<T> {
+    let previousError: unknown;
+    for (let attempt = 0; ; attempt++) {
+      this.assertActive(signal);
+      try {
+        while (server.draining) await server.draining;
+      } catch (cleanupError) {
+        throw previousError ?? cleanupError;
+      }
+      this.assertActive(signal);
+      let session: Session | undefined;
+      try {
+        session = server.current ??= this.connect(server.config, signal);
+        await session.ready;
+        this.assertActive(signal);
+        if (server.current !== session) throw new Error("MCP session was replaced");
+        return await operation(session.client);
+      } catch (error) {
+        if (signal?.aborted || this.closed) throw error;
+        const failure = sessionFailure(error);
+        if (session && failure) {
+          try {
+            await this.evictSession(server, session);
+          } catch {
+            // A failed close cannot prove a safe redial. Keep the MCP error
+            // (and the registration sentinel's auth probe) authoritative.
+            throw error;
+          }
+        }
+        if (failure !== "transient" || attempt === 1 || signal?.aborted || this.closed) throw error;
+        // Preserve the legacy replay: a connection failure does not establish
+        // whether a tool already ran. Never replay more than once per operation.
+        previousError = error;
+      }
+    }
+  }
+
+  private evictSession(server: ServerSlot, session: Session): Promise<void> {
+    if (server.current !== session) {
+      // A concurrent operation may already have evicted this exact session.
+      // Do not clear the slot or close the replacement on a stale failure.
+      return session.closing ?? Promise.reject(new Error("MCP session ownership changed"));
+    }
+    server.current = undefined;
+    const draining = this.closeSession(session);
+    server.draining = draining;
+    void draining.then(() => {
+      if (server.draining === draining) server.draining = undefined;
+    }, () => {
+      // Keep a failed drain in the slot so another call cannot redial it.
+    });
+    return draining;
   }
 
   async getAllToolsTypeScriptInterfaces(): Promise<string> {
@@ -161,7 +241,10 @@ export class DirectCodeModeClient implements CodeModeClient {
       call: async (name, args, signal) => {
         const tool = this.tools.get(name);
         if (!tool) throw new Error("Unknown Code Mode tool");
-        return toolValue(await tool.client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout: tool.timeout }));
+        const timeout = tool.server.config.timeout * 1000;
+        const result = await this.withSession(tool.server, client =>
+          client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout }), signal);
+        return toolValue(result);
       },
     });
   }
@@ -174,18 +257,25 @@ export class DirectCodeModeClient implements CodeModeClient {
     return this.closing ??= this.closeSessions();
   }
 
+  private closeSession(session: Session): Promise<void> {
+    return session.closing ??= this.finishSessionClose(session);
+  }
+
+  private async finishSessionClose(session: Session): Promise<void> {
+    const { client, childClosed } = session;
+    // The SDK can resolve close() after sending SIGKILL, before the child has exited.
+    const closing = await Promise.allSettled([
+      client.close(),
+      childClosed && joinStdioClose(childClosed),
+    ]);
+    if (closing.some(result => result.status === "rejected")) throw new Error("MCP session close failed");
+    this.sessions.delete(session);
+  }
+
   private async closeSessions(): Promise<void> {
-    const sessions = [...this.sessions];
-    this.sessions.clear();
     this.tools.clear();
-    const results = await Promise.allSettled(sessions.map(async ({ client, childClosed }) => {
-      // The SDK can resolve close() after sending SIGKILL, before the child has exited.
-      const closing = await Promise.allSettled([
-        client.close(),
-        childClosed && joinStdioClose(childClosed),
-      ]);
-      if (closing.some(result => result.status === "rejected")) throw new Error("MCP session close failed");
-    }));
+    const results = await Promise.allSettled([...this.sessions].map(session => this.closeSession(session)));
+    this.sessions.clear();
     if (results.some(result => result.status === "rejected")) throw new Error("Code Mode MCP cleanup failed");
   }
 }

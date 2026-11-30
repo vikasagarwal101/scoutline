@@ -18,7 +18,7 @@ function childIsAlive(pid) {
   }
 }
 
-async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode } = {}) {
+async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode, fault, requestTimeout } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-"));
   const ledger = join(dir, "mcp.log");
   const stdioLedger = join(dir, "stdio.log");
@@ -60,6 +60,8 @@ async function runCode(t, args, { script, stdio, natural = false, nextPage = fal
       } : {}),
       CODE_MODE_TEST_NATURAL_EXIT: natural ? "1" : "0",
       CODE_MODE_TEST_NEXT_PAGE: nextPage ? "1" : "0",
+      CODE_MODE_TEST_FAULT: fault,
+      Z_AI_TIMEOUT: requestTimeout,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -206,7 +208,7 @@ test("a descendant retaining MCP stdout cannot keep the CLI alive", {
 test("incomplete stdio cleanup preserves the registration failure auth probe", {
   skip: process.platform === "win32" ? "requires POSIX subprocess semantics" : false,
 }, async t => {
-  const { result } = await runCode(t, [], {
+  const { result, stdio } = await runCode(t, [], {
     stdio: "inherited-pipe-failure",
     moduleCode: url => `
       import { ZaiCodeModeClient } from ${JSON.stringify(url)};
@@ -225,4 +227,57 @@ test("incomplete stdio cleanup preserves the registration failure auth probe", {
   });
   assert.equal(result.code, "AUTH_ERROR");
   assert.doesNotMatch(result.message, /fixture registration failure|stdio close event/);
+  // The registration failed with a retryable connection error, but the
+  // inherited pipe prevents confirming eviction. Do not start another child.
+  assert.equal(stdio.match(/^pid \d+$/gm)?.length, 1);
+  assert.match(stdio, /^descendant \d+$/m);
+});
+
+function searchRequests(ledger) {
+  return ledger.split("\n").filter(line => line.endsWith(" /api/mcp/web_search_prime/mcp"))
+    .map(line => line.split(" ")[0])
+    .filter(method => method !== "notifications/initialized" && method !== "notifications/cancelled");
+}
+
+test("Code Mode preserves the locked MCP client's one transient redial", async t => {
+  const args = ["eval", 'return scoutline_zai.search_synthetic_echo({ message: "retry" });', "--logs", "--timeout", "1800"];
+  for (const [fault, attempts] of [
+    [undefined, ["initialize", "tools/list", "tools/call"]],
+    ["list-disconnect", ["initialize", "tools/list", "initialize", "tools/list", "tools/call"]],
+    ["call-disconnect", ["initialize", "tools/list", "tools/call", "initialize", "tools/call"]],
+    ["call-disconnect-twice", ["initialize", "tools/list", "tools/call", "initialize", "tools/call"]],
+  ]) {
+    await t.test(fault ?? "healthy", async t => {
+      const { result, ledger } = await runCode(t, args, { fault });
+      assert.deepEqual(searchRequests(ledger), attempts);
+      assert.deepEqual(result, fault === "call-disconnect-twice"
+        ? { result: null, logs: ["[ERROR] Code execution failed: MCP tool call failed"] }
+        : { result: "echo:retry", logs: [] });
+    });
+  }
+});
+
+test("Code Mode does not redial on auth, application errors, or an MCP request timeout", async t => {
+  for (const fault of ["call-auth", "call-application-error", "call-timeout"]) {
+    await t.test(fault, async t => {
+      const message = fault === "call-timeout" ? "hold" : "nonretry";
+      const { result, ledger } = await runCode(t, [
+        "eval", `return scoutline_zai.search_synthetic_echo({ message: "${message}" });`,
+        "--logs", "--timeout", "2800",
+      ], { fault, requestTimeout: "1000", natural: true });
+      assert.deepEqual(searchRequests(ledger), ["initialize", "tools/list", "tools/call"]);
+      assert.deepEqual(result, { result: null, logs: ["[ERROR] Code execution failed: MCP tool call failed"] });
+      if (fault === "call-timeout") assert.match(ledger, /held request aborted[\s\S]*would force exit/);
+    });
+  }
+});
+
+test("a Code Mode deadline aborts an in-flight reconnect before replay", async t => {
+  const { result, ledger } = await runCode(t, [
+    "eval", 'return scoutline_zai.search_synthetic_echo({ message: "retry" });',
+    "--logs", "--timeout", "1400",
+  ], { fault: "abort-redial", natural: true });
+  assert.deepEqual(searchRequests(ledger), ["initialize", "tools/list", "tools/call", "initialize"]);
+  assert.match(ledger, /reconnect request aborted[\s\S]*would force exit/);
+  assert.deepEqual(result, { result: null, logs: ["[ERROR] Code execution failed: Script execution timeout after 1400ms"] });
 });

@@ -17,6 +17,7 @@ EXPERIMENTAL caller-assisted operations:
   Bounded acquisition refuses redirects on the supplier API hop.
   Evidence pages retain known Reader/cache attribution; unavailable metadata stays unknown.
   A late invocation interrupt exits 130 without undoing a committed round.
+  Pre-dispatch cancellation reports a failed ownership release when observed.
   Start IDs: [A-Za-z0-9_-]{1,64}; continuation IDs remain bounded to 128 UTF-8 bytes.
   Unsafe recovery profiles refuse before work. A committed-view error carries
   an inspect selector in JSON help; do not repeat the mutation.
@@ -127,7 +128,10 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
         ...identity});
     } catch(error) {
       if(unified.externalSignal?.aborted && error instanceof ValidationError && error.code==="VALIDATION_ERROR" && error.message==="Round cancelled before dispatch.") {
-        throw new ScoutlineError(error.message,error.code,{statusCode:error.statusCode,help:error.help,
+        const message=Object.hasOwn(error,"releaseFailure")
+          ? `${error.message} Ownership release failed; ownership state after process exit is unknown.`
+          : error.message;
+        throw new ScoutlineError(message,error.code,{statusCode:error.statusCode,help:error.help,
           retryable:error.retryable,retryAfterMs:error.retryAfterMs,exitCode:130});
       }
       throw error;

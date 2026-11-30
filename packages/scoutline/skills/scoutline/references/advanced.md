@@ -167,6 +167,10 @@ credential or transport access:
 
 Vision results are never written to the local response cache.
 
+## Code Mode execution errors
+
+`scoutline code run` and `code eval` report syntax errors, uncaught errors, worker failures, and execution deadlines as `CODE_EXECUTION_ERROR` with exit 1 and a redacted stderr envelope. This also applies with `--logs`; successful `--logs` output retains the result and console logs.
+
 ## Raw MCP Tools (Z.AI)
 
 Use these when you need schemas or direct tool invocation.

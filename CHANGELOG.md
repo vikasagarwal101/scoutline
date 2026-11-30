@@ -54,6 +54,8 @@
 
 - **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
 
+- **Firecrawl stale crawl recovery (#390):** Concurrent crawls now retain and resume a saved successor when a delayed response reports an older job missing. Terminal cleanup checks ownership under the same lock; if cleanup cannot acquire the lock or inspect the state, the terminal outcome is returned and the saved record may remain for a later resume.
+
 - **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
 
 - **Parallel research resume (#363):** A late terminal poll no longer removes a newer run's saved resume ID, preventing an unnecessary additional task creation. A 404 adopts an already-published successor under the lock. Terminal cleanup is best effort: contention or filesystem failure can leave a finished run's ID to be resumed by the next invocation.

@@ -999,18 +999,27 @@ async function reclaimOrCreateCrawlJob(
   stateFile: AsyncJobStateFile,
   transport: FirecrawlTransportDeps | undefined,
   stateDir: string | undefined,
+  failedId?: string,
+  mayRecreate = true,
 ): Promise<string> {
   return withCrawlLock(
     stateDir,
     identityHash,
     async () => {
-      // Resume whatever the previous holder persisted, independent of what
-      // /active reports. The not-found recreation caller drops the dead id
-      // before taking the lock, so it is never re-adopted here.
+      // A late 404 belongs to the polled ID, not necessarily the current
+      // record. Only its owner may remove it or create a replacement.
       const persisted = await stateFile.read(identityHash);
-      if (persisted !== null) return persisted.requestId;
+      if (failedId !== undefined) {
+        if (persisted !== null && persisted.requestId !== failedId) return persisted.requestId;
+        if (persisted === null || !mayRecreate) {
+          throw new ApiError("Firecrawl crawl job could not be found after recreate", 500);
+        }
+        await stateFile.remove(identityHash);
+      } else if (persisted !== null) {
+        return persisted.requestId;
+      }
       const active = await listActiveFirecrawlCrawls(apiKey, transport);
-      const matched = matchActiveCrawl(active, request, params);
+      const matched = matchActiveCrawl(active.filter((job) => job.id !== failedId), request, params);
       if (matched !== undefined) {
         return persistCrawlId(stateFile, identityHash, matched);
       }
@@ -1116,6 +1125,24 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
           );
         }
 
+        // Terminal results can arrive after another invocation replaced this
+        // job. Serialize the ownership check with replacement persistence.
+        const removeOwnedState = async (jobId: string): Promise<void> => {
+          try {
+            await withAsyncFileLock(stateDir, identityHash, async () => {
+              const current = await stateFile.read(identityHash);
+              if (current?.requestId === jobId) await stateFile.remove(identityHash);
+            }, {
+              timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+              staleMs: DEFAULT_LOCK_STALE_MS,
+              timeoutLabel: "Firecrawl crawl",
+              noWait: true,
+            });
+          } catch {
+            // Preserve the terminal outcome; a later run can resume retained state.
+          }
+        };
+
         // 3. Poll status to terminal, then collect the result once. We do
         //    NOT accumulate data[] across pre-completion polls — the
         //    completed response carries the full set (G0 #1).
@@ -1132,18 +1159,18 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // stays so a re-run re-polls this already-completed (and paid-
             // for) job instead of POSTing a second, doubly-charging one.
             const result = await collectCrawlResult(poll, apiKey, request, transport);
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             return result;
           }
           if (poll.status === "failed") {
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             throw new ApiError("Firecrawl crawl job failed", 500);
           }
           if (poll.status === "cancelled") {
             // F-3: "cancelled" is a documented terminal poll status. Drop
             // state and throw a typed terminal — 499 is the standard
             // client-closed-request code, keeping the retry classifier clean.
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             throw new ApiError("Firecrawl crawl job cancelled", 499);
           }
           if (poll.status === "not_found") {
@@ -1151,11 +1178,6 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // but at most once. A pathological server that 404s every
             // freshly-created job would otherwise loop and re-POST
             // indefinitely (each POST charges credits).
-            if (recreated) {
-              throw new ApiError("Firecrawl crawl job could not be found after recreate", 500);
-            }
-            recreated = true;
-            await stateFile.remove(identityHash);
             id = await reclaimOrCreateCrawlJob(
               apiKey,
               request,
@@ -1164,7 +1186,10 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
               stateFile,
               transport,
               stateDir,
+              id,
+              !recreated,
             );
+            recreated = true;
             continue;
           }
           // scraping: sleep and poll again. The state file already holds

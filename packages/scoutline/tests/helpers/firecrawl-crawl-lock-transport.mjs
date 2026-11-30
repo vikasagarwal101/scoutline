@@ -97,7 +97,18 @@ globalThis.fetch = async (raw, init) => {
   if (key.startsWith(`${CRAWL}/`)) {
     const id = key.slice(CRAWL.length + 1);
     log("poll", id);
-    if (vanished() === id) return new Response(null, { status: 404 });
+    if (existsSync(file(`terminal-${ROLE}`)) && readFileSync(file(`terminal-${ROLE}`), "utf8") === id) {
+      log("terminal-held", id);
+      await waitFor(`release-terminal-${ROLE}`);
+      return Response.json({ success: true, status: "completed", data: [{ markdown: `# ${id}`, metadata: { sourceURL: "https://offline.test/page" } }] });
+    }
+    if (vanished() === id) {
+      if (existsSync(file(`delay-404-${ROLE}`))) {
+        log("404-held", id);
+        await waitFor(`release-404-${ROLE}`);
+      }
+      return new Response(null, { status: 404 });
+    }
     const done = existsSync(file("complete"));
     return Response.json(done
       ? { success: true, status: "completed", data: [{ markdown: `# ${id}`, metadata: { sourceURL: "https://offline.test/page" } }] }

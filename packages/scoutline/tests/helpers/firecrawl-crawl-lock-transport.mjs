@@ -30,7 +30,7 @@
  * The after-command quota probe (`/v2/team/credit-usage`) is answered and
  * is not part of these rows.
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -70,7 +70,17 @@ async function waitFor(name) {
   }
 }
 
+let distinctLists = 0;
 function activeCrawls() {
+  if (existsSync(file("distinct"))) {
+    const { body: { url, ...options } } = JSON.parse(readFileSync(file("created"), "utf8"));
+    return [{ id: `job-distinct-${++distinctLists}`, url, createdAt: new Date().toISOString(), options }];
+  }
+  if (existsSync(file("cycle"))) {
+    const ids = JSON.parse(readFileSync(file("cycle"), "utf8"));
+    const { body: { url, ...options } } = JSON.parse(readFileSync(file("created"), "utf8"));
+    return ids.map((id) => ({ id, url, createdAt: new Date().toISOString(), options }));
+  }
   if (process.env.SCOUTLINE_TEST_ACTIVE !== "matching" || !existsSync(file("created"))) return [];
   if (existsSync(file("complete"))) return [];
   const { id, body: { url, ...options } } = JSON.parse(readFileSync(file("created"), "utf8"));
@@ -78,6 +88,7 @@ function activeCrawls() {
 }
 
 let creates = 0;
+let cyclePolls = 0;
 /** Read per request: a row sets it while the processes are polling. */
 const vanished = () => (existsSync(file("vanish")) ? readFileSync(file("vanish"), "utf8") : null);
 globalThis.fetch = async (raw, init) => {
@@ -91,13 +102,45 @@ globalThis.fetch = async (raw, init) => {
     const id = `job-${ROLE}-${++creates}`;
     log("create", id);
     writeFileSync(file("created"), JSON.stringify({ id, body: JSON.parse(init.body) }));
+    if (ROLE === "actor" && existsSync(file("race-owner"))) {
+      const dir = path.join(process.env.SCOUTLINE_CACHE_DIR, "crawl");
+      const lock = readdirSync(dir).find((name) => name.endsWith(".lock"));
+      const hash = lock.slice(0, -5);
+      writeFileSync(path.join(dir, `${hash}.json`), JSON.stringify({ requestId: "job-other-owner", identityHash: hash, createdAt: new Date().toISOString(), status: "pending" }), { flag: "wx" });
+      log("race-owner", "job-other-owner");
+    }
     if (process.env.SCOUTLINE_TEST_HOLD === "1") await waitFor("release");
     return Response.json({ success: true, id });
   }
   if (key.startsWith(`${CRAWL}/`)) {
     const id = key.slice(CRAWL.length + 1);
     log("poll", id);
-    if (vanished() === id) return new Response(null, { status: 404 });
+    if (existsSync(file("race-owner")) && id === "job-other-owner") return new Response(null, { status: 404 });
+    if (existsSync(file("distinct")) && (id === "job-seeder-1" || id.startsWith("job-distinct-"))) {
+      if (++cyclePolls > 4) {
+        log("cycle-limit", id);
+        return new Response(null, { status: 500 });
+      }
+      return new Response(null, { status: 404 });
+    }
+    if (existsSync(file("cycle")) && JSON.parse(readFileSync(file("cycle"), "utf8")).includes(id)) {
+      if (existsSync(file(`hold-cycle-${ROLE}`)) && readFileSync(file(`hold-cycle-${ROLE}`), "utf8") === id) {
+        log("cycle-held", id);
+        await waitFor(`release-cycle-${ROLE}`);
+      }
+      if (++cyclePolls > 4) {
+        log("cycle-limit", id);
+        return new Response(null, { status: 500 });
+      }
+      return new Response(null, { status: 404 });
+    }
+    if (vanished() === id) {
+      if (existsSync(file(`delay-404-${ROLE}`))) {
+        log("404-held", id);
+        await waitFor(`release-404-${ROLE}`);
+      }
+      return new Response(null, { status: 404 });
+    }
     const done = existsSync(file("complete"));
     return Response.json(done
       ? { success: true, status: "completed", data: [{ markdown: `# ${id}`, metadata: { sourceURL: "https://offline.test/page" } }] }

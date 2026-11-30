@@ -9,6 +9,7 @@
  */
 
 import * as fs from "node:fs/promises";
+import { extname } from "node:path";
 import { ScoutlineError } from "../lib/errors.js";
 import { ZaiCodeModeClient } from "../lib/code-mode.js";
 import type { CommandContext, CommandResult } from "../command-invocation.js";
@@ -29,11 +30,13 @@ export async function runCodeFile(
   options: CodeRunOptions = {},
   context?: CommandContext,
 ): Promise<CommandResult> {
-  const code = await fs.readFile(filePath, "utf8");
+  const source = await fs.readFile(filePath, "utf8");
 
   const codeClient = new ZaiCodeModeClient({ env: options.env });
   try {
-    const result = await codeClient.callToolChain(code, options.timeout);
+    const result = extname(filePath) === ".ts"
+      ? await codeClient.callToolChain(source, options.timeout, true)
+      : await codeClient.callToolChain(source, options.timeout);
     if (result.error !== undefined) throw new ScoutlineError(`Code execution failed: ${result.error}`, "CODE_EXECUTION_ERROR");
     const data = options.includeLogs ? result : result.result;
     return { kind: "data", data };
@@ -77,7 +80,11 @@ export function printPromptTemplate(context?: CommandContext): CommandResult {
 
 // Help text
 export const CODE_HELP = `
-Code Mode - Execute TypeScript tool chains
+Code Mode - Execute JavaScript tool chains
+
+File runs accept erasable TypeScript syntax in .ts files. Eval accepts JavaScript.
+JavaScript-valid files use JavaScript semantics; typed files must parse as TypeScript.
+TypeScript transforms, imports, JSX and tsconfig are not supported.
 
 Usage:
   scoutline code run <file> [options]
@@ -93,7 +100,7 @@ Execution failures return CODE_EXECUTION_ERROR (exit 1), including with --logs.
 
 Examples:
   scoutline code run ./chain.ts
-  scoutline code eval "const r = await scoutline.zai.search.webSearchPrime({search_query:'ZAI'}); return r;"
+  scoutline code eval "return 42;"
   scoutline code interfaces
   scoutline code prompt
 `.trim();

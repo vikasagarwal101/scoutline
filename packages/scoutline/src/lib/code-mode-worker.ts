@@ -1,18 +1,27 @@
 import { parentPort, receiveMessageOnPort, workerData, type MessagePort } from "node:worker_threads";
+import { stripTypeScriptTypes } from "node:module";
 import releaseSync from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant } from "quickjs-emscripten-core";
 import { codeModeInterfaces, toolAccessName } from "./code-mode-interfaces.js";
 import type { ToolRequest, WorkerMessage } from "./code-mode-executor.js";
 
-const { port, code, interfaces } = workerData as {
+const { port, code: inputCode, interfaces, typescript } = workerData as {
   port: MessagePort;
   code: string;
+  typescript?: boolean;
   interfaces: readonly (readonly [string, string])[];
 };
 
 function post(message: WorkerMessage): void {
   parentPort?.postMessage(message);
 }
+
+const wrapCode = (source: string): string => `(async function () {
+      const result = await (async function () {
+        ${source}
+      })();
+      return JSON.stringify(result === undefined ? null : result);
+    })()`;
 
 try {
   // The variant publishes CommonJS declarations for its ESM default export.
@@ -21,6 +30,26 @@ try {
   const vm = engine.newContext();
   try {
     vm.runtime.setMemoryLimit(128 * 1024 * 1024);
+    let code = inputCode;
+    if (typescript) {
+      // Compile against the actual guest grammar without running any code.
+      // Prefer JavaScript semantics when both grammars accept the source.
+      const compiled = vm.evalCode(wrapCode(code), "code-mode.js", { type: "global", compileOnly: true });
+      if (compiled.error) {
+        compiled.error.dispose();
+        const prefix = "async function __scoutline__() {\n";
+        const suffix = "\n}";
+        try {
+          const stripped = stripTypeScriptTypes(prefix + code + suffix);
+          if (!stripped.startsWith(prefix) || !stripped.endsWith(suffix)) throw new Error();
+          code = stripped.slice(prefix.length, -suffix.length);
+        } catch {
+          throw new Error("Invalid or unsupported TypeScript syntax");
+        }
+      } else {
+        compiled.value.dispose();
+      }
+    }
     // Reserve a finite host log budget independently of the guest heap.
     let remainingLogs = 1024 * 1024;
     const log = vm.newFunction("log", value => {
@@ -78,12 +107,7 @@ try {
       })()
     `, "code-mode-setup.js")).dispose();
 
-    const result = vm.unwrapResult(vm.evalCode(`(async function () {
-      const result = await (async function () {
-        ${code}
-      })();
-      return JSON.stringify(result === undefined ? null : result);
-    })()`, "code-mode.js"));
+    const result = vm.unwrapResult(vm.evalCode(wrapCode(code), "code-mode.js"));
     try {
       while (vm.runtime.hasPendingJob()) vm.unwrapResult(vm.runtime.executePendingJobs());
       const state = vm.getPromiseState(result);

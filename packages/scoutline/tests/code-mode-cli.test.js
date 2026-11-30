@@ -34,7 +34,7 @@ async function runCode(t, args, { script, stdio, natural = false, nextPage = fal
     });
   }
   t.after(() => rm(dir, { force: true, recursive: true }));
-  if (script !== undefined) await writeFile(join(dir, "chain.js"), script);
+  if (script !== undefined) await writeFile(join(dir, args[0] === "run" ? args[1] : "chain.js"), script);
   const mainArgs = moduleCode
     ? ["--input-type=module", "--eval", moduleCode(pathToFileURL(join(dirname(await realpath(cli)), "../dist/lib/code-mode.js")).href)]
     : [cli, "--isolated", "code", ...args];
@@ -88,6 +88,59 @@ test("code eval emits one result and exits after real MCP registration", async t
   const { result, ledger } = await runCode(t, ["eval", "return 42;", "--logs", "--timeout", "1000"]);
   assert.deepEqual(result, { result: 42, logs: [] });
   assert.match(ledger, /tools\/list \/api\/mcp\/web_search_prime\/mcp/);
+});
+
+test("code run admits erasable TypeScript annotations in .ts files", async t => {
+  const { result, ledger, stderr } = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: 'const answer: number = 42; return { answer, value: scoutline_zai.search_synthetic_echo({ message: "typed" }) };', natural: true,
+  });
+  assert.deepEqual(result, { answer: 42, value: "echo:typed" });
+  assert.match(ledger, /^tools\/call /m);
+  assert.doesNotMatch(stderr, /ExperimentalWarning/);
+});
+
+test("invalid and non-erasable TypeScript files fail safely", async t => {
+  for (const script of ["const secret: = 'fixture-api-key';", "enum Colour { Red }; return Colour.Red;"]) {
+    const failure = await runCode(t, ["run", "chain.ts", "--logs", "--timeout", "1800"], { script, expectedCode: 1, natural: true });
+    assert.equal(failure.stdout, "");
+    assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+    assert.match(failure.result.error, /Code execution failed:/);
+    assert.doesNotMatch(failure.stderr, /fixture-api-key|ExperimentalWarning/);
+    assert.match(failure.ledger, /tools\/list/);
+    assert.doesNotMatch(failure.ledger, /^tools\/call /m);
+  }
+});
+
+test("code run preserves JavaScript rejected by the TypeScript parser", async t => {
+  const { result, ledger } = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: "with ({ x: 010 }) { return x; }", natural: true,
+  });
+  assert.equal(result, 8);
+  assert.match(ledger, /tools\/list/);
+});
+
+test("code run preserves JavaScript comparison semantics in a .ts file", async t => {
+  const { result } = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: "const a = 1, b = 2; return a < b > (0);", natural: true,
+  });
+  assert.equal(result, true);
+});
+
+test("TypeScript and execution share the chain timeout", async t => {
+  const failure = await runCode(t, ["run", "chain.ts", "--timeout", "700"], {
+    script: "const answer: number = 42; while (true) {}", expectedCode: 1, natural: true,
+  });
+  assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(failure.result.error, /Script execution timeout after 700ms/);
+});
+
+test("TypeScript mixed with syntax rejected by the type stripper fails safely", async t => {
+  const failure = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: "const answer: number = 42; with ({ x: 010 }) { return x + answer; }", expectedCode: 1, natural: true,
+  });
+  assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(failure.result.error, /Invalid or unsupported TypeScript syntax/);
+  assert.doesNotMatch(failure.ledger, /^tools\/call /m);
 });
 
 test("code run preserves synchronous tools and awaited tools in the same chain", async t => {

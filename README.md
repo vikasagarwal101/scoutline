@@ -453,6 +453,10 @@ Stateful commands refuse at parse time (`VALIDATION_ERROR`, exit 1) rather than 
 
 Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
 
+`code run` accepts erasable TypeScript syntax in `.ts` files (for example, type annotations and interfaces); other files and `code eval` use JavaScript. It does not type-check, read tsconfig, transform enums, support JSX, or add import or module semantics. Use `code interfaces` to discover guest tool names.
+
+In `.ts` files, code valid as JavaScript keeps JavaScript semantics. Code requiring type erasure must parse with Node's TypeScript parser; combinations it rejects, such as type annotations with legacy octal literals or `with`, are unsupported.
+
 ### Search Controls
 
 `--topic <general|news|finance>` is accepted by all providers. Tavily passes it natively; Z.AI, MiniMax, Bocha AI, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, and DeepSeek append a keyword to the query; Exa maps it to a category; Firecrawl maps `news` to a news source type; Brave routes `news` to a dedicated news endpoint; SearchApi.io routes `news` to the `google_news` engine; Kagi routes `news` natively to its enrich/news endpoint and appends a keyword for `finance`.

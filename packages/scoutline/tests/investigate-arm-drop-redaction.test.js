@@ -31,11 +31,24 @@ import { createFakeReaderDescriptor, createFakeSearchDescriptor } from "./helper
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 import { withTempDir } from "./helpers/temp-dir.js";
 
-/** Synthetic literal — shape-inert (no scheme/prefix rule matches it). */
-const SECRET = "synth408literal7f3c9a2e";
-const DIAGNOSTIC = `exa upstream 503 for key ${SECRET} (trace q-77)`;
+/**
+ * The synthetic literal the fixture configures as `EXA_API_KEY`. Shape-inert
+ * (no scheme/prefix rule matches it) so the built-in credential-shaped rules
+ * cannot account for a replacement: only the configured-literal list can.
+ * Not a credential — a test fixture value, never a live key.
+ */
+const CONFIGURED_LITERAL = "synth408literal7f3c9a2e";
+/** A literal the invocation does NOT configure — the control's payload. */
+const UNCONFIGURED_LITERAL = "synth408other9c1d4b";
+const DIAGNOSTIC = `exa upstream 503 for key ${CONFIGURED_LITERAL} (trace q-77)`;
 const REDACTED_DIAGNOSTIC = "exa upstream 503 for key [REDACTED] (trace q-77)";
-const PLAIN_DIAGNOSTIC = "exa upstream 503 (trace q-77)";
+const PLAIN_DIAGNOSTIC = `exa upstream 503 for key ${UNCONFIGURED_LITERAL} (trace q-77)`;
+/**
+ * Sentinel for "this run configures NO literal". `null`, not `undefined`:
+ * a destructuring default fires on an explicitly-undefined property, so
+ * `{ secret: undefined }` would silently re-configure the literal.
+ */
+const NO_CONFIGURED_LITERAL = null;
 
 const URL_S1 = "https://e/s1";
 const ROW = [{ title: "s1 page", url: URL_S1, summary: "s1" }];
@@ -53,11 +66,11 @@ const INVESTIGATE_ARGV = (ids) => ["--provider", ids.join(","), "investigate", "
 
 /**
  * One compiled-dispatcher run over the synthetic fixture. `message` is the
- * failing Exa arm's error message; `env` carries the invocation's
- * configured literal (absent for the no-secret control). Returns the exit
- * status, both real streams, and the parsed stdout value.
+ * failing Exa arm's error message; `secret` is the literal this invocation
+ * configures (`NO_CONFIGURED_LITERAL` omits the env entry entirely).
+ * Returns the exit status, both real streams, and the parsed stdout value.
  */
-async function dispatch(t, { argv, message, secret = SECRET }) {
+async function dispatch(t, { argv, message, secret = CONFIGURED_LITERAL }) {
   return withTempDir(t, async (dir) => {
     const stdout = [];
     const stderr = [];
@@ -88,7 +101,7 @@ async function dispatch(t, { argv, message, secret = SECRET }) {
           invocation: adapter,
           env: {
             SCOUTLINE_ARTIFACTS_DIR: dir,
-            ...(secret === undefined ? {} : { EXA_API_KEY: secret }),
+            ...(secret === NO_CONFIGURED_LITERAL ? {} : { EXA_API_KEY: secret }),
           },
           providerDescriptors: descriptors,
           now: () => 1_700_000_000_000,
@@ -99,6 +112,10 @@ async function dispatch(t, { argv, message, secret = SECRET }) {
         status,
         stderr: stderr.join(""),
         text,
+        // The RESOLVED fixture input. A destructuring default silently
+        // re-configures the literal when a call passes `undefined`, so the
+        // control asserts on this value — not on its own call site.
+        configuredSecret: secret,
         data: text.length === 0 ? undefined : JSON.parse(text),
       };
     } finally {
@@ -132,8 +149,8 @@ describe("investigate: fan-out arm-drop notices redact the invocation's literals
     // The redaction is real: the literal is gone from BOTH streams of BOTH
     // commands, and the marker is present where it was.
     for (const [name, run] of [["search", search], ["investigate", investigate]]) {
-      assert.ok(!run.stderr.includes(SECRET), `${name}: literal absent from stderr`);
-      assert.ok(!run.text.includes(SECRET), `${name}: literal absent from stdout`);
+      assert.ok(!run.stderr.includes(CONFIGURED_LITERAL), `${name}: literal absent from stderr`);
+      assert.ok(!run.text.includes(CONFIGURED_LITERAL), `${name}: literal absent from stdout`);
       assert.ok(run.stderr.includes("[REDACTED]"), `${name}: redaction marker on stderr`);
     }
     // Nonsecret diagnostics survive verbatim on both sides (the exact
@@ -166,19 +183,37 @@ describe("investigate: fan-out arm-drop notices redact the invocation's literals
     assert.strictEqual(pack.coverage.armsUsed, 2);
   });
 
-  it("a notice carrying no configured literal is preserved verbatim — redaction is not a blanket scrub", async (t) => {
-    const search = await dispatch(t, { argv: SEARCH_ARGV(["tavily", "exa"]), message: PLAIN_DIAGNOSTIC, secret: undefined });
+  it("with NO configured literal, a notice carrying an unconfigured value is preserved verbatim — redaction follows the list, not a pattern", async (t) => {
+    // `NO_CONFIGURED_LITERAL` (not `undefined`) omits the env entry: a
+    // destructuring default would otherwise re-configure the literal and
+    // silently turn this control into a second redaction case.
+    const search = await dispatch(t, {
+      argv: SEARCH_ARGV(["tavily", "exa"]),
+      message: PLAIN_DIAGNOSTIC,
+      secret: NO_CONFIGURED_LITERAL,
+    });
     const investigate = await dispatch(t, {
       argv: INVESTIGATE_ARGV(["tavily", "exa"]),
       message: PLAIN_DIAGNOSTIC,
-      secret: undefined,
+      secret: NO_CONFIGURED_LITERAL,
     });
 
     assert.strictEqual(search.status, 0, `search stderr=${search.stderr}`);
     assert.strictEqual(investigate.status, 0, `investigate stderr=${investigate.stderr}`);
+    // Teeth: the fixture really configured NO literal. Passing `undefined`
+    // here would resolve to the default and fail this line.
+    assert.strictEqual(search.configuredSecret, NO_CONFIGURED_LITERAL, "search control configures no literal");
+    assert.strictEqual(
+      investigate.configuredSecret,
+      NO_CONFIGURED_LITERAL,
+      "investigate control configures no literal",
+    );
     const expected = `arm exa dropped: API_ERROR: ${PLAIN_DIAGNOSTIC}`;
     assert.deepStrictEqual(dropLines(investigate), [expected], `investigate stderr=${investigate.stderr}`);
     assert.deepStrictEqual(dropLines(investigate), dropLines(search));
+    // The control's own unconfigured value survives verbatim: no
+    // configured literal appears in the message, so no replacement fires.
+    assert.ok(investigate.stderr.includes(UNCONFIGURED_LITERAL), "unconfigured value preserved");
     assert.ok(!investigate.stderr.includes("[REDACTED]"), "nothing to redact, nothing redacted");
     const [healthyArm, droppedArm] = investigate.data.coverage.arms;
     assert.deepStrictEqual(droppedArm, { provider: "exa", status: "dropped", reason: "API_ERROR" });

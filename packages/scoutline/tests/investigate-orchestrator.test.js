@@ -95,7 +95,16 @@ const CONTENTS = {
     "Vector databases store alpha embeddings. Beta workloads benefit from indexing. Filler sentence without terms here.",
 };
 
-/** Fixture search arm (descriptor-shaped, mirrors tests/search-fanout.test.js). */
+/**
+ * Fixture search arm (descriptor-shaped, mirrors tests/search-fanout.test.js).
+ *
+ * `invoke` reaches a sibling method through `this` (`this.validate`), the
+ * #357 shape every real adapter has: a capture wrapper that calls the
+ * extracted method bare throws here before the request can be recorded, so
+ * the fixture cannot pass by touching closure state alone. `invokes` is
+ * therefore also the receiver witness — nothing lands there unless the
+ * receiver survived.
+ */
 function makeSearchDescriptor(id, resultsByQuery) {
   const invokes = [];
   const descriptor = {
@@ -116,6 +125,7 @@ function makeSearchDescriptor(id, resultsByQuery) {
           };
         },
         async invoke(request) {
+          this.validate(request);
           invokes.push(request.query);
           return resultsByQuery[request.query] ?? [];
         },
@@ -128,6 +138,8 @@ function makeSearchDescriptor(id, resultsByQuery) {
 /**
  * Fixture reader supplier. `results` maps url → canned content/title;
  * `failures` maps url → thrown error (terminal per-source failure).
+ * `fetch.invoke` validates through `this` for the same #357 reason as the
+ * search arm, so `invokes` is its receiver witness too.
  */
 function makeReaderDescriptor(id, { results = {}, failures = {} } = {}) {
   const invokes = [];
@@ -158,6 +170,7 @@ function makeReaderDescriptor(id, { results = {}, failures = {} } = {}) {
         return value;
       },
       async invoke(request) {
+        this.validate(request);
         invokes.push(request.url);
         const failure = failures[request.url];
         if (failure) throw failure;

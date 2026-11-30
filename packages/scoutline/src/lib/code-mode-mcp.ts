@@ -257,9 +257,10 @@ export class DirectCodeModeClient implements CodeModeClient {
         const result = await this.withSession(tool.server, client =>
           client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout }), signal);
         // Classify a tool-declared failure AFTER withSession returns. Inside the
-        // session operation its text would reach `sessionFailure`, where an
-        // ordinary application message ("connection closed", "unauthorized")
-        // reads as a transport failure and triggers an eviction plus a replay.
+        // session operation its text would reach `sessionFailure`, where a
+        // transient-looking application message ("connection closed") reads as a
+        // transport failure and triggers an eviction plus a replay; an auth- or
+        // timeout-shaped message would evict the session without the replay.
         // The executor turns this rejection into its fixed safe guest error.
         if (result.isError === true) throw new Error(TOOL_CALL_FAILURE);
         return toolValue(result);

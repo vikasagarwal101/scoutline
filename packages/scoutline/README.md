@@ -20,7 +20,7 @@
 - **Reader** - Fetch and parse web pages to markdown
 - **Repo** - Search and read GitHub repository code via ZRead
 - **Tools** - MCP tool discovery, schemas, and raw calls
-- **Code Mode** - TypeScript tool chaining for agent automation
+- **Code Mode** - TypeScript tool chaining for agent automation. Two MCP tools that map to one Code Mode name fail discovery with `VALIDATION_ERROR` instead of sharing it
 - **Provider selection** - Run shared capabilities through Z.AI, MiniMax, Tavily, Exa, Brave, Firecrawl, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, Bocha AI, SearchApi.io, Kagi, or DeepSeek
 - **Usage ledger** - Local 90-day call-usage history per provider and capability (`scoutline usage`), counters only
 - **Saved artifacts** - Durable clean reports from any provider-backed run (`--save`), content + request id only, plus a credential-free `scoutline history` inventory (list/show/stats/recall/export/note/clear)
@@ -446,6 +446,8 @@ executor preflight, Provider selection, and `doctor`.
 | `tools`, `tool`, `call` (Raw tools) | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | Z.AI-only; accepts but ignores `--provider` |
 | `code` (Code Mode) | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | Z.AI-only; accepts but ignores `--provider` |
 
+Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
+
 Media limits for general single-image interpretation:
 
 | Provider | Formats | Maximum |
@@ -772,6 +774,10 @@ original/final URL, actual cache-service state, serve time, and supplied format/
 Discovery Provider or original retrieval/publication time is not inferred from a
 cache serve; unavailable fields stay `null`, and legacy missing attribution is
 exposed as `null`. This metadata survives continuation and historical inspection.
+A pre-dispatch cancellation reports an observed ownership-release failure without
+claiming the ownership state after process exit. A start interrupted after initial
+record creation can return its reference in error help; records remain until
+intentionally deleted.
 An interrupt during result publication exits 130 with an inspectable reference.
 If the round's work already settled, the response marks `invocationCancelled`
 and `retainedStopReason` separately; offline inspection retains the committed

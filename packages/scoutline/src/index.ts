@@ -519,9 +519,27 @@ function collectLongFlagValues(args: string[], name: string): (string | true)[] 
 //     search's `--fusion`, map's `--max-chars`) are absent from the set
 //     on purpose: under strict mode the generic rejection fires first;
 //     under the lenient default the handler's specific error still does.
+//   - `archive` is checked against the subcommand it selects (#410). The
+//     parser finds that subcommand behind leading options, and a flag only
+//     another subcommand reads is unknown to it.
 //   - When you add a flag to a command, add its spelling here — a miss
 //     only bites strict-mode users, but it bites them loudly.
 // ---------------------------------------------------------------------------
+
+/**
+ * The flags each `archive` subcommand reads (#410). The strict gate checks
+ * an archive flag against the subcommand the parser selects, which it finds
+ * behind leading options too: `archive get <url> --limit 5` and
+ * `archive cdx <url> --at 2020` reject instead of running with the flag
+ * dropped. `--raw` is a global option that never reaches the gate; `get`
+ * lists it because the help documents it there. A Map because the
+ * subcommand is user input: an object lookup would find `constructor`.
+ */
+const ARCHIVE_STRICT_FLAGS = new Map<string, ReadonlySet<string>>([
+  ["cdx", new Set(["help", "h", "from", "to", "status", "limit", "timeout"])],
+  ["get", new Set(["help", "h", "at", "raw", "timeout"])],
+  ["diff", new Set(["help", "h", "since", "timeout"])],
+]);
 
 /**
  * Per-command accepted flag spellings for SCOUTLINE_STRICT_FLAGS mode
@@ -681,7 +699,9 @@ export const STRICT_FLAG_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>
     "pdf-repair",
     "timeout",
   ]),
-  archive: new Set(["help", "h", "at", "from", "limit", "raw", "since", "status", "timeout", "to"]),
+  // The union of the three subcommands' sets, for an invocation that
+  // selects none: the handler then prints help or names the subcommand.
+  archive: new Set([...ARCHIVE_STRICT_FLAGS.values()].flatMap((flags) => [...flags])),
   watch: new Set(["help", "h", "all", "format", "keep", "name", "purge", "timeout"]),
   science: new Set([
     "help",
@@ -741,7 +761,12 @@ export function findUnknownStrictFlag(
   command: string,
   args: readonly string[],
 ): string | undefined {
-  const allowed = STRICT_FLAG_ALLOWLIST[command];
+  // An archive flag belongs to one subcommand (#410); the parser finds the
+  // subcommand the way dispatch does. With none selected, or an unknown
+  // one, the union row applies.
+  const route = command === "archive" ? parseArchiveTokens(args).subcommand : undefined;
+  const allowed =
+    (route === undefined ? undefined : ARCHIVE_STRICT_FLAGS.get(route)) ?? STRICT_FLAG_ALLOWLIST[command];
   if (allowed === undefined) return undefined;
   for (const arg of args) {
     if (typeof arg !== "string" || !arg.startsWith("-") || arg.length < 2) continue;

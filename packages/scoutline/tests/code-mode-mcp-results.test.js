@@ -7,10 +7,11 @@
  *    successful value, so a guest `try/catch` could not see the failure. The
  *    declared error must now reject the host call — AFTER `withSession`
  *    returns, because inside the session operation arbitrary tool text
- *    reaches the transport classifier and an ordinary application message
- *    ("connection closed", "unauthorized") would evict the session and replay
- *    the call. The guest receives the executor's fixed safe message; the
- *    provider diagnostic stays out of guest space.
+ *    reaches the transport classifier: a transient-looking application
+ *    message ("connection closed") would evict the session and replay the
+ *    call, while an auth- or timeout-shaped message ("unauthorized") would
+ *    evict it without the replay. The guest receives the executor's fixed
+ *    safe message; the provider diagnostic stays out of guest space.
  * 2. Blank or whitespace-only success text was coerced by `Number("")` to a
  *    numeric 0. Empty/whitespace text is preserved verbatim, genuine numeric
  *    0 stays numeric, and ordinary structured/successful shapes are unchanged.

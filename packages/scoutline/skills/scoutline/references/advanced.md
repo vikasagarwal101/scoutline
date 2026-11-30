@@ -286,7 +286,10 @@ scoutline cache prune [--older-than <D>] [--provider <id>] [--capability <id>]
 Clear can exit 0 even when removals are skipped; counts and bytes reflect
 only files removed. Response clearing waits up to 30 seconds for the response
 write lock. On timeout it reports zero responses removed and can still exit 0;
-tool clearing can still succeed.
+tool clearing can still succeed. On trusted Linux cache storage, clear separately
+reports response stages purged after their recorded writer is shown gone and skipped
+candidates, including live, legacy, foreign, or unverifiable stages. Retained stages can contain
+cached data; prune retains all response stages.
 
 `scoutline doctor` embeds a one-line cache summary in its
 `DiagnosticsReport` under `cache.summary` (formatted by the dispatcher;

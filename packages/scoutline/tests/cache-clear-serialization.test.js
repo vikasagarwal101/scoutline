@@ -85,16 +85,16 @@ test("compiled clear reports actual removals for writable, unwritable and empty 
       await fs.chmod(responses, 0o500);
       const denied = await run(env, ["cache", "clear"]).done;
       assert.equal(denied.code, 0); assert.equal(denied.stderr, "");
-      assert.deepEqual(JSON.parse(denied.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0 });
+      assert.deepEqual(JSON.parse(denied.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0, responseStagesPurged: 0, responseStagesSkipped: null });
       assert.equal(await fs.readFile(file, "utf8"), "abc");
       await fs.chmod(responses, 0o700);
     }
     let result = await run(env, ["cache", "clear"]).done;
     assert.equal(result.code, 0); assert.equal(result.stderr, "");
-    assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 1, toolsCleared: 0, bytesFreed: 3 });
+    assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 1, toolsCleared: 0, bytesFreed: 3, responseStagesPurged: 0, responseStagesSkipped: 0 });
     result = await run(env, ["cache", "clear"]).done;
     assert.equal(result.code, 0); assert.equal(result.stderr, "");
-    assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0 });
+    assert.deepEqual(JSON.parse(result.stdout), { responsesCleared: 0, toolsCleared: 0, bytesFreed: 0, responseStagesPurged: 0, responseStagesSkipped: 0 });
   } finally {
     await fs.chmod(responses, 0o700).catch(() => {});
     await fs.rm(dir, { recursive: true, force: true });

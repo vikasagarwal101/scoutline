@@ -374,7 +374,7 @@ Repository cache hits return before any Adapter invocation and construct no
 transport. To force a fresh call, pass `--no-cache` (the operation still
 validates, computes the identity, invokes, and projects the result, but
 performs no reads or writes). To clear cached entries on a best-effort basis,
-run `scoutline cache clear` (response staging files are retained); `scoutline`
+run `scoutline cache clear` (unverifiable response stages are retained); `scoutline`
 never rewrites, migrates, or deletes
 legacy v0.2 `zai-cli` cache files in the orphaned `~/.cache/zai-cli/`
 directory.
@@ -408,10 +408,12 @@ in `data` mode and a multi-line inventory in any text-oriented mode
 and counts and bytes reflect only files actually removed. Response clearing
 waits for the response write lock; a timeout skips response clearing and can
 still exit 0, while tool clearing can succeed. The directories themselves are
-preserved. Response staging files are retained, including abandoned files that
-may contain cached data. Clear and prune do not remove them. After all processes
-using this cache have stopped, abandoned response staging files named
-`.<entry>.<pid>.<uuid>.tmp` can be removed manually from `<root>/cache/`.
+preserved. On trusted Linux storage, clear removes response staging files only
+when their recorded writer is demonstrably gone; it reports purged and skipped
+stage candidates separately from completed responses. Live, legacy, foreign and unverifiable
+stages are retained and may contain cached data. Prune retains all stages. After
+all processes using this cache have stopped, abandoned stages can be removed
+manually from `<root>/cache/`.
 Do not remove lock files. Clear never touches the orphaned legacy
 `~/.cache/zai-cli/` directory. The
 default cache root is `~/.scoutline/` on every platform; override it

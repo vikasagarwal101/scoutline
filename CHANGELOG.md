@@ -72,7 +72,9 @@
 
 - **Watch purge recovery (#368):** If evidence deletion fails after a target is retired, retry `watch remove <original-id> --purge` after correcting the error. The retired target remains unavailable to ticks while cleanup is pending.
 
-- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock files and stages without verifiable ownership. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+
+- **Response cache staging (#385):** On trusted Linux cache storage, `cache clear` removes response stages only when their recorded writer is demonstrably gone, and reports purged and skipped stage candidates separately from completed responses. Unverifiable stages remain.
 
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 

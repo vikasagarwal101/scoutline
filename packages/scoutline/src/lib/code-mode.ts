@@ -291,7 +291,14 @@ export class ZaiCodeModeClient {
       throw new ApiError("Code Mode client not initialized", 500);
     }
     const timeout = timeoutMs ?? 30000;
-    return this.client.callToolChain(code, timeout);
+    const client = this.client;
+    try {
+      return await client.callToolChain(code, timeout);
+    } finally {
+      // Deadline cleanup closes the direct client's sessions. Leave the
+      // wrapper ready to register fresh sessions for a subsequent call.
+      if (client.closed && this.client === client) await this.close();
+    }
   }
 
   async getAllInterfaces(): Promise<string> {

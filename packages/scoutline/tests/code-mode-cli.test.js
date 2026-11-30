@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const cli = process.env.SCOUTLINE_CODE_MODE_TEST_BIN
   ?? fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
@@ -18,7 +18,7 @@ function childIsAlive(pid) {
   }
 }
 
-async function runCode(t, args, { script, stdio, natural = false } = {}) {
+async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-"));
   const ledger = join(dir, "mcp.log");
   const stdioLedger = join(dir, "stdio.log");
@@ -32,7 +32,10 @@ async function runCode(t, args, { script, stdio, natural = false } = {}) {
   }
   t.after(() => rm(dir, { force: true, recursive: true }));
   if (script !== undefined) await writeFile(join(dir, "chain.js"), script);
-  const child = spawn(process.execPath, ["--import", preload, cli, "--isolated", "code", ...args], {
+  const mainArgs = moduleCode
+    ? ["--input-type=module", "--eval", moduleCode(pathToFileURL(join(dirname(await realpath(cli)), "../dist/lib/code-mode.js")).href)]
+    : [cli, "--isolated", "code", ...args];
+  const child = spawn(process.execPath, ["--import", preload, ...mainArgs], {
     cwd: dir,
     env: {
       PATH: process.env.PATH,
@@ -53,6 +56,7 @@ async function runCode(t, args, { script, stdio, natural = false } = {}) {
         Z_AI_VISION_MCP_CWD: dir,
       } : {}),
       CODE_MODE_TEST_NATURAL_EXIT: natural ? "1" : "0",
+      CODE_MODE_TEST_NEXT_PAGE: nextPage ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -148,4 +152,34 @@ test("syntax and runtime failures keep the bounded result and logs envelope", as
   const runtime = await runCode(t, ["eval", 'throw new Error("fixture failure")', "--logs", "--timeout", "1800"]);
   assert.equal(runtime.result.result, null);
   assert.match(runtime.result.logs[0], /fixture failure/);
+});
+
+test("typed Code Mode discovery preserves the existing first-page contract", async t => {
+  const { result, ledger } = await runCode(t, ["interfaces"], { nextPage: true });
+  assert.match(result, /Access as: scoutline_zai\.search_synthetic_echo\(args\)/);
+  assert.doesNotMatch(ledger, /unexpected next page/);
+});
+
+test("a Code Mode client can rediscover tools after a chain deadline", async t => {
+  const { result, ledger } = await runCode(t, [], { moduleCode: url => `
+    import { ZaiCodeModeClient } from ${JSON.stringify(url)};
+    const client = new ZaiCodeModeClient();
+    try {
+      const first = await client.callToolChain(
+        'return scoutline_zai.search_synthetic_echo({ message: "hold" });', 1000
+      );
+      const interfaces = await client.getAllInterfaces();
+      const second = await client.callToolChain(
+        'return scoutline_zai.search_synthetic_echo({ message: "again" });', 1500
+      );
+      console.log(JSON.stringify({ first, interfaces, second }));
+    } finally {
+      await client.close();
+    }
+  ` });
+  assert.match(result.first.logs[0], /timeout after 1000ms/);
+  assert.match(result.interfaces, /Access as: scoutline_zai\.search_synthetic_echo\(args\)/);
+  assert.deepEqual(result.second, { result: "echo:again", logs: [] });
+  assert.equal(ledger.match(/^tools\/call /gm)?.length, 2);
+  assert.equal(ledger.match(/^initialize \/api\/mcp\/web_search_prime\/mcp$/gm)?.length, 2);
 });

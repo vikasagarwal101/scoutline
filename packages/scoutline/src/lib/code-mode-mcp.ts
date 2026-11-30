@@ -24,6 +24,7 @@ type StdioServer = {
 type Session = { client: Client; childClosed?: Promise<void> };
 
 export interface CodeModeClient {
+  readonly closed?: boolean;
   registerManual(template: Template): Promise<{ success: boolean }>;
   callToolChain(code: string, timeout: number): Promise<CodeModeResult>;
   getAllToolsTypeScriptInterfaces(): Promise<string>;
@@ -79,25 +80,20 @@ export class DirectCodeModeClient implements CodeModeClient {
       for (const [serverName, server] of Object.entries(servers)) {
         const { client } = await this.connect(server);
         const timeout = server.timeout * 1000;
-        let cursor: string | undefined;
-        const cursors = new Set<string>();
-        do {
-          const list = await client.listTools(cursor ? { cursor } : undefined, { timeout });
-          for (const tool of list.tools) {
-            const name = `${namespace}.${serverName}.${tool.name}`;
-            const [inputs, outputs] = await Promise.all([
-              resolveLocalSchema(tool.inputSchema),
-              resolveLocalSchema(tool.outputSchema),
-            ]);
-            this.tools.set(name, {
-              metadata: { name, description: tool.description ?? "", inputs, outputs },
-              client, remoteName: tool.name, timeout,
-            });
-          }
-          cursor = list.nextCursor;
-          if (cursor && cursors.has(cursor)) throw new Error("Repeated MCP tool cursor");
-          if (cursor) cursors.add(cursor);
-        } while (cursor);
+        // Match the existing UTCP discovery surface. Following cursors here
+        // would extend registration beyond its existing per-server request.
+        const list = await client.listTools(undefined, { timeout });
+        for (const tool of list.tools) {
+          const name = `${namespace}.${serverName}.${tool.name}`;
+          const [inputs, outputs] = await Promise.all([
+            resolveLocalSchema(tool.inputSchema),
+            resolveLocalSchema(tool.outputSchema),
+          ]);
+          this.tools.set(name, {
+            metadata: { name, description: tool.description ?? "", inputs, outputs },
+            client, remoteName: tool.name, timeout,
+          });
+        }
       }
       return { success: true };
     } catch {
@@ -149,6 +145,10 @@ export class DirectCodeModeClient implements CodeModeClient {
         return toolValue(await tool.client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout: tool.timeout }));
       },
     });
+  }
+
+  get closed(): boolean {
+    return this.closing !== undefined;
   }
 
   close(): Promise<void> {

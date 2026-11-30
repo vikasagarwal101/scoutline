@@ -13,6 +13,10 @@ globalThis.fetch = async (input, options) => {
   const { method, id, params } = await request.json();
   record(method + " " + url.pathname);
   if (id === undefined) return new Response(null, { status: 202 });
+  if (method === "tools/list" && params?.cursor) {
+    record("unexpected next page");
+    throw new Error("Fixture only serves the first tool page");
+  }
   if (method === "tools/call" && params.arguments.message === "hold") {
     return new Promise((_, reject) => {
       request.signal.addEventListener("abort", () => {
@@ -28,7 +32,7 @@ globalThis.fetch = async (input, options) => {
         name: "synthetic-echo",
         description: "Echo synthetic input",
         inputSchema: { type: "object", properties: { message: { type: "string" } }, required: ["message"] },
-      }] : [] }
+      }] : [], ...(process.env.CODE_MODE_TEST_NEXT_PAGE === "1" ? { nextCursor: "next-page" } : {}) }
       : method === "tools/call" && params.name === "synthetic-echo"
         ? { content: [{ type: "text", text: "echo:" + params.arguments.message }] }
         : undefined;

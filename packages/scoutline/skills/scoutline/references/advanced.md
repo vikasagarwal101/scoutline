@@ -189,6 +189,8 @@ scoutline code eval "await call('scoutline.zai.search.webSearchPrime', { search_
 scoutline code interfaces
 ```
 
+Code Mode interfaces render property names, JSON enum literals and draft-07 tuple positions. Tuple `minItems` and `maxItems` are represented within the listed positions; `additionalItems: false` closes the tuple, while allowed additional items become a rest type. Bounds beyond the listed positions and other JSON Schema constraints are not fully modeled; interfaces are guidance, not validation. TypeScript object types are structural and do not enforce exact JSON object equality.
+
 ## Performance Tuning
 
 ### Skip vision MCP startup

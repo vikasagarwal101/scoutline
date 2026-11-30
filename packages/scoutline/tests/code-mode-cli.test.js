@@ -18,7 +18,7 @@ function childIsAlive(pid) {
   }
 }
 
-async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode, fault, requestTimeout } = {}) {
+async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode, fault, requestTimeout, expectedCode = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-"));
   const ledger = join(dir, "mcp.log");
   const stdioLedger = join(dir, "stdio.log");
@@ -75,9 +75,10 @@ async function runCode(t, args, { script, stdio, natural = false, nextPage = fal
     child.once("close", (...args) => resolve(args));
   }).finally(() => clearTimeout(watchdog));
   assert.equal(signal, null, `CLI did not exit under its own power. stdout=${stdout}, stderr=${stderr}`);
-  assert.equal(code, 0, stderr);
+  assert.equal(code, expectedCode, stderr);
   return {
-    result: JSON.parse(stdout),
+    result: JSON.parse(expectedCode === 0 ? stdout : stderr.trim().split("\n").at(-1)),
+    stdout, stderr,
     ledger: await readFile(ledger, "utf8"),
     stdio: stdio ? await readFile(stdioLedger, "utf8") : "",
   };
@@ -119,16 +120,16 @@ test("code interfaces and the guest expose the same registered definitions", asy
   assert.deepEqual(result.globals, ["undefined", "undefined", "undefined"]);
 });
 
-test("deadline interrupts a running script and preserves logs emitted before a held tool", async t => {
-  const cpu = await runCode(t, ["eval", "while (true) {}", "--logs", "--timeout", "700"], { natural: true });
-  assert.equal(cpu.result.result, null);
-  assert.match(cpu.result.logs[0], /timeout after 700ms/);
+test("deadline interrupts a running script and a held tool", async t => {
+  const cpu = await runCode(t, ["eval", "while (true) {}", "--logs", "--timeout", "700"], { natural: true, expectedCode: 1 });
+  assert.equal(cpu.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(cpu.result.error, /timeout after 700ms/);
   const held = await runCode(t, ["eval", `
     console.warn("started");
     return scoutline_zai.search_synthetic_echo({ message: "hold" });
-  `, "--logs", "--timeout", "1400"], { natural: true });
-  assert.equal(held.result.result, null);
-  assert.deepEqual(held.result.logs, ["[WARN] started", "[ERROR] Code execution failed: Script execution timeout after 1400ms"]);
+  `, "--logs", "--timeout", "1400"], { natural: true, expectedCode: 1 });
+  assert.equal(held.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(held.result.error, /timeout after 1400ms/);
   assert.equal(held.ledger.match(/^tools\/call /gm)?.length, 1);
   assert.match(held.ledger, /held request aborted[\s\S]*would force exit/);
 });
@@ -138,9 +139,9 @@ test("stdio timeout cancels and reaps a child that ignores EOF and SIGTERM", {
 }, async t => {
   const { result, stdio } = await runCode(t, ["eval", `
     return scoutline_zai.vision_fixture_echo({ message: "hold" });
-  `, "--logs", "--timeout", "1400"], { stdio: "stubborn" });
-  assert.equal(result.result, null);
-  assert.match(result.logs[0], /timeout after 1400ms/);
+  `, "--logs", "--timeout", "1400"], { stdio: "stubborn", expectedCode: 1 });
+  assert.equal(result.code, "CODE_EXECUTION_ERROR");
+  assert.match(result.error, /timeout after 1400ms/);
   const pid = Number(stdio.match(/^pid (\d+)$/m)?.[1]);
   assert.ok(pid > 0);
   const calls = [...stdio.matchAll(/^call (\d+) hold$/gm)];
@@ -150,13 +151,47 @@ test("stdio timeout cancels and reaps a child that ignores EOF and SIGTERM", {
   assert.equal(childIsAlive(pid), false, "CLI exited before reaping the stdio child");
 });
 
-test("syntax and runtime failures keep the bounded result and logs envelope", async t => {
-  const syntax = await runCode(t, ["eval", "return )", "--logs", "--timeout", "1800"]);
-  assert.equal(syntax.result.result, null);
-  assert.match(syntax.result.logs[0], /^\[ERROR\] Code execution failed:/);
-  const runtime = await runCode(t, ["eval", 'throw new Error("fixture failure")', "--logs", "--timeout", "1800"]);
-  assert.equal(runtime.result.result, null);
-  assert.match(runtime.result.logs[0], /fixture failure/);
+test("file and eval failures are structured in standard and logs modes", async t => {
+  for (const mode of ["eval", "run"]) {
+    for (const logs of [false, true]) {
+      for (const code of ["return )", 'throw new Error("fixture failure fixture-api-key")']) {
+        await t.test(`${mode} ${logs ? "logs" : "standard"} ${code.startsWith("throw") ? "runtime" : "syntax"}`, async t => {
+          const args = [mode, mode === "eval" ? code : "chain.js", "--timeout", "1800", ...(logs ? ["--logs"] : [])];
+          const failure = await runCode(t, args, { script: code, expectedCode: 1 });
+          assert.equal(failure.stdout, "");
+          assert.equal(failure.result.success, false);
+          assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+          assert.match(failure.result.error, /Code execution failed:/);
+          assert.doesNotMatch(failure.stderr, /fixture-api-key/);
+          if (code.startsWith("throw")) {
+            assert.match(failure.result.error, /fixture failure/);
+            assert.match(failure.result.error, /REDACTED/i);
+          }
+          assert.match(failure.ledger, /tools\/list/);
+        });
+      }
+    }
+  }
+});
+
+test("oversized failure diagnostics do not expose a truncated secret", async t => {
+  const code = 'throw new Error("x".repeat(4090) + "fixture-api-key")';
+  const failure = await runCode(t, ["eval", code, "--logs", "--timeout", "1800"], { expectedCode: 1 });
+  assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(failure.result.error, /diagnostic limit/);
+  assert.doesNotMatch(failure.stderr, /fixture-api/);
+});
+
+test("null, undefined and console.error remain successful in both modes", async t => {
+  for (const mode of ["eval", "run"]) {
+    for (const logs of [false, true]) {
+      for (const code of ["return null;", "return undefined;", 'console.error("user log"); return null;']) {
+        const args = [mode, mode === "eval" ? code : "chain.js", "--timeout", "1800", ...(logs ? ["--logs"] : [])];
+        const { result } = await runCode(t, args, { script: code });
+        assert.deepEqual(result, logs ? { result: null, logs: code.startsWith("console") ? ["[ERROR] user log"] : [] } : null);
+      }
+    }
+  }
 });
 
 test("typed Code Mode discovery preserves the existing first-page contract", async t => {
@@ -171,7 +206,7 @@ test("a Code Mode client can rediscover tools after a chain deadline", async t =
     const client = new ZaiCodeModeClient();
     try {
       const first = await client.callToolChain(
-        'return scoutline_zai.search_synthetic_echo({ message: "hold" });', 1000
+        'console.warn("started"); return scoutline_zai.search_synthetic_echo({ message: "hold" });', 1000
       );
       const interfaces = await client.getAllInterfaces();
       const second = await client.callToolChain(
@@ -182,7 +217,9 @@ test("a Code Mode client can rediscover tools after a chain deadline", async t =
       await client.close();
     }
   ` });
-  assert.match(result.first.logs[0], /timeout after 1000ms/);
+  assert.equal(result.first.logs[0], "[WARN] started");
+  assert.match(result.first.logs[1], /timeout after 1000ms/);
+  assert.match(result.first.error, /timeout after 1000ms/);
   assert.match(result.interfaces, /Access as: scoutline_zai\.search_synthetic_echo\(args\)/);
   assert.deepEqual(result.second, { result: "echo:again", logs: [] });
   assert.equal(ledger.match(/^tools\/call /gm)?.length, 2);
@@ -248,10 +285,11 @@ test("Code Mode preserves the locked MCP client's one transient redial", async t
     ["call-disconnect-twice", ["initialize", "tools/list", "tools/call", "initialize", "tools/call"]],
   ]) {
     await t.test(fault ?? "healthy", async t => {
-      const { result, ledger } = await runCode(t, args, { fault });
+      const failed = fault === "call-disconnect-twice";
+      const { result, ledger } = await runCode(t, args, { fault, expectedCode: failed ? 1 : 0 });
       assert.deepEqual(searchRequests(ledger), attempts);
-      assert.deepEqual(result, fault === "call-disconnect-twice"
-        ? { result: null, logs: ["[ERROR] Code execution failed: MCP tool call failed"] }
+      assert.deepEqual(result, failed
+        ? { success: false, error: "Code execution failed: MCP tool call failed", code: "CODE_EXECUTION_ERROR" }
         : { result: "echo:retry", logs: [] });
     });
   }
@@ -264,9 +302,9 @@ test("Code Mode does not redial on auth, application errors, or an MCP request t
       const { result, ledger } = await runCode(t, [
         "eval", `return scoutline_zai.search_synthetic_echo({ message: "${message}" });`,
         "--logs", "--timeout", "2800",
-      ], { fault, requestTimeout: "1000", natural: true });
+      ], { fault, requestTimeout: "1000", natural: true, expectedCode: 1 });
       assert.deepEqual(searchRequests(ledger), ["initialize", "tools/list", "tools/call"]);
-      assert.deepEqual(result, { result: null, logs: ["[ERROR] Code execution failed: MCP tool call failed"] });
+      assert.deepEqual(result, { success: false, error: "Code execution failed: MCP tool call failed", code: "CODE_EXECUTION_ERROR" });
       if (fault === "call-timeout") assert.match(ledger, /held request aborted[\s\S]*would force exit/);
     });
   }
@@ -276,8 +314,8 @@ test("a Code Mode deadline aborts an in-flight reconnect before replay", async t
   const { result, ledger } = await runCode(t, [
     "eval", 'return scoutline_zai.search_synthetic_echo({ message: "retry" });',
     "--logs", "--timeout", "1400",
-  ], { fault: "abort-redial", natural: true });
+  ], { fault: "abort-redial", natural: true, expectedCode: 1 });
   assert.deepEqual(searchRequests(ledger), ["initialize", "tools/list", "tools/call", "initialize"]);
   assert.match(ledger, /reconnect request aborted[\s\S]*would force exit/);
-  assert.deepEqual(result, { result: null, logs: ["[ERROR] Code execution failed: Script execution timeout after 1400ms"] });
+  assert.deepEqual(result, { success: false, error: "Code execution failed: Script execution timeout after 1400ms", code: "CODE_EXECUTION_ERROR" });
 });

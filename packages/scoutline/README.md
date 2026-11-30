@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/scoutline"><img src="https://img.shields.io/npm/v/scoutline.svg" alt="npm version"></a>
-  <a href="https://github.com/vikasagarwal101/scoutline/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20%2B%20MPL--2.0-blue.svg" alt="Licenses: MIT and MPL-2.0"></a>
 </p>
 
 > Independently maintained by Vikas Agarwal. See [CREDITS.md](https://github.com/vikasagarwal101/scoutline/blob/main/CREDITS.md) for project attribution.
@@ -1245,7 +1245,7 @@ node scripts/bench-tools.mjs
 
 ## License
 
-MIT - see [LICENSE](https://github.com/vikasagarwal101/scoutline/blob/main/LICENSE).
+Scoutline is licensed under [MIT](https://github.com/vikasagarwal101/scoutline/blob/main/LICENSE). The [Code Mode prompt and interface formatter](https://github.com/vikasagarwal101/scoutline/blob/main/packages/scoutline/src/lib/code-mode-interfaces.ts) are covered by [MPL-2.0](https://github.com/vikasagarwal101/scoutline/blob/main/packages/scoutline/LICENSE-MPL-2.0).
 
 ## Links
 

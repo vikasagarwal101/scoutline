@@ -7,9 +7,9 @@
  * https://github.com/universal-tool-calling-protocol/code-mode
  */
 export const CODE_MODE_PROMPT = `
-## UTCP CodeMode Tool Usage Guide
+## Scoutline Code Mode Tool Usage Guide
 
-You have access to a CodeModeUtcpClient that allows you to execute TypeScript code with access to registered tools. Follow this workflow:
+Scoutline Code Mode runs JavaScript in a QuickJS worker with access to registered MCP tools. Follow this workflow:
 
 ### 1. Tool Discovery Phase
 **Always start by discovering available tools:**
@@ -30,7 +30,7 @@ You have access to a CodeModeUtcpClient that allows you to execute TypeScript co
 - Use \`manual.tool({ param: value })\` syntax for all tool calls. Tool calls are synchronous from your perspective (no await needed) - the host bridges async work transparently. \`await manual.tool(...)\` also works if you prefer.
 - \`async\`/\`await\` syntax is supported. Top-level \`await\` works directly inside your code.
 - You have access to standard JavaScript globals: \`console\`, \`JSON\`, \`Math\`, \`Date\`, etc.
-- All console output (\`console.log\`, \`console.error\`, etc.) is automatically captured and returned alongside the \`result\`.
+- Console output is capped per run and may be truncated. Use \`--logs\` to return the captured logs alongside the \`result\`.
 - Build properly structured input objects based on interface definitions.
 - Handle errors appropriately with try/catch blocks.
 - Chain tool calls by using results from previous calls.

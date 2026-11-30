@@ -234,5 +234,8 @@ describe("main(args, dependencies) in-process: returns numeric status", () => {
     const parsed = JSON.parse(stdout[0]);
     assert.strictEqual(parsed.success, true);
     assert.strictEqual(parsed.timestamp, FIXED);
+    assert.match(parsed.data, /Scoutline Code Mode runs JavaScript in a QuickJS worker/);
+    assert.match(parsed.data, /Console output is capped per run and may be truncated/);
+    assert.doesNotMatch(parsed.data, /CodeModeUtcpClient/);
   });
 });

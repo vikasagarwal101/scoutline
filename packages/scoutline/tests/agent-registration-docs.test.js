@@ -144,7 +144,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 // Doctor verification documentation now describes credential matching and isolation.
 // Cache-clear documentation now describes best-effort removal and counts.
-const SKILL_BODY_SHA256 = "358f11207072f94abd8deb9c7fb68baa14150315517114537207df3e0d1d0dc1";
+const SKILL_BODY_SHA256 = "abd34fa3f8b1252b6cf98cc96f2243b46acc2716cc57b61d31c717d123d09ca2";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

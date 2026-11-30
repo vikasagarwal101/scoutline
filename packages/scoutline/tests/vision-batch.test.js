@@ -26,7 +26,7 @@ import { ValidationError } from "../dist/lib/errors.js";
  * zai+minimax, `--dry-run` = existence + extension validation only, and
  * the wrapper seam never calling `descriptor.create()`.
  *
- * Tests import dist/ per AGENTS.md (build before test). The vision
+ * Tests import dist/ per CONTRIBUTING.md (build before test). The vision
  * descriptor double mirrors the real adapters' contract: metadata
  * capabilities gate eligibility, `create()` builds the vision capability
  * whose `invoke` performs the local-media existence check exactly like

@@ -285,7 +285,8 @@ export class ZaiCodeModeClient {
   async callToolChain(
     code: string,
     timeoutMs?: number,
-  ): Promise<{ result: unknown; logs: string[] }> {
+    typescript = false,
+  ): Promise<{ result: unknown; logs: string[]; error?: string }> {
     await this.init();
     if (!this.client) {
       throw new ApiError("Code Mode client not initialized", 500);
@@ -293,7 +294,7 @@ export class ZaiCodeModeClient {
     const timeout = timeoutMs ?? 30000;
     const client = this.client;
     try {
-      return await client.callToolChain(code, timeout);
+      return typescript ? await client.callToolChain(code, timeout, true) : await client.callToolChain(code, timeout);
     } finally {
       // Deadline cleanup closes the direct client's sessions. Leave the
       // wrapper ready to register fresh sessions for a subsequent call.

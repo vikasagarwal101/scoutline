@@ -35,17 +35,33 @@
 
 ### Fixed
 
+- **Code Mode execution errors (#330):** `code run` and `code eval` now exit 1 with a redacted `CODE_EXECUTION_ERROR` for syntax, uncaught runtime, worker, and deadline failures, including with `--logs`. Successful null results and console logs retain their output shape.
+
+- **Code Mode `--timeout` validation (#345):** `scoutline code run` and `scoutline code eval` now reject a missing, empty, junk-suffixed, fractional, non-positive, or above-ceiling `--timeout` with a flag-specific `VALIDATION_ERROR` before any MCP registration or executor startup. Values like `--timeout 1000ms`, `--timeout bogus`, `--timeout 0`, and `--timeout 2147483648` previously reached the executor as a silently truncated budget, `NaN`, or a native timer that fires almost immediately; the junk case still registered tools and surfaced an execution timeout instead of a flag error. An omitted flag keeps its 30,000 ms default, plain positive integers through 2,147,483,647 remain accepted on both `run` and `eval`, the `--timeout=<ms>` equals form is equivalent, and a repeated flag keeps its last occurrence. Execution failures continue to report `CODE_EXECUTION_ERROR`, separate from flag validation.
+
 - Fixed Code Mode hanging after it printed a result. Code Mode now runs in a QuickJS worker and closes its MCP sessions before returning, including waiting for a stdio child to exit after cancellation. Existing tool chains can still call tools with or without `await`. (#327)
+
+- **Code Mode MCP results (#421):** a tool response that declares `isError: true` now reaches guest code as a catchable error instead of a successful value, and the Provider's diagnostic text stays out of guest output. The declared failure is classified after the MCP session call returns, so an application message that reads like a transport failure no longer evicts the session and replays the tool call. Empty and whitespace-only successful text is preserved verbatim instead of being coerced to numeric `0`; genuine numeric `0`, structured content, and the established successful result shape are unchanged.
 
 - **Archive flags without a value (#341):** `scoutline archive cdx --limit`, `--from`, `--to` and `--status`, and `scoutline archive get --at`, now return `VALIDATION_ERROR` before any request when any occurrence is named with a missing or empty value (`--limit`, `--limit=`, `--limit ""`), in the default flag mode and under `SCOUTLINE_STRICT_FLAGS`. A valueless occurrence was dropped silently: `--limit` queried with the default of 50, `--from`/`--to`/`--status` queried unfiltered, and `--at` looked up and replayed the best capture. A later valid occurrence of the same flag (`--limit --limit 2`) hid it as well. An omitted flag still means its default, a repeated valid flag still keeps its last value, and `--help` still prints help.
 
+- **Archive flag validation (#410, #412, #414, #416):** `scoutline archive` returns `VALIDATION_ERROR` before any request in four more cases. Under `SCOUTLINE_STRICT_FLAGS`, an option that another subcommand reads is rejected for the selected one (`archive get <url> --limit 5`, `archive cdx <url> --at 2020`), with the subcommand read even when options come before it; without strict flags such an option is still ignored. A `--timeout`, or a `diff` `--since`, named without a value is rejected even when a later repeat is valid (`--timeout --timeout 300`, `--since --since 30d`). A whitespace-only `--from`, `--to` or `--status` is rejected instead of being sent. `--from` and `--to` must be a Wayback timestamp of 1 to 14 digits (`2020`, `20200101`); any nonblank `--status` is still sent as supplied. Valid repeats keep their last value, and `--help` still prints help.
+
 - **Vision batch prompt placeholders (#352):** `{filename}` and `{filepath}` resolve in one pass over the original template, so placeholder-shaped text inside a substituted filename or path (for example a file named `file-{filepath}.png` with `Describe {filename} @ {filepath}`) reaches the provider literally instead of expanding into a malformed nested path. Ordinary and repeated tokens, `$&` and other replacement metacharacters, glob absolute-source and manifest verbatim-source semantics, and the `diff` token rejection are unchanged.
+
+- Code Mode interfaces quote escaped property names and represent JSON enum literals and draft-07 tuple positions. (#420)
+
+- **Code Mode tool names that collide (#422):** `scoutline code run`, `code eval`, `code interfaces` and `tools --typescript` return `VALIDATION_ERROR` (exit 1) and call no tool when two advertised MCP tools map to one guest name, such as `foo-bar` beside `foo_bar`, or a dotted `foo.bar` beside `foo_bar`. The error names both tools. The later registration used to answer for both, whichever order the server advertised them in, so a chain could call a different tool than the one it named, and `code interfaces` listed one access path for two tools. Catalogs without a collision are unchanged, and this failure does not start the registration auth probe.
+
+- **Code Mode TypeScript files (#329):** `code run` accepts erasable TypeScript syntax in `.ts` files when Node's TypeScript parser accepts the source. JavaScript-valid files retain JavaScript semantics; eval and other file extensions remain JavaScript. No type checking, runtime TypeScript transforms, JSX, or module loading is added.
 
 - **Watch log publication:** failed or interrupted change-log writes preserve the previous snapshot baseline and recover the pending capture on retry, including at `--keep 1`. Conflicting or torn pending log data fails closed for repair.
 
 - **CLI output completion (#326):** Piped results and errors now finish writing before the executable exits, while open provider connections no longer keep a completed command alive. A closed or failed output stream results in a nonzero status. Output draining has no deadline, so a consumer that stays open without reading can hold the process open.
 
 - **Fetch timeout above the Node timer ceiling (#346):** `scoutline fetch --timeout` now rejects values above 2,147,483,647 ms with `VALIDATION_ERROR` before any transport is constructed, through both the CLI parser and `executeFetch`. Node's `setTimeout` wraps an above-ceiling delay to a ~1 ms timer, so a value like `--timeout 2147483648` previously reached the transport and aborted a healthy fetch with `TIMEOUT_ERROR` while reporting the oversized budget. The exact maximum, ordinary positive timeouts, safe-integer rejection, and the 30,000 ms default are unchanged.
+
+- **MCP timeout overflow after seconds rounding (#419):** the shared Z.AI MCP template rounds `Z_AI_TIMEOUT` milliseconds up to whole seconds, and both the legacy UTCP transport and Direct Code Mode multiply those seconds back by 1000 before arming a timer. A millisecond value that fits Node's timer range, such as `2147483001`, rounded up to a seconds value that overflowed once converted back: Node emitted `TimeoutOverflowWarning` and fired the request timer after about 1 ms. Both the request `timeout` and `sse_read_timeout` template values are now capped at `floor(2147483647 / 1000)` seconds, so the effective timers stay within the shared `TIMEOUT_MS_MAX` ceiling. Default and ordinary rounding are unchanged, and the direct Vision subprocess still receives `Z_AI_TIMEOUT` in raw milliseconds.
 
 - **`init --unregister` flag validation (#358):** `init --unregister` is a bare switch and now rejects valued spellings (`--unregister=false`, `--unregister false`, and other nonempty values, even when followed by a bare `--unregister`) with `VALIDATION_ERROR` in the dispatcher before any lazy registration refresh, reversal, or wizard prompt. Registered skills, rules, stamp, config, and recovery backups remain untouched; bare `--unregister`, empty-equals `--unregister=`, and `--help` precedence are preserved.
 
@@ -62,6 +78,8 @@
 - **Map and crawl numeric options (#362):** missing, malformed, zero, negative, or unsafe integer values for `--limit`, `--depth`, or `--breadth` return `VALIDATION_ERROR` before any map or crawl request.
 
 - **Concurrent Firecrawl crawls (#334):** two identical `crawl --provider firecrawl` runs could both create a job, with a possible second charge. The second run checked for a saved running job only before it waited for the create lock; once admitted it went to the active-job list, which can leave out a job created moments earlier, and created its own. The saved job is now rechecked under the lock and resumed, whatever the active list returns. Resuming a saved job without the lock, reclaiming from the active list when nothing is saved, and the failed, cancelled and vanished-job handling are unchanged.
+
+- **Firecrawl stale crawl recovery (#390):** Concurrent crawls now retain and resume a saved successor when a delayed response reports an older job missing. Recovery bounds successor adoption and replacement creation while excluding jobs already observed missing.
 
 - **Research task recovery (#333, #367):** Exa recreates a missing research task at most once. Exa and Tavily skip 404 recreation after the attempt deadline, preserving the retained job for resume.
 
@@ -81,11 +99,15 @@
 
 - **Watch purge recovery (#368):** If evidence deletion fails after a target is retired, retry `watch remove <original-id> --purge` after correcting the error. The retired target remains unavailable to ticks while cleanup is pending.
 
-- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock and staging files. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+- **Cache clear (#342, #343):** Response clearing now serializes with writers and pruning and skips lock files and stages without verifiable ownership. Clear remains best effort: skipped removals can still exit 0, and its counts and bytes reflect only files removed. A response lock timeout skips response clearing while tool clearing can still succeed.
+
+- **Response cache staging (#385):** On trusted Linux cache storage, `cache clear` removes response stages only when their recorded writer is demonstrably gone, and reports purged and skipped stage candidates separately from completed responses. Unverifiable stages remain.
 
 - **Workflow quotas:** The usual quota refresh can run after a workflow completes with provider acquisition.
 
 - **Quota credential ownership (#338):** quota snapshots from a different or unknown credential no longer supply authoritative quota or demote the active credential. Successful observations are associated with a credential fingerprint; legacy unowned records remain neutral. Provider refresh cadence and isolated-run persistence rules are preserved.
+
+- **Quota credential rotation (#392, #393):** Unacknowledged usage now survives credential switches, and a same-time foreign debit no longer replaces an observed quota. The state file retains at most one accounting entry per credential with pending usage until it is acknowledged or cleared; it stores fingerprints rather than credentials.
 
 - **Requirements quotas (#295):** Documentation now discloses that once a requirements investigation returns a complete or partial result, the usual due quota refresh can contact configured quota-capable providers outside the attempt ledger. `--isolated`, preflight rejections and errors inside the investigation suppress it; a later `--save` failure does not. No behavior changed.
 
@@ -102,6 +124,8 @@
 - **Bounded investigation API redirects:** requirements/caller acquisition refuses redirects on its app-to-supplier API requests, preventing hidden follow-up hops inside one counted fetch. This does not enforce the remote Reader's content-URL DNS or redirect policy; normal Reader commands are unchanged.
 - **Bounded investigation timeouts:** direct acquisition calls refuse a `NaN`, infinite or over-ceiling `timeoutMs` with `VALIDATION_ERROR` before any reservation or request, instead of starting a paid request under a timer Node coerces to 1 ms. Requirements and caller modes pass the engine's bounded remaining time and are unchanged.
 
+- **Caller cancellation release diagnostic:** pre-dispatch cancellation reports an observed ownership-release failure without asserting ownership state after process exit; the interrupted start reference remains available in error help.
+
 - **Caller attribution and late interruption:** evidence pages retain known Reader provider, final URL, cache-service state, serve time and supplied representation metadata across continuation/history. Missing legacy or unobserved attribution stays unknown. An interrupt during publication returns exit 130 and an inspectable reference while preserving the committed round's work outcome; the cancelled response is bounded and rehashed.
 
 - **Investigation help is zero-work:** requirements and caller input modes now honor `--help`/`-h` before reading input, loading configuration, registering lane interruption or constructing a runtime.
@@ -116,6 +140,8 @@
 - Empty or whitespace-only `--provider` pins now fail validation before
   configured search fan-out can create or bill provider arms. Explicit
   provider IDs, lists, and `all` retain precedence over environment pins.
+
+- **Investigate arm-drop redaction (#408):** a plain `investigate` fan-out now redacts the invocation's configured credential values from the stderr notice it writes for a failed search arm, in parity with `search`. The shared fan-out executor already received that list from `search`; `investigate` called the same executor without it, so an injected error whose message echoed a configured credential reached stderr verbatim — the notice channel has no output-boundary scrub, so the line is composed pre-redacted. Credential-shaped text (`Authorization` schemes, `Digest`, `Credential=`, `x-api-key`, `*_API_KEY=`/`*_API_KEY ` forms, `tvly-`/`fc-` tokens, URL userinfo) was already replaced in both commands; this closes the configured-literal gap only. The notice itself, its non-secret diagnostic text, partial success (exit 0 while an arm succeeded), the merged evidence and `coverage.arms` are unchanged. Demonstrated with an injected synthetic error and synthetic providers; no shipped adapter's own error text is claimed to change.
 
 ## [0.24.2] - 2026-09-27
 

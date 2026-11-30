@@ -3,6 +3,7 @@
  */
 
 import { loadConfig, getApiKey, getMcpEndpoints } from "./config.js";
+import { TIMEOUT_MS_MAX } from "./timeout.js";
 
 export const MCP_MANUAL_NAME = "scoutline.zai";
 export const MCP_SERVERS = {
@@ -40,6 +41,38 @@ function toEnvString(value: string | number | undefined): string | undefined {
   return String(value);
 }
 
+/**
+ * Largest whole-second MCP timeout whose seconds→millisecond conversion is
+ * still a valid Node timer delay (#419).
+ *
+ * MCP server configs express `timeout` and `sse_read_timeout` in seconds,
+ * while both consumers — the legacy `@utcp/mcp` transport and Direct Code
+ * Mode — multiply them back by 1000 before arming the SDK/UTCP timer.
+ * `Math.ceil(ms / 1000)` alone can round a millisecond value that fits
+ * Node's 32-bit timer range (for example 2,147,483,001) up to a number of
+ * seconds that overflows once multiplied back, so `setTimeout` fires
+ * almost immediately and the request aborts with a native
+ * `TimeoutOverflowWarning`. Capping the rounded seconds at
+ * `floor(TIMEOUT_MS_MAX / 1000)` keeps the effective request and
+ * read/SSE timers inside the shared ceiling after every conversion
+ * without changing ordinary or default rounding.
+ */
+export const MCP_TIMEOUT_SECONDS_MAX = Math.floor(TIMEOUT_MS_MAX / 1000);
+
+/**
+ * Convert a millisecond MCP timeout to the whole seconds the shared
+ * template carries, clamped so a consumer's seconds→millisecond
+ * conversion can never exceed {@link TIMEOUT_MS_MAX}.
+ *
+ * `timeoutMs` is `loadConfig().timeout`, already validated and clamped
+ * to `[1, TIMEOUT_MS_MAX]` by `clampTimeoutMs` (#214). Values at or below
+ * `MCP_TIMEOUT_SECONDS_MAX * 1000` keep the historical
+ * `max(1, ceil(ms / 1000))` rounding.
+ */
+export function toMcpTimeoutSeconds(timeoutMs: number): number {
+  return Math.min(Math.max(1, Math.ceil(timeoutMs / 1000)), MCP_TIMEOUT_SECONDS_MAX);
+}
+
 export interface McpTemplateOptions {
   enableVision?: boolean;
   /**
@@ -65,8 +98,8 @@ export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
   const apiKey = getApiKey(env);
   const endpoints = getMcpEndpoints();
 
-  const timeoutSeconds = Math.max(1, Math.ceil(config.timeout / 1000));
-  const sseReadTimeoutSeconds = Math.max(1, Math.ceil(config.timeout / 1000));
+  const timeoutSeconds = toMcpTimeoutSeconds(config.timeout);
+  const sseReadTimeoutSeconds = toMcpTimeoutSeconds(config.timeout);
 
   const visionCommand = env.Z_AI_VISION_MCP_COMMAND || "npx";
   const visionArgs = parseArgs(env.Z_AI_VISION_MCP_ARGS, ["-y", "@z_ai/mcp-server@latest"]);

@@ -77,18 +77,39 @@ function asSchema(value: unknown): Schema {
   return value !== null && typeof value === "object" ? value as Schema : {};
 }
 
+function memberName(name: string): string {
+  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
+}
+
+function literalType(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(literalType).join(", ")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{ ${Object.entries(value).map(([key, item]) => `${memberName(key)}: ${literalType(item)}`).join("; ")} }`;
+  }
+  return JSON.stringify(value) ?? "never";
+}
+
 function propertyType(value: unknown): string {
+  if (value === false) return "never";
+  if (value === true) return "unknown";
   const schema = asSchema(value);
-  if (Array.isArray(schema.enum)) return schema.enum.map(value =>
-    typeof value === "string" ? JSON.stringify(value) : String(value),
-  ).join(" | ");
+  if (Array.isArray(schema.enum)) return schema.enum.map(literalType).join(" | ") || "never";
   switch (schema.type) {
     case "object":
       return schema.properties ? `{ ${fields(schema).map(
-        ([name, optional, type]) => `${name}${optional}: ${type}`,
+        ([name, optional, type]) => `${memberName(name)}${optional}: ${type}`,
       ).join("; ")} }` : "{ [key: string]: any }";
     case "array":
-      return schema.items ? `(${(Array.isArray(schema.items) ? schema.items : [schema.items]).map(propertyType).join(" | ")})[]` : "any[]";
+      if (Array.isArray(schema.items)) {
+        const min = typeof schema.minItems === "number" ? Math.max(0, Math.min(schema.minItems, schema.items.length)) : 0;
+        const max = typeof schema.maxItems === "number" ? Math.max(0, Math.min(schema.maxItems, schema.items.length)) : schema.items.length;
+        const entries = schema.items.slice(0, max).map((item, index) => index < min ? propertyType(item) : `(${propertyType(item)})?`);
+        if (schema.additionalItems !== false && !(typeof schema.maxItems === "number" && schema.maxItems <= schema.items.length)) {
+          entries.push(`...${schema.additionalItems && typeof schema.additionalItems === "object" ? `(${propertyType(schema.additionalItems)})` : "unknown"}[]`);
+        }
+        return `[${entries.join(", ")}]`;
+      }
+      return schema.items ? `(${propertyType(schema.items)})[]` : "any[]";
     default:
       return (Array.isArray(schema.type) ? schema.type : [schema.type]).map(type => {
         if (type === "integer") return "number";
@@ -110,7 +131,7 @@ function fields(schema: Schema): [string, string, string, string][] {
 function interfaceBody(schema: Schema | undefined): string {
   const properties = schema?.type === "object" ? fields(schema) : [];
   return properties.length ? properties.map(([name, optional, type, description]) =>
-    `${description ? `    /** ${comment(description)} */\n` : ""}    ${name}${optional}: ${type};`,
+    `${description ? `    /** ${comment(description)} */\n` : ""}    ${memberName(name)}${optional}: ${type};`,
   ).join("\n") : "    [key: string]: any;";
 }
 

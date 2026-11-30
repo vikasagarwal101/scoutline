@@ -3,6 +3,7 @@ import { MessageChannel, Worker } from "node:worker_threads";
 export interface CodeModeResult {
   result: unknown;
   logs: string[];
+  error?: string;
 }
 
 export type ToolRequest = {
@@ -19,6 +20,7 @@ export type WorkerMessage =
 type RunOptions = {
   code: string;
   timeout: number;
+  typescript?: boolean;
   interfaces: readonly (readonly [string, string])[];
   call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
   close: () => Promise<void>;
@@ -47,8 +49,8 @@ export async function runCodeModeChain(options: RunOptions): Promise<CodeModeRes
   try {
     worker = new Worker(new URL("./code-mode-worker.js", import.meta.url), {
       env: {},
-      execArgv: [],
-      workerData: { port: port2, code: options.code, interfaces: options.interfaces },
+      execArgv: options.typescript ? ["--disable-warning=ExperimentalWarning"] : [],
+      workerData: { port: port2, code: options.code, interfaces: options.interfaces, typescript: options.typescript },
       transferList: [port2],
     });
     worker.on("message", (message: WorkerMessage) => {
@@ -86,14 +88,17 @@ export async function runCodeModeChain(options: RunOptions): Promise<CodeModeRes
       await Promise.allSettled([worker.terminate(), options.close(), ...pending]);
     }
     if (outcome === "timeout") {
-      logs.push(`[ERROR] Code execution failed: Script execution timeout after ${options.timeout}ms`);
-      return { result: null, logs };
+      const error = `Script execution timeout after ${options.timeout}ms`;
+      return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
     }
     if (completion?.kind === "result") return { result: completion.value, logs };
-    logs.push(`[ERROR] Code execution failed: ${completion?.message ?? "Code Mode worker exited without a result"}`);
-    return { result: null, logs };
+    const message = completion?.message ?? "Code Mode worker exited without a result";
+    // Never truncate through a credential before invocation redaction can see it.
+    const error = message.length <= 4096 ? message : "Code Mode error message exceeded the diagnostic limit";
+    return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
   } catch {
-    return { result: null, logs: [...logs, "[ERROR] Code execution failed: Code Mode worker failed"] };
+    const error = "Code Mode worker failed";
+    return { result: null, logs: [...logs, `[ERROR] Code execution failed: ${error}`], error };
   } finally {
     stopping = true;
     clearTimeout(timer);

@@ -167,6 +167,10 @@ credential or transport access:
 
 Vision results are never written to the local response cache.
 
+## Code Mode execution errors
+
+`scoutline code run` and `code eval` report syntax errors, uncaught errors, worker failures, and execution deadlines as `CODE_EXECUTION_ERROR` with exit 1 and a redacted stderr envelope. This also applies with `--logs`; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
+
 ## Raw MCP Tools (Z.AI)
 
 Use these when you need schemas or direct tool invocation.
@@ -181,13 +185,25 @@ scoutline tool scoutline.zai.zread.search_doc --no-vision
 scoutline call scoutline.zai.search.webSearchPrime --json '{"search_query":"LLM tools"}'
 ```
 
-## Code Mode (Z.AI, TypeScript tool chains)
+## Code Mode (Z.AI tool chains)
+
+`code run` accepts JavaScript files and `.ts` files containing erasable TypeScript syntax such as annotations and interfaces. It does not type-check, load tsconfig, transform enums or other runtime TypeScript constructs, support JSX, or add import/module semantics. `code eval` accepts JavaScript. Run `code interfaces` to discover the names actually registered by your tools.
+
+Code valid as JavaScript keeps JavaScript semantics in `.ts` files. Code needing type erasure must parse with Node's TypeScript parser: combinations it rejects, such as annotations with legacy octal literals or `with`, are unsupported.
+
+Each advertised tool gets one guest name such as `scoutline_zai.search_<tool>`: the dotted segments after the namespace are joined with `_`, any character outside letters, digits and underscores becomes `_`, and a segment that starts with a digit gains a leading `_`. When two tools map to the same guest name (for example `foo-bar` and `foo_bar`, or `foo.bar` and `foo_bar`), `code run`, `code eval`, `code interfaces` and `tools --typescript` fail with `VALIDATION_ERROR` (exit 1) before any tool is called.
 
 ```bash
 scoutline code run ./chain.ts
-scoutline code eval "await call('scoutline.zai.search.webSearchPrime', { search_query: 'Z.AI' })"
+scoutline code eval "return 42;"
 scoutline code interfaces
 ```
+
+For example, a synthetic server advertising `synthetic-echo` under the search server is discovered as `scoutline_zai.search_synthetic_echo`; its guest call is `scoutline_zai.search_synthetic_echo({ message: "hello" })`. Use the name and arguments shown by `code interfaces` for your actual server.
+
+A tool response that declares an error throws in the guest script, so `try/catch` around the call catches it as `MCP tool call failed`; the Provider's diagnostic text stays out of guest output, and the call is not retried. Empty and whitespace-only success text arrives as that exact string rather than numeric `0`; numeric-looking text, structured content, and other successful results keep their established shapes.
+
+Code Mode interfaces render property names, JSON enum literals and draft-07 tuple positions. Tuple `minItems` and `maxItems` are represented within the listed positions; `additionalItems: false` closes the tuple, while allowed additional items become a rest type. Bounds beyond the listed positions and other JSON Schema constraints are not fully modeled; interfaces are guidance, not validation. TypeScript object types are structural and do not enforce exact JSON object equality.
 
 ## Performance Tuning
 
@@ -286,7 +302,10 @@ scoutline cache prune [--older-than <D>] [--provider <id>] [--capability <id>]
 Clear can exit 0 even when removals are skipped; counts and bytes reflect
 only files removed. Response clearing waits up to 30 seconds for the response
 write lock. On timeout it reports zero responses removed and can still exit 0;
-tool clearing can still succeed.
+tool clearing can still succeed. On trusted Linux cache storage, clear separately
+reports response stages purged after their recorded writer is shown gone and skipped
+candidates, including live, legacy, foreign, or unverifiable stages. Retained stages can contain
+cached data; prune retains all response stages.
 
 `scoutline doctor` embeds a one-line cache summary in its
 `DiagnosticsReport` under `cache.summary` (formatted by the dispatcher;

@@ -55,6 +55,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { investigate } from "../dist/commands/investigate.js";
+import { captureServingDescriptorsForOp } from "../dist/index.js";
 import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
 import {
   ApiError,
@@ -95,7 +96,16 @@ const CONTENTS = {
     "Vector databases store alpha embeddings. Beta workloads benefit from indexing. Filler sentence without terms here.",
 };
 
-/** Fixture search arm (descriptor-shaped, mirrors tests/search-fanout.test.js). */
+/**
+ * Fixture search arm (descriptor-shaped, mirrors tests/search-fanout.test.js).
+ *
+ * `invoke` reaches a sibling method through `this` (`this.validate`), the
+ * #357 shape every real adapter has: a capture wrapper that calls the
+ * extracted method bare throws here before the request can be recorded, so
+ * the fixture cannot pass by touching closure state alone. `invokes` is
+ * therefore also the receiver witness — nothing lands there unless the
+ * receiver survived.
+ */
 function makeSearchDescriptor(id, resultsByQuery) {
   const invokes = [];
   const descriptor = {
@@ -116,6 +126,7 @@ function makeSearchDescriptor(id, resultsByQuery) {
           };
         },
         async invoke(request) {
+          this.validate(request);
           invokes.push(request.query);
           return resultsByQuery[request.query] ?? [];
         },
@@ -128,6 +139,8 @@ function makeSearchDescriptor(id, resultsByQuery) {
 /**
  * Fixture reader supplier. `results` maps url → canned content/title;
  * `failures` maps url → thrown error (terminal per-source failure).
+ * `fetch.invoke` validates through `this` for the same #357 reason as the
+ * search arm, so `invokes` is its receiver witness too.
  */
 function makeReaderDescriptor(id, { results = {}, failures = {} } = {}) {
   const invokes = [];
@@ -158,6 +171,7 @@ function makeReaderDescriptor(id, { results = {}, failures = {} } = {}) {
         return value;
       },
       async invoke(request) {
+        this.validate(request);
         invokes.push(request.url);
         const failure = failures[request.url];
         if (failure) throw failure;
@@ -496,106 +510,37 @@ describe("investigate: deterministic packs", () => {
 // ---------------------------------------------------------------------------
 // 7. Journal seam passthrough (warm-repeat precondition; entry/marker
 //    WRITING itself is the T6 index.ts handler seam — deferred there).
+//
+// #391: drive the PRODUCTION capture seam (`captureServingDescriptorsForOp`,
+// the export the batch runner and command dispatch both wrap with) rather
+// than a test-local mimic. The mimic lived in this file until #391 and called
+// `operation.invoke(...)` as a method — a receiver-preserving call — so it
+// could not fail the way the #357 regression failed.
 // ---------------------------------------------------------------------------
 
-/**
- * Capture-mimic of index.ts `captureServingDescriptors` +
- * `installFanoutArmCells` (speculative "cache" stamp in cacheIdentity,
- * "live" on invoke success, clear+latch on invoke failure). If the
- * command unwrapped or bypassed the injected descriptors, run 2 would
- * leave the cells unstamped.
- */
-function wrapDescriptorWithCapture(descriptor, capture, armCells) {
-  const stampCache = (id) => {
-    capture.servedFrom = "cache";
-    capture.servedProvider = id;
-    const armCell = armCells?.get(id);
-    if (armCell && armCell.failed !== true && armCell.servedFrom === undefined) {
-      armCell.servedFrom = "cache";
-    }
-  };
-  const wrapOperation = (operation, id) => {
-    const armCell = armCells?.get(id);
-    const wrapped = { ...operation };
-    wrapped.invoke = async (...args) => {
-      try {
-        const outcome = await operation.invoke(...args);
-        capture.servedFrom = "live";
-        capture.servedProvider = id;
-        if (armCell) armCell.servedFrom = "live";
-        return outcome;
-      } catch (error) {
-        if (armCell) {
-          armCell.servedFrom = undefined;
-          armCell.failed = true;
-        }
-        throw error;
-      }
-    };
-    if (typeof operation.cacheIdentity === "function") {
-      wrapped.cacheIdentity = (...args) => {
-        stampCache(id);
-        return operation.cacheIdentity(...args);
-      };
-    }
-    return wrapped;
-  };
-  return {
-    ...descriptor,
-    create: (ctx) => {
-      const adapter = descriptor.create(ctx);
-      const out = { ...adapter };
-      for (const key of Object.keys(adapter)) {
-        const slot = adapter[key];
-        if (slot === null || typeof slot !== "object") continue;
-        let touched = false;
-        const nested = { ...slot };
-        if (typeof slot.invoke === "function") {
-          nested.invoke = wrapOperation(slot, descriptor.id).invoke;
-          if (typeof slot.cacheIdentity === "function") {
-            nested.cacheIdentity = wrapOperation(slot, descriptor.id).cacheIdentity;
-          }
-          touched = true;
-        } else {
-          for (const opKey of Object.keys(slot)) {
-            const operation = slot[opKey];
-            if (
-              operation !== null &&
-              typeof operation === "object" &&
-              typeof operation.invoke === "function"
-            ) {
-              nested[opKey] = wrapOperation(operation, descriptor.id);
-              touched = true;
-            }
-          }
-        }
-        if (touched) out[key] = nested;
-      }
-      return out;
-    },
-  };
-}
-
 describe("investigate: journal seam passthrough (warm-repeat precondition)", () => {
-  it("wrapped descriptors stay wrapped through fan-out AND reads (warm run stamps cache)", async () => {
+  it("production capture seam stays receiver-bound through fan-out AND reads (cold live, warm cache)", async () => {
     const grid = baseGrid();
     const reader = baseReader();
     // The CACHE persists across the two runs (the warm-run
-    // precondition); the capture/arm-cells/descriptor wrappers are
-    // rebuilt per run, mirroring main()'s per-invocation journal wiring.
+    // precondition); the capture cell and its arm cells are rebuilt per
+    // run, mirroring main()'s per-invocation journal wiring.
     const sharedStore = new Map();
     const runOnce = async () => {
       const capture = {};
-      const armCells = new Map([
+      // `installFanoutArmCells` is unexported (the journal.test.js
+      // precedent): hand-build the per-arm cells handleSearch installs on
+      // the capture cell. `withCaptureInvoke` resolves its arm cell while
+      // it WRAPS, so the map must exist before the seam call.
+      capture.armServing = new Map([
         ["tavily", {}],
         ["exa", {}],
       ]);
-      const wrappedDescriptors = [
-        ...grid.map((arm) => wrapDescriptorWithCapture(arm.descriptor, capture, armCells)),
-        wrapDescriptorWithCapture(reader.descriptor, capture, undefined),
-      ];
       const deps = {
-        descriptors: wrappedDescriptors,
+        descriptors: captureServingDescriptorsForOp(
+          [...grid.map((arm) => arm.descriptor), reader.descriptor],
+          capture,
+        ),
         env: {},
         configFanout: false,
         cache: {
@@ -616,13 +561,29 @@ describe("investigate: journal seam passthrough (warm-repeat precondition)", () 
         readerCapabilityFor: (d) => d.create({ env: {} }).reader,
       };
       await investigate(QUESTION, BASE_OPTIONS, deps, makeContext().context);
-      return { capture, armCells };
+      return capture;
     };
 
     const cold = await runOnce();
-    // Cold run: every arm went live.
-    assert.strictEqual(cold.armCells.get("tavily").servedFrom, "live");
-    assert.strictEqual(cold.armCells.get("exa").servedFrom, "live");
+    // Cold run: every arm went live. A wrapper that drops the operation
+    // as receiver throws inside the fixture's `this.validate()` before
+    // its request leaves, so the arm latches `failed` and never stamps
+    // "live" — the #357 shape.
+    assert.deepEqual(
+      [cold.armServing.get("tavily").servedFrom, cold.armServing.get("exa").servedFrom],
+      ["live", "live"],
+    );
+    // Receiver witness: all four (arm × sub-query) invokes reached their
+    // sibling `validate()` through their own operation object.
+    assert.deepEqual([...grid[0].invokes, ...grid[1].invokes].sort(), [
+      "alpha",
+      "alpha",
+      "beta",
+      "beta",
+    ]);
+    // The reader path runs through the same wrapped `create()`, so the
+    // five captured reads are receiver-bound too.
+    assert.deepEqual([...reader.invokes].sort(), Object.keys(CONTENTS).sort());
 
     const warm = await runOnce();
     // Warm run: every search arm cell reads "cache" (the warm-repeat
@@ -630,9 +591,13 @@ describe("investigate: journal seam passthrough (warm-repeat precondition)", () 
     // speculative cacheIdentity stamp is never overwritten because no
     // invoke runs), and the last serving op (a read) left the shared
     // capture on "cache" too.
-    assert.strictEqual(warm.armCells.get("tavily").servedFrom, "cache");
-    assert.strictEqual(warm.armCells.get("exa").servedFrom, "cache");
-    assert.strictEqual(warm.capture.servedFrom, "cache");
+    assert.strictEqual(warm.armServing.get("tavily").servedFrom, "cache");
+    assert.strictEqual(warm.armServing.get("exa").servedFrom, "cache");
+    assert.strictEqual(warm.servedFrom, "cache");
+    // Nothing was invoked on the warm run (both partitions were
+    // cache-served): the receiver witness is unchanged.
+    assert.strictEqual([...grid[0].invokes, ...grid[1].invokes].length, 4);
+    assert.strictEqual([...reader.invokes].length, Object.keys(CONTENTS).length);
   });
 });
 

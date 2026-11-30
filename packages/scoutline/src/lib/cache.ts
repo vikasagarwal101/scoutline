@@ -38,6 +38,7 @@ import os from "node:os";
 import path from "node:path";
 import { getApiKey } from "./config.js";
 import { atomicReplaceFile } from "./config-store.js";
+import { responseStageId, purgeAbandonedResponseStage } from "./response-cache-stage.js";
 import { FileError } from "./errors.js";
 import { assertTestSafeWrite, isTestIsolationViolation } from "./test-isolation.js";
 import {
@@ -536,7 +537,14 @@ export async function writeCacheInDir<T>(dir: string, key: string, data: T): Pro
         // leave a partially-written cache file. atomicReplaceFile handles
         // directory creation (mode 0700), exclusive temp-file creation
         // (mode 0600), fsync, rename, and directory sync.
-        await atomicReplaceFile(file, JSON.stringify(entry));
+        const randomId = await responseStageId();
+        try {
+          await atomicReplaceFile(file, JSON.stringify(entry), randomId ? { randomId } : {});
+        } catch (error) {
+          // Provenance may exceed NAME_MAX for a key that formerly fit.
+          if (!randomId || (error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
+          await atomicReplaceFile(file, JSON.stringify(entry));
+        }
         await evictIfNeeded(dir);
       },
       {
@@ -665,6 +673,11 @@ async function evictIfNeeded(dir: string): Promise<void> {
  * `cache/` and `tools/` subdirectories.
  */
 export async function clearCache(): Promise<{ cleared: number; bytesFreed: number }> {
+  const result = await clearResponseCache();
+  return { cleared: result.cleared, bytesFreed: result.bytesFreed };
+}
+
+async function clearResponseCache(): Promise<{ cleared: number; bytesFreed: number; stagesPurged: number; stagesSkipped: number | null }> {
   const dir = responseCacheDir();
   try {
     // Avoid creating an absent cache merely to clear it. Once it exists,
@@ -677,8 +690,9 @@ export async function clearCache(): Promise<{ cleared: number; bytesFreed: numbe
     });
   } catch (error) {
     if (isTestIsolationViolation(error)) throw error;
-    // Missing, inaccessible, or contended cache: best effort.
-    return { cleared: 0, bytesFreed: 0 };
+    // Only ENOENT proves there is no response directory to scan.
+    const absent = (error as NodeJS.ErrnoException).code === "ENOENT";
+    return { cleared: 0, bytesFreed: 0, stagesPurged: 0, stagesSkipped: absent ? 0 : null };
   }
 }
 
@@ -690,15 +704,22 @@ export async function clearCache(): Promise<{ cleared: number; bytesFreed: numbe
 async function clearSubdir(
   dir: string,
   response = false,
-): Promise<{ cleared: number; bytesFreed: number }> {
+): Promise<{ cleared: number; bytesFreed: number; stagesPurged: number; stagesSkipped: number | null }> {
   let cleared = 0;
   let bytesFreed = 0;
+  let stagesPurged = 0;
+  let stagesSkipped: number | null = 0;
   try {
     const entries = await fs.readdir(dir);
     for (const name of entries) {
+      if (response && name.startsWith(".") && name.endsWith(".tmp")) {
+        const size = await purgeAbandonedResponseStage(dir, name);
+        if (size === undefined) stagesSkipped += 1;
+        else { stagesPurged += 1; bytesFreed += size; }
+        continue;
+      }
       if (
-        name === "isolated" ||
-        (response && (name.endsWith(".lock") || (name.startsWith(".") && name.endsWith(".tmp"))))
+        name === "isolated" || (response && name.endsWith(".lock"))
       ) continue;
       const p = path.join(dir, name);
       try {
@@ -714,9 +735,10 @@ async function clearSubdir(
     }
   } catch (error) {
     if (isTestIsolationViolation(error)) throw error;
-    // dir doesn't exist
+    // An incomplete scan cannot report how many stages remain.
+    stagesSkipped = null;
   }
-  return { cleared, bytesFreed };
+  return { cleared, bytesFreed, stagesPurged, stagesSkipped };
 }
 
 /**
@@ -728,15 +750,19 @@ export async function clearAllCaches(): Promise<{
   responsesCleared: number;
   toolsCleared: number;
   bytesFreed: number;
+  responseStagesPurged: number;
+  responseStagesSkipped: number | null;
 }> {
   const [responses, tools] = await Promise.all([
-    clearCache(),
+    clearResponseCache(),
     clearSubdir(toolCacheDir()),
   ]);
   return {
     responsesCleared: responses.cleared,
     toolsCleared: tools.cleared,
     bytesFreed: responses.bytesFreed + tools.bytesFreed,
+    responseStagesPurged: responses.stagesPurged,
+    responseStagesSkipped: responses.stagesSkipped,
   };
 }
 

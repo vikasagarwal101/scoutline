@@ -903,9 +903,11 @@ scoutline cache clear   # best-effort removal from both subdirectories
 ```
 
 Clear can exit 0 with skipped removals; counts and bytes include only files
-removed. Response lock and staging files are retained, and abandoned staging
-files may contain cached data. A response lock timeout skips response clearing
-while tool clearing can still succeed.
+removed. On trusted Linux cache storage, clear purges response stages only
+when their recorded writer is demonstrably gone; live, legacy, foreign, and
+unverifiable stages are retained. Stage purges and skipped candidates are reported separately
+from completed responses, and retained stages may contain cached data. A response
+lock timeout skips response clearing while tool clearing can still succeed.
 
 `scoutline doctor` also embeds a one-line cache summary in its
 `DiagnosticsReport` under the `cache.summary` field. The summary is

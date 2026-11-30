@@ -4,13 +4,12 @@
 
 ### Batch destination case collisions (#384)
 
-- Real batch and vision batch runs check exact output names in a temporary
-  private child of each shared destination directory before dispatch. A
-  collision rejects before provider work; cleanup or probe failure also
-  rejects. The probe requires directory creation/removal and can exceed
-  path limits; parent/child device and basic case parity do not establish
-  all filesystem-specific child or Unicode rules. Dry runs retain their
-  read-only checks and make no probe writes.
+- Real batch and vision batch runs check potentially case-equivalent ASCII
+  outputs using temporary markers through a pinned Linux directory handle.
+  Unsafe ownership, unsupported platforms, non-ASCII name groups, and
+  unverifiable cleanup reject before dispatch. Directory changes by the same
+  user must be cooperative; VFAT 8.3 aliases are not covered. Dry runs make
+  no probe writes.
 
 ### Added
 

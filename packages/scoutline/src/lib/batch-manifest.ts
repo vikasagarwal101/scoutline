@@ -19,7 +19,8 @@
  */
 
 import * as path from "node:path";
-import { closeSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { ValidationError } from "./errors.js";
 import { PROVIDER_IDS } from "../providers/types.js";
 import type { ProviderCapability, ProviderDescriptor, ProviderId } from "../providers/types.js";
@@ -576,79 +577,93 @@ function validateInputObject(
   }
 }
 
-/** Compare exact basenames in a private child without touching output entries. */
+/** Validate possible ASCII case collisions using an owned, pinned parent. */
 function probeOutputDestinations(operations: readonly BatchOperation[]): void {
   if (operations.filter((op) => op.output !== undefined).length < 2) return;
-  const groups = new Map<string, { name: string; output: string; index: number }[]>();
+  type Entry = { name: string; output: string; index: number; basename: string };
+  const groups = new Map<string, Entry[]>();
   for (const [index, op] of operations.entries()) {
     if (op.output === undefined) continue;
-    let parent: string;
-    try {
-      parent = realpathSync.native(path.dirname(op.output));
-    } catch {
-      throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`);
-    }
-    const entries = groups.get(parent) ?? [];
-    entries.push({ name: op.name, output: op.output, index });
-    groups.set(parent, entries);
+    let physical: string;
+    try { physical = realpathSync.native(path.dirname(op.output)); }
+    catch { throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`); }
+    const entries = groups.get(physical) ?? [];
+    entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output) });
+    groups.set(physical, entries);
   }
-  for (const [parent, entries] of groups) {
+  for (const [physical, entries] of groups) {
     if (entries.length < 2) continue;
-    let scratch: string | undefined;
+    // An ASCII pair differing in a character other than letter case cannot
+    // be case-equivalent. This only selects candidates; it never rejects.
+    if (entries.some((entry) => !/^[\x00-\x7f]+$/.test(entry.basename))) {
+      throw new ValidationError(`cannot verify non-ASCII batch output names in "${physical}"; use separate output directories`);
+    }
+    const candidates = new Map<string, Entry[]>();
+    for (const entry of entries) {
+      const key = entry.basename.toLowerCase();
+      const group = candidates.get(key) ?? [];
+      group.push(entry);
+      candidates.set(key, group);
+    }
+    const possible = [...candidates.values()].filter((group) => group.length > 1).flat()
+      .sort((a, b) => a.index - b.index);
+    if (possible.length === 0) continue;
+    if (process.platform !== "linux" || typeof process.geteuid !== "function") {
+      throw new ValidationError(`cannot safely verify batch output names in "${physical}" on this platform`);
+    }
+    let dirFd: number | undefined;
     let failure: unknown;
+    const owned: { file: string; dev: bigint; ino: bigint; name: string; caseKey: string }[] = [];
     try {
-      scratch = mkdtempSync(path.join(parent, ".scoutline-probe-Aa-"));
-      if (statSync(parent, { bigint: true }).dev !== statSync(scratch, { bigint: true }).dev) {
-        throw new Error("probe device differs");
+      dirFd = openSync(physical, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const directory = fstatSync(dirFd, { bigint: true });
+      if (!directory.isDirectory() || directory.uid !== BigInt(process.geteuid()) || (directory.mode & 0o022n) !== 0n) {
+        throw new Error("destination ownership or permissions are not safe");
       }
-      const sameEntry = (left: string, right: string): boolean => {
-        try {
-          const a = lstatSync(left, { bigint: true });
-          const b = lstatSync(right, { bigint: true });
-          return a.dev === b.dev && a.ino === b.ino;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-          throw error;
-        }
-      };
-      const alternate = path.join(parent, path.basename(scratch).replace(".scoutline-probe-Aa-", ".scoutline-probe-aA-"));
-      const parentFold = sameEntry(scratch, alternate);
-      const marker = path.join(scratch, ".scoutline-case-Aa");
-      closeSync(openSync(marker, "wx", 0o600));
-      const childFold = sameEntry(marker, path.join(scratch, ".scoutline-case-aA"));
-      rmSync(marker);
-      if (parentFold !== childFold) throw new Error("parent and child case behavior differ");
-      const owners = new Map<string, string>();
-      for (const entry of entries) {
-        const candidate = path.join(scratch, path.basename(entry.output));
-        try {
-          closeSync(openSync(candidate, "wx", 0o600));
-        } catch (error) {
+      const anchor = `/proc/self/fd/${dirFd}`;
+      const anchored = statSync(anchor, { bigint: true });
+      if (anchored.dev !== directory.dev || anchored.ino !== directory.ino || directory.ino === 0n) {
+        throw new Error("directory handle cannot be verified");
+      }
+      const prefix = `.p${randomBytes(12).toString("hex")}.`;
+      const declared = new Set(entries.map((entry) => entry.basename.toLowerCase()));
+      if (possible.some((entry) => declared.has((prefix + entry.basename).toLowerCase()))) throw new Error("probe matches a declared name");
+      for (const entry of possible) {
+        const file = `${anchor}/${prefix}${entry.basename}`;
+        let markerFd: number;
+        try { markerFd = openSync(file, "wx", 0o600); }
+        catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          const st = lstatSync(candidate, { bigint: true });
-          const owner = owners.get(`${st.dev}:${st.ino}`);
-          if (st.ino === 0n || owner === undefined) throw new Error("ambiguous probe entry identity");
-          throw new ValidationError(
-            `operations[${entry.index}]: duplicate output target "${entry.output}" (already declared by operation "${owner}")`,
-          );
+          const st = lstatSync(file, { bigint: true });
+          const prior = owned.find((item) => item.caseKey === entry.basename.toLowerCase() &&
+            item.dev === st.dev && item.ino === st.ino && st.ino !== 0n);
+          if (prior === undefined) throw new Error("unowned probe entry");
+          throw new ValidationError(`operations[${entry.index}]: duplicate output target "${entry.output}" (already declared by operation "${prior.name}")`);
         }
-        const st = lstatSync(candidate, { bigint: true });
-        if (st.ino === 0n) throw new Error("unavailable probe entry identity");
-        owners.set(`${st.dev}:${st.ino}`, entry.name);
+        try {
+          const st = fstatSync(markerFd, { bigint: true });
+          if (!st.isFile() || st.ino === 0n) throw new Error("unidentifiable probe entry");
+          owned.push({ file, dev: st.dev, ino: st.ino, name: entry.name, caseKey: entry.basename.toLowerCase() });
+        } finally { closeSync(markerFd); }
       }
-    } catch (error) {
-      failure = error;
-    } finally {
-      if (scratch !== undefined) {
-        try { rmSync(scratch, { recursive: true }); } catch {
-          failure = new ValidationError(`could not clean batch output probe "${scratch}"; remove it before retrying`);
+    } catch (error) { failure = error; }
+    finally {
+      if (dirFd !== undefined) {
+        for (const marker of owned) {
+          try {
+            const directory = fstatSync(dirFd, { bigint: true });
+            if (directory.uid !== BigInt(process.geteuid!()) || (directory.mode & 0o022n) !== 0n) throw new Error("directory trust changed");
+            const st = lstatSync(marker.file, { bigint: true });
+            if (st.dev !== marker.dev || st.ino !== marker.ino || st.ino === 0n) throw new Error("probe identity changed");
+            unlinkSync(marker.file);
+          } catch { failure = new ValidationError(`cannot safely clean batch output probe in "${physical}"; inspect the directory before retrying`); }
         }
+        try { closeSync(dirFd); }
+        catch { failure = new ValidationError(`cannot close batch output directory handle for "${physical}"`); }
       }
     }
     if (failure instanceof ValidationError) throw failure;
-    if (failure !== undefined) {
-      throw new ValidationError(`cannot verify distinct batch output targets in "${parent}"; check directory access and filename limits`);
-    }
+    if (failure !== undefined) throw new ValidationError(`cannot safely verify batch output names in "${physical}"; check directory ownership, permissions, and platform support`);
   }
 }
 

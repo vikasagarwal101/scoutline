@@ -31,6 +31,8 @@
 - **Code Mode** — TypeScript tool chaining for agent automation. Two MCP tools that map to one Code Mode name fail discovery with `VALIDATION_ERROR` instead of sharing it
 - **Provider selection** — Run shared capabilities through Z.AI, MiniMax, Tavily, Exa, Brave, Firecrawl, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, Bocha AI, SearchApi.io, Kagi, or DeepSeek
 
+Code Mode interfaces render property names, JSON enum literals and draft-07 tuple positions. Tuple `minItems` and `maxItems` are represented within the listed positions; `additionalItems: false` closes the tuple, while allowed additional items become a rest type. Bounds beyond the listed positions and other JSON Schema constraints are not fully modeled; interfaces are guidance, not validation. TypeScript object types are structural and do not enforce exact JSON object equality.
+
 ## Quick Start
 
 ```bash

@@ -197,6 +197,8 @@ scoutline code interfaces
 
 A tool response that declares an error throws in the guest script, so `try/catch` around the call catches it as `MCP tool call failed`; the Provider's diagnostic text stays out of guest output, and the call is not retried. Empty and whitespace-only success text arrives as that exact string rather than numeric `0`; numeric-looking text, structured content, and other successful results keep their established shapes.
 
+Code Mode interfaces render property names, JSON enum literals and draft-07 tuple positions. Tuple `minItems` and `maxItems` are represented within the listed positions; `additionalItems: false` closes the tuple, while allowed additional items become a rest type. Bounds beyond the listed positions and other JSON Schema constraints are not fully modeled; interfaces are guidance, not validation. TypeScript object types are structural and do not enforce exact JSON object equality.
+
 ## Performance Tuning
 
 ### Skip vision MCP startup

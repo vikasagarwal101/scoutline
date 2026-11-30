@@ -298,7 +298,9 @@ test("a Code Mode deadline aborts an in-flight reconnect before replay", async t
 // ---------------------------------------------------------------------------
 
 function timeoutRejection(message) {
-  return /--timeout/.test(message);
+  // Pin the flag-specific rejection message, not just any envelope that
+  // happens to mention --timeout (PR #434 review).
+  return /^(?:Missing|Invalid) --timeout value/.test(message.trim());
 }
 
 test("code run and code eval reject malformed --timeout before any MCP traffic", async t => {
@@ -350,22 +352,17 @@ test("code run and code eval keep omitted, ordinary, ceiling and equals-form tim
     { label: "eval equals form", args: ["eval", "return 42;", "--logs", "--timeout=1000"] },
     { label: "eval last valid occurrence wins", args: ["eval", "return 42;", "--logs", "--timeout", "bogus", "--timeout", "1000"] },
     { label: "eval equals-form last valid occurrence wins", args: ["eval", "return 42;", "--logs", "--timeout=bogus", "--timeout=1000"] },
+    { label: "run omitted default", args: ["run", "chain.js", "--logs"], script: "return 7;", expected: 7 },
+    { label: "run ordinary value", args: ["run", "chain.js", "--logs", "--timeout", "1800"], script: "return 7;", expected: 7 },
   ];
   for (const row of cases) {
     await t.test(row.label, async t => {
-      const { result, ledger } = await runCode(t, row.args);
-      assert.deepEqual(result, { result: 42, logs: [] });
+      const { result, ledger } = await runCode(t, row.args, row.script === undefined ? {} : { script: row.script });
+      assert.deepEqual(result, { result: row.expected ?? 42, logs: [] });
       assert.match(ledger, /^initialize \/api\/mcp\/web_search_prime\/mcp$/m,
         "an accepted timeout must reach the executor after real registration");
     });
   }
-  await t.test("run accepts a positive integer timeout", async t => {
-    const { result, ledger } = await runCode(t, ["run", "chain.js", "--logs", "--timeout", "1800"], {
-      script: "return 7;",
-    });
-    assert.deepEqual(result, { result: 7, logs: [] });
-    assert.match(ledger, /^initialize \/api\/mcp\/web_search_prime\/mcp$/m);
-  });
 });
 
 test("a later malformed --timeout occurrence overrides an earlier valid one", async t => {

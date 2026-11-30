@@ -523,9 +523,14 @@ export interface InvestigateExecutionDependencies {
    */
   readerCapabilityFor(descriptor: ProviderDescriptor): ReaderCapability | undefined;
   /**
-   * T5: resolved secrets for the compaction artifact's redaction (the
-   * save seam's contract — the caller redacts before persisting).
-   * Omitted (direct tests, no secrets) → no-op redaction.
+   * The invocation's resolved secrets — the SAME list the handler
+   * finalizes output and error envelopes with (#408). Two seams consume
+   * it: the compaction artifact's redaction (T5, the save seam's
+   * contract — the caller redacts before persisting) and the shared
+   * fan-out executor's arm-drop notices, which are flushed to stderr
+   * WITHOUT a boundary scrub. Omitting it (direct tests, no configured
+   * credentials) leaves the notice's own credential-shaped rules in
+   * place and adds no literal replacement.
    */
   readonly secrets?: string[];
   /**
@@ -929,6 +934,12 @@ export async function investigate(
         },
         fusionMode: deps.fusionMode ?? "rrf",
         dependencies: searchDepsBase,
+        // #408: the SAME invocation secrets `search` threads here. The
+        // executor's arm-drop notices go to stderr through the notice
+        // channel, which has no boundary scrub — redaction must happen
+        // where the line is composed, so an error echoing a configured
+        // credential is never written verbatim.
+        ...(deps.secrets !== undefined ? { secrets: deps.secrets } : {}),
         // #354: the executor's own settled partition, one row per planned
         // arm in plan order. A dropped arm keeps its slot — `armsUsed`
         // above stays the planned count, this discloses what each did.

@@ -108,6 +108,8 @@
   configured search fan-out can create or bill provider arms. Explicit
   provider IDs, lists, and `all` retain precedence over environment pins.
 
+- **Investigate arm-drop redaction (#408):** a plain `investigate` fan-out now redacts the invocation's configured credential values from the stderr notice it writes for a failed search arm, in parity with `search`. The shared fan-out executor already received that list from `search`; `investigate` called the same executor without it, so an injected error whose message echoed a configured credential reached stderr verbatim — the notice channel has no output-boundary scrub, so the line is composed pre-redacted. Credential-shaped text (`Authorization` schemes, `Digest`, `Credential=`, `x-api-key`, `*_API_KEY=`/`*_API_KEY ` forms, `tvly-`/`fc-` tokens, URL userinfo) was already replaced in both commands; this closes the configured-literal gap only. The notice itself, its non-secret diagnostic text, partial success (exit 0 while an arm succeeded), the merged evidence and `coverage.arms` are unchanged. Demonstrated with an injected synthetic error and synthetic providers; no shipped adapter's own error text is claimed to change.
+
 ## [0.24.2] - 2026-09-27
 
 ### Fixed

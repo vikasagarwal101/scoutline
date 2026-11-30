@@ -92,6 +92,8 @@
 
 - **Quota credential ownership (#338):** quota snapshots from a different or unknown credential no longer supply authoritative quota or demote the active credential. Successful observations are associated with a credential fingerprint; legacy unowned records remain neutral. Provider refresh cadence and isolated-run persistence rules are preserved.
 
+- **Quota credential rotation (#392, #393):** Unacknowledged usage now survives credential switches, and a same-time foreign debit no longer replaces an observed quota. The state file retains at most one accounting entry per credential with pending usage until it is acknowledged or cleared; it stores fingerprints rather than credentials.
+
 - **Requirements quotas (#295):** Documentation now discloses that once a requirements investigation returns a complete or partial result, the usual due quota refresh can contact configured quota-capable providers outside the attempt ledger. `--isolated`, preflight rejections and errors inside the investigation suppress it; a later `--save` failure does not. No behavior changed.
 
 - **Doctor verification (#331, #332):** A successful probe promotes only the matching credential still stored at publication. Credentials with surrounding whitespace are conservatively ineligible for promotion. `--isolated` reports health without writing verification; environment-only isolation retains its partial behavior. Config publications coordinate through the shared lock.

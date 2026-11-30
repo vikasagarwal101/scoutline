@@ -91,6 +91,8 @@ export interface ProviderQuotaSnapshot {
   readonly locallyUpdatedAt?: number;
   readonly categories: readonly QuotaCategory[];
   readonly decrementedSinceObserved?: PendingDecrements;
+  /** Other credential fingerprints with pending usage, never active authority. */
+  readonly dormantAccounting?: Readonly<Record<string, ProviderQuotaSnapshot>>;
 }
 
 /**
@@ -293,7 +295,7 @@ function categoryByName(
  * Apply a consumption write. Missing snapshots become an `observedAt: 0`
  * scaffold so pre-harvest decrements persist until the first harvest.
  */
-export function applyWriteConsumption(
+function applyWriteConsumptionActive(
   prior: ProviderQuotaSnapshot | undefined,
   adjustment: ConsumptionAdjustment,
   at: number,
@@ -349,7 +351,7 @@ export function applyWriteConsumption(
  * (no double-count). Leftover pending is re-applied onto the fresh
  * categories so a lagging usage endpoint does not clobber local estimates.
  */
-export function applyWriteObserved(
+function applyWriteObservedActive(
   prior: ProviderQuotaSnapshot | undefined,
   snapshot: ProviderQuotaSnapshot,
   startedAt: number = snapshot.observedAt,
@@ -408,6 +410,62 @@ export function applyWriteObserved(
   };
 }
 
+// Retain only fingerprints with unacknowledged usage; their matching baseline
+// is needed to apply the existing provider-used acknowledgment rule.
+function retainDormant(entries: Record<string, ProviderQuotaSnapshot>, snapshot: ProviderQuotaSnapshot | undefined): void {
+  if (snapshot?.credentialFingerprint && omitEmptyPending(snapshot.decrementedSinceObserved)) {
+    const { dormantAccounting: _nested, ...accounting } = snapshot;
+    entries[snapshot.credentialFingerprint] = accounting;
+  }
+}
+
+function attachDormant(snapshot: ProviderQuotaSnapshot, entries: Record<string, ProviderQuotaSnapshot>): ProviderQuotaSnapshot {
+  const { dormantAccounting: _old, ...active } = snapshot;
+  return Object.keys(entries).length ? { ...active, dormantAccounting: entries } : active;
+}
+
+export function applyWriteConsumption(
+  prior: ProviderQuotaSnapshot | undefined, adjustment: ConsumptionAdjustment, at: number, credentialFingerprint?: string,
+): ProviderQuotaSnapshot {
+  const fingerprint = validCredentialFingerprint(credentialFingerprint) ? credentialFingerprint : undefined;
+  if (!prior || prior.credentialFingerprint === fingerprint || fingerprint === undefined) {
+    const result = applyWriteConsumptionActive(prior, adjustment, at, fingerprint);
+    return prior?.dormantAccounting ? attachDormant(result, { ...prior.dormantAccounting }) : result;
+  }
+  const entries = { ...prior.dormantAccounting };
+  const updated = applyWriteConsumptionActive(entries[fingerprint], adjustment, at, fingerprint);
+  if (at <= Math.max(prior.observedAt, prior.locallyUpdatedAt ?? 0)) {
+    retainDormant(entries, updated);
+    return attachDormant(prior, entries);
+  }
+  delete entries[fingerprint];
+  retainDormant(entries, prior);
+  const cadence = Math.max(prior.observedAt, prior.lastProviderObservedAt ?? 0);
+  return attachDormant({ ...updated, ...(cadence > 0 ? { lastProviderObservedAt: cadence } : {}) }, entries);
+}
+
+export function applyWriteObserved(
+  prior: ProviderQuotaSnapshot | undefined, snapshot: ProviderQuotaSnapshot,
+  startedAt: number = snapshot.observedAt, token?: QuotaObservationToken,
+): ProviderQuotaSnapshot {
+  const fingerprint = validCredentialFingerprint(snapshot.credentialFingerprint) ? snapshot.credentialFingerprint : undefined;
+  if (!prior || prior.credentialFingerprint === fingerprint) {
+    const result = applyWriteObservedActive(prior, snapshot, startedAt, token);
+    return prior?.dormantAccounting ? attachDormant(result, { ...prior.dormantAccounting }) : result;
+  }
+  const changed = token !== undefined
+    ? token.present !== true || token.version !== prior.snapshotVersion
+    : Math.max(prior.observedAt, prior.locallyUpdatedAt ?? 0) > startedAt;
+  if (changed) return applyWriteObservedActive(prior, snapshot, startedAt, token);
+  const entries = { ...prior.dormantAccounting };
+  const matching = fingerprint === undefined ? undefined : entries[fingerprint];
+  if (fingerprint !== undefined) delete entries[fingerprint];
+  retainDormant(entries, prior);
+  const result = applyWriteObservedActive(matching, snapshot, startedAt);
+  const cadence = Math.max(prior.observedAt, prior.lastProviderObservedAt ?? 0, snapshot.observedAt);
+  return attachDormant({ ...result, ...(cadence > snapshot.observedAt ? { lastProviderObservedAt: cadence } : {}) }, entries);
+}
+
 function parsePendingDecrements(raw: unknown): PendingDecrements | undefined {
   if (!isRecord(raw)) return undefined;
   const pending: Record<string, number> = {};
@@ -425,6 +483,31 @@ function parsePendingDecrements(raw: unknown): PendingDecrements | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Parse one active or flat dormant entry using the same validation rules. */
+function parseQuotaEntry(entry: unknown, includeDormant: boolean): ProviderQuotaSnapshot | undefined {
+  if (!isRecord(entry) || typeof entry.observedAt !== "number" || !Number.isFinite(entry.observedAt) || !Array.isArray(entry.categories)) return undefined;
+  const fingerprint = validCredentialFingerprint(entry.credentialFingerprint) ? entry.credentialFingerprint : undefined;
+  const pending = parsePendingDecrements(entry.decrementedSinceObserved);
+  const dormant: Record<string, ProviderQuotaSnapshot> = {};
+  if (includeDormant && isRecord(entry.dormantAccounting)) {
+    for (const [key, candidate] of Object.entries(entry.dormantAccounting)) {
+      if (!validCredentialFingerprint(key) || key === fingerprint) continue;
+      const accounting = parseQuotaEntry(candidate, false);
+      if (accounting?.credentialFingerprint === key && accounting.decrementedSinceObserved) dormant[key] = accounting;
+    }
+  }
+  return {
+    observedAt: entry.observedAt,
+    ...(typeof entry.snapshotVersion === "string" && /^[0-9a-f-]{36}$/.test(entry.snapshotVersion) ? { snapshotVersion: entry.snapshotVersion } : {}),
+    ...(typeof entry.lastProviderObservedAt === "number" && Number.isFinite(entry.lastProviderObservedAt) && entry.lastProviderObservedAt > 0 ? { lastProviderObservedAt: entry.lastProviderObservedAt } : {}),
+    ...(fingerprint !== undefined ? { credentialFingerprint: fingerprint } : {}),
+    ...(typeof entry.locallyUpdatedAt === "number" && Number.isFinite(entry.locallyUpdatedAt) ? { locallyUpdatedAt: entry.locallyUpdatedAt } : {}),
+    categories: entry.categories as readonly QuotaCategory[],
+    ...(Object.keys(dormant).length ? { dormantAccounting: dormant } : {}),
+    ...(pending !== undefined ? { decrementedSinceObserved: pending } : {}),
+  };
 }
 
 /**
@@ -468,26 +551,8 @@ function parseQuotaState(
   const quota: Partial<Record<ProviderId, ProviderQuotaSnapshot>> = {};
   if (isRecord(quotaField)) {
     for (const [providerId, entry] of Object.entries(quotaField)) {
-      if (!isRecord(entry)) continue;
-      const observedAt = entry.observedAt;
-      if (typeof observedAt !== "number" || !Number.isFinite(observedAt)) continue;
-      const categories = entry.categories;
-      if (!Array.isArray(categories)) continue;
-      const pending = parsePendingDecrements(entry.decrementedSinceObserved);
-      const snapshot: ProviderQuotaSnapshot = {
-        observedAt,
-        ...(typeof entry.snapshotVersion === "string" && /^[0-9a-f-]{36}$/.test(entry.snapshotVersion)
-          ? { snapshotVersion: entry.snapshotVersion } : {}),
-        ...(typeof entry.lastProviderObservedAt === "number" && Number.isFinite(entry.lastProviderObservedAt) && entry.lastProviderObservedAt > 0
-          ? { lastProviderObservedAt: entry.lastProviderObservedAt } : {}),
-        ...(validCredentialFingerprint(entry.credentialFingerprint)
-          ? { credentialFingerprint: entry.credentialFingerprint } : {}),
-        ...(typeof entry.locallyUpdatedAt === "number" && Number.isFinite(entry.locallyUpdatedAt)
-          ? { locallyUpdatedAt: entry.locallyUpdatedAt }
-          : {}),
-        categories: categories as readonly QuotaCategory[],
-        ...(pending !== undefined ? { decrementedSinceObserved: pending } : {}),
-      };
+      const snapshot = parseQuotaEntry(entry, true);
+      if (!snapshot) continue;
       // Trust the key — a stale entry for a removed provider is
       // harmless (PB-T3 ignores unknown IDs); dropping it here would
       // silently lose data on a parse path that is supposed to be

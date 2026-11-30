@@ -345,13 +345,16 @@ for (const [mode, strict] of [["default", false], ["strict", true]]) {
   }
 
   // #416: --from/--to carry the CDX server's timestamp, a prefix of 1 to 14
-  // digits. --status is any nonblank filter it takes as a regex.
+  // digits. --status is any nonblank filter it takes as a regex. The anchors
+  // are exact: JavaScript's `$` matches only at the end of the input, so a
+  // digit prefix with a trailing line terminator is not a timestamp either.
   for (const [flag, value] of [
     ["--from", "banana"],
     ["--to", "banana"],
     ["--from", "2020-01-01"],
     ["--from", "123456789012345"],
     ["--from", "٢٠٢٠"],
+    ["--from", "2020\n"],
   ]) {
     test(title(`(#416) cdx rejects \`${flag} ${JSON.stringify(value)}\``), async () => {
       await assertRejected(["cdx", PAGE, flag, value], [`Invalid ${flag} timestamp: "${value}".`, HINT[flag]], strict);

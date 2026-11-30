@@ -4,6 +4,8 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+
+import { TIMEOUT_MS_MAX } from "../dist/lib/timeout.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const cli = process.env.SCOUTLINE_CODE_MODE_TEST_BIN
@@ -18,7 +20,7 @@ function childIsAlive(pid) {
   }
 }
 
-async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode, fault, requestTimeout } = {}) {
+async function runCode(t, args, { script, stdio, natural = false, nextPage = false, moduleCode, fault, requestTimeout, expectedCode = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-"));
   const ledger = join(dir, "mcp.log");
   const stdioLedger = join(dir, "stdio.log");
@@ -75,9 +77,10 @@ async function runCode(t, args, { script, stdio, natural = false, nextPage = fal
     child.once("close", (...args) => resolve(args));
   }).finally(() => clearTimeout(watchdog));
   assert.equal(signal, null, `CLI did not exit under its own power. stdout=${stdout}, stderr=${stderr}`);
-  assert.equal(code, 0, stderr);
+  assert.equal(code, expectedCode, stderr);
   return {
-    result: JSON.parse(stdout),
+    result: JSON.parse(expectedCode === 0 ? stdout : stderr.trim().split("\n").at(-1)),
+    stdout, stderr,
     ledger: await readFile(ledger, "utf8"),
     stdio: stdio ? await readFile(stdioLedger, "utf8") : "",
   };
@@ -280,4 +283,98 @@ test("a Code Mode deadline aborts an in-flight reconnect before replay", async t
   assert.deepEqual(searchRequests(ledger), ["initialize", "tools/list", "tools/call", "initialize"]);
   assert.match(ledger, /reconnect request aborted[\s\S]*would force exit/);
   assert.deepEqual(result, { result: null, logs: ["[ERROR] Code execution failed: Script execution timeout after 1400ms"] });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #345 — validate `code run` / `code eval --timeout` at the compiled
+// command boundary, BEFORE any MCP registration or executor startup.
+//
+// The synthetic preload records every MCP request in `ledger`. An empty
+// ledger is the evidence that a rejected flag never registered a tool,
+// and a populated one proves the accepted input reached the real
+// execution path. Rejections must carry the flag-specific
+// VALIDATION_ERROR envelope — never #330's CODE_EXECUTION_ERROR, which
+// only appears after registration and execution.
+// ---------------------------------------------------------------------------
+
+function timeoutRejection(message) {
+  return /--timeout/.test(message);
+}
+
+test("code run and code eval reject malformed --timeout before any MCP traffic", async t => {
+  const cases = [
+    { label: "trailing missing value", args: ["--timeout"] },
+    { label: "missing value hidden by another option", args: ["--timeout", "--logs"] },
+    { label: "empty equals form", args: ["--timeout="] },
+    { label: "junk suffix", args: ["--timeout", "1000ms"] },
+    { label: "fraction", args: ["--timeout", "1.5"] },
+    { label: "text", args: ["--timeout", "bogus"] },
+    { label: "zero", args: ["--timeout", "0"] },
+    { label: "negative-shaped token", args: ["--timeout", "-5"] },
+    { label: "one above the native ceiling", args: ["--timeout", String(TIMEOUT_MS_MAX + 1)] },
+    { label: "equals form above the native ceiling", args: [`--timeout=${TIMEOUT_MS_MAX + 1}`] },
+    { label: "unsafe digit string", args: ["--timeout", "99999999999999999999"] },
+  ];
+  for (const row of cases) {
+    await t.test(row.label, async t => {
+      const failure = await runCode(t, ["eval", "return 42;", ...row.args], { expectedCode: 1 });
+      assert.equal(failure.stdout, "", "a rejected flag must not print a result envelope");
+      assert.equal(failure.result.success, false);
+      assert.equal(failure.result.code, "VALIDATION_ERROR");
+      assert.notEqual(failure.result.code, "CODE_EXECUTION_ERROR");
+      assert.ok(timeoutRejection(`${failure.result.error ?? ""} ${failure.result.help ?? ""}`),
+        `error must name --timeout: ${failure.stderr}`);
+      assert.equal(failure.ledger, "", "rejection must not register or call any MCP tool");
+    });
+  }
+});
+
+test("code run rejects a malformed --timeout before reading the script", async t => {
+  const failure = await runCode(t, ["run", "chain.js", "--timeout", "1000ms"], { expectedCode: 1 });
+  assert.equal(failure.stdout, "");
+  assert.equal(failure.result.code, "VALIDATION_ERROR");
+  assert.ok(timeoutRejection(`${failure.result.error ?? ""} ${failure.result.help ?? ""}`));
+  assert.equal(failure.ledger, "", "rejection must not register or call any MCP tool");
+});
+
+test("code run and code eval keep omitted, ordinary, ceiling and equals-form timeouts", async t => {
+  const cases = [
+    { label: "eval omitted default", args: ["eval", "return 42;", "--logs"] },
+    { label: "eval ordinary value", args: ["eval", "return 42;", "--logs", "--timeout", "1000"] },
+    { label: "eval exact native ceiling", args: ["eval", "return 42;", "--logs", "--timeout", String(TIMEOUT_MS_MAX)] },
+    { label: "eval equals form", args: ["eval", "return 42;", "--logs", "--timeout=1000"] },
+    { label: "eval last valid occurrence wins", args: ["eval", "return 42;", "--logs", "--timeout", "bogus", "--timeout", "1000"] },
+    { label: "eval equals-form last valid occurrence wins", args: ["eval", "return 42;", "--logs", "--timeout=bogus", "--timeout=1000"] },
+  ];
+  for (const row of cases) {
+    await t.test(row.label, async t => {
+      const { result, ledger } = await runCode(t, row.args);
+      assert.deepEqual(result, { result: 42, logs: [] });
+      assert.match(ledger, /^initialize \/api\/mcp\/web_search_prime\/mcp$/m,
+        "an accepted timeout must reach the executor after real registration");
+    });
+  }
+  await t.test("run accepts a positive integer timeout", async t => {
+    const { result, ledger } = await runCode(t, ["run", "chain.js", "--logs", "--timeout", "1800"], {
+      script: "return 7;",
+    });
+    assert.deepEqual(result, { result: 7, logs: [] });
+    assert.match(ledger, /^initialize \/api\/mcp\/web_search_prime\/mcp$/m);
+  });
+});
+
+test("a later malformed --timeout occurrence overrides an earlier valid one", async t => {
+  for (const args of [
+    ["--timeout", "1000", "--timeout", "bogus"],
+    ["--timeout=1000", "--timeout=bogus"],
+    ["--timeout", "1000", "--timeout"],
+    ["--timeout=bogus", "--timeout="],
+  ]) {
+    await t.test(args.join(" "), async t => {
+      const failure = await runCode(t, ["eval", "return 42;", ...args], { expectedCode: 1 });
+      assert.equal(failure.stdout, "");
+      assert.equal(failure.result.code, "VALIDATION_ERROR");
+      assert.equal(failure.ledger, "", "the last occurrence must reject before any MCP traffic");
+    });
+  }
 });

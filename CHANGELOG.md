@@ -108,6 +108,8 @@
   configured search fan-out can create or bill provider arms. Explicit
   provider IDs, lists, and `all` retain precedence over environment pins.
 
+- **Code Mode `--timeout` validation (#345):** `scoutline code run` and `scoutline code eval` now reject a missing, empty, junk-suffixed, fractional, non-positive, or above-ceiling `--timeout` with a flag-specific `VALIDATION_ERROR` before any MCP registration or executor startup. Values like `--timeout 1000ms`, `--timeout bogus`, `--timeout 0`, and `--timeout 2147483648` previously reached the executor as a silently truncated budget, `NaN`, or a native timer that fires almost immediately; the junk case still registered tools and surfaced an execution timeout instead of a flag error. An omitted flag keeps its 30,000 ms default, plain positive integers through 2,147,483,647 remain accepted on both `run` and `eval`, the `--timeout=<ms>` equals form is equivalent, and a repeated flag keeps its last occurrence. Execution failures continue to report `CODE_EXECUTION_ERROR`, separate from flag validation.
+
 ## [0.24.2] - 2026-09-27
 
 ### Fixed

@@ -674,6 +674,28 @@ describe("ZaiCodeModeClient — failure-path auth probe (issue #135)", () => {
 });
 
 describe("ZaiCodeModeClient.close() does not leak a referenced timer (5.2)", () => {
+  it("bounds an injected client's hanging close at two seconds by default", async t => {
+    const client = new ZaiCodeModeClient({
+      clientFactory: async () => ({
+        registerManual: async () => ({ success: true }),
+        close: () => new Promise(() => {}),
+        callToolChain: async () => ({ result: null, logs: [] }),
+      }),
+    });
+    await client.callToolChain("return null;");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let settled = false;
+    const close = client.close().then(() => { settled = true; });
+
+    t.mock.timers.tick(1999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, "close must allow the injected client its full cleanup window");
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, true, "default close must settle after two seconds");
+    await close;
+  });
+
   it("clears the close timeout timer after the race completes", async () => {
     // Create a fake code-mode client whose close() hangs so the timeout
     // race is the resolving path — exercising the timer capture/unref/clear.

@@ -1,9 +1,9 @@
 /**
- * Code Mode client for tool chaining with UTCP
+ * Code Mode client for tool chaining with MCP
  */
 
-import { CodeModeUtcpClient } from "@utcp/code-mode";
-import "@utcp/mcp";
+import { DirectCodeModeClient, type CodeModeClient } from "./code-mode-mcp.js";
+import { CODE_MODE_PROMPT } from "./code-mode-interfaces.js";
 import { buildMcpCallTemplate } from "./mcp-config.js";
 import { getApiKey, getMcpEndpoints } from "./config.js";
 import { ApiError, AuthError, ConfigurationError, NetworkError, TimeoutError } from "./errors.js";
@@ -56,11 +56,11 @@ function isRegistrationFailureError(error: unknown): boolean {
  * Constructor options for {@link ZaiCodeModeClient}.
  *
  * `clientFactory` is a behaviour-preserving injection seam: when omitted
- * the production path uses `CodeModeUtcpClient.create()`. Tests inject a
- * fake to drive the error path without spinning up a real UTCP client.
+ * the production path uses a direct MCP client. Tests inject a
+ * fake to drive the error path without spinning up a real MCP client.
  */
 export interface ZaiCodeModeClientOptions {
-  clientFactory?: () => Promise<CodeModeUtcpClient>;
+  clientFactory?: () => Promise<CodeModeClient>;
   enableVision?: boolean;
   /**
    * T2b — Credential view: resolved env (injected env + file keys).
@@ -90,7 +90,7 @@ export function resolveCodeModeTimeoutMs(env: NodeJS.ProcessEnv): number {
 }
 
 export class ZaiCodeModeClient {
-  private client: CodeModeUtcpClient | null = null;
+  private client: CodeModeClient | null = null;
   private initPromise: Promise<void> | null = null;
   private isInitialized = false;
   private options: ZaiCodeModeClientOptions;
@@ -105,7 +105,7 @@ export class ZaiCodeModeClient {
   }
 
   static getPromptTemplate(): string {
-    return CodeModeUtcpClient.AGENT_PROMPT_TEMPLATE;
+    return CODE_MODE_PROMPT;
   }
 
   private async init(): Promise<void> {
@@ -117,7 +117,7 @@ export class ZaiCodeModeClient {
 
   private async _doInit(): Promise<void> {
     try {
-      const factory = this.options.clientFactory || (() => CodeModeUtcpClient.create());
+      const factory = this.options.clientFactory || (async () => new DirectCodeModeClient());
       this.client = await factory();
       // T2b: thread the captured env so the registration template
       // authorises with the resolved credential.
@@ -291,7 +291,14 @@ export class ZaiCodeModeClient {
       throw new ApiError("Code Mode client not initialized", 500);
     }
     const timeout = timeoutMs ?? 30000;
-    return this.client.callToolChain(code, timeout);
+    const client = this.client;
+    try {
+      return await client.callToolChain(code, timeout);
+    } finally {
+      // Deadline cleanup closes the direct client's sessions. Leave the
+      // wrapper ready to register fresh sessions for a subsequent call.
+      if (client.closed && this.client === client) await this.close();
+    }
   }
 
   async getAllInterfaces(): Promise<string> {
@@ -302,27 +309,27 @@ export class ZaiCodeModeClient {
     return this.client.getAllToolsTypeScriptInterfaces();
   }
 
-  async close(timeoutMs: number = 2000): Promise<void> {
-    if (this.client) {
-      // 5.2: capture the timeout timer so it is cleared after the race
-      // completes. NO unref(): an unref'd fallback timer lets the event
-      // loop drain in a quiet process while close() is still awaited —
-      // the await never resolves and the runner dies with "Promise
-      // resolution is still pending but the event loop has already
-      // resolved" (GitHub Actions 2-core runners, 2026-09-10; reproduced
-      // in a bare script: await close(100) with a hanging client never
-      // returns). The timer is bounded by timeoutMs and cleared in the
-      // finally block the moment either race arm settles, so the worst
-      // case loop-hold equals the timeout.
-      let timer: NodeJS.Timeout | undefined;
-      const timeoutPromise = new Promise<void>((resolve) => {
-        timer = setTimeout(() => resolve(), timeoutMs);
-      });
-      try {
-        await Promise.race([this.client.close().catch(() => undefined), timeoutPromise]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
+  async close(timeoutMs?: number): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const closed = client.close().catch(() => undefined);
+    // The injected client seam keeps its original default. The CLI's direct
+    // client owns its own shutdown, including stdio escalation and reaping.
+    const closeTimeout = timeoutMs ?? (this.options.clientFactory ? 2000 : undefined);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (closeTimeout === undefined) {
+        // The CLI owns and joins its stdio child. The SDK's kill escalation
+        // can outlive the former two-second wrapper cutoff.
+        await closed;
+      } else {
+        // Preserve the explicit bounded-close option for injected clients.
+        await Promise.race([closed, new Promise<void>(resolve => {
+          timer = setTimeout(resolve, closeTimeout);
+        })]);
       }
+    } finally {
+      clearTimeout(timer);
       this.client = null;
       this.isInitialized = false;
       this.initPromise = null;

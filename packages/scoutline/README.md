@@ -450,6 +450,8 @@ Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 f
 
 `code run` accepts erasable TypeScript syntax in `.ts` files (for example, type annotations and interfaces); other files and `code eval` use JavaScript. It does not type-check, read tsconfig, transform enums, support JSX, or add import or module semantics. Use `code interfaces` to discover guest tool names.
 
+In `.ts` files, code valid as JavaScript keeps JavaScript semantics. Code requiring type erasure must parse with Node's TypeScript parser; combinations it rejects, such as type annotations with legacy octal literals or `with`, are unsupported.
+
 Media limits for general single-image interpretation:
 
 | Provider | Formats | Maximum |

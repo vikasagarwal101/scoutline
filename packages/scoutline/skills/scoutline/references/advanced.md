@@ -189,6 +189,8 @@ scoutline call scoutline.zai.search.webSearchPrime --json '{"search_query":"LLM 
 
 `code run` accepts JavaScript files and `.ts` files containing erasable TypeScript syntax such as annotations and interfaces. It does not type-check, load tsconfig, transform enums or other runtime TypeScript constructs, support JSX, or add import/module semantics. `code eval` accepts JavaScript. Run `code interfaces` to discover the names actually registered by your tools.
 
+Code valid as JavaScript keeps JavaScript semantics in `.ts` files. Code needing type erasure must parse with Node's TypeScript parser: combinations it rejects, such as annotations with legacy octal literals or `with`, are unsupported.
+
 Each advertised tool gets one guest name such as `scoutline_zai.search_<tool>`: the dotted segments after the namespace are joined with `_`, any character outside letters, digits and underscores becomes `_`, and a segment that starts with a digit gains a leading `_`. When two tools map to the same guest name (for example `foo-bar` and `foo_bar`, or `foo.bar` and `foo_bar`), `code run`, `code eval`, `code interfaces` and `tools --typescript` fail with `VALIDATION_ERROR` (exit 1) before any tool is called.
 
 ```bash

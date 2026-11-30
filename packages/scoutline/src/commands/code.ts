@@ -10,7 +10,6 @@
 
 import * as fs from "node:fs/promises";
 import { extname } from "node:path";
-import { stripCodeModeTypes } from "../lib/code-mode-typescript.js";
 import { ScoutlineError } from "../lib/errors.js";
 import { ZaiCodeModeClient } from "../lib/code-mode.js";
 import type { CommandContext, CommandResult } from "../command-invocation.js";
@@ -35,11 +34,9 @@ export async function runCodeFile(
 
   const codeClient = new ZaiCodeModeClient({ env: options.env });
   try {
-    // Keep registration and guest-name collision checks ahead of parsing, as
-    // they are for JavaScript. Reuse this client for the actual chain.
-    if (extname(filePath) === ".ts") await codeClient.getAllInterfaces();
-    const code = extname(filePath) === ".ts" ? await stripCodeModeTypes(source, options.timeout) : source;
-    const result = await codeClient.callToolChain(code, options.timeout);
+    const result = extname(filePath) === ".ts"
+      ? await codeClient.callToolChain(source, options.timeout, true)
+      : await codeClient.callToolChain(source, options.timeout);
     if (result.error !== undefined) throw new ScoutlineError(`Code execution failed: ${result.error}`, "CODE_EXECUTION_ERROR");
     const data = options.includeLogs ? result : result.result;
     return { kind: "data", data };
@@ -86,6 +83,7 @@ export const CODE_HELP = `
 Code Mode - Execute JavaScript tool chains
 
 File runs accept erasable TypeScript syntax in .ts files. Eval accepts JavaScript.
+JavaScript-valid files use JavaScript semantics; typed files must parse as TypeScript.
 TypeScript transforms, imports, JSX and tsconfig are not supported.
 
 Usage:

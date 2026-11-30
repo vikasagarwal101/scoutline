@@ -63,7 +63,7 @@ function sessionFailure(error: unknown): "transient" | "auth" | "timeout" | unde
 export interface CodeModeClient {
   readonly closed?: boolean;
   registerManual(template: Template): Promise<{ success: boolean }>;
-  callToolChain(code: string, timeout: number): Promise<CodeModeResult>;
+  callToolChain(code: string, timeout: number, typescript?: boolean): Promise<CodeModeResult>;
   getAllToolsTypeScriptInterfaces(): Promise<string>;
   close(): Promise<void>;
 }
@@ -274,10 +274,10 @@ export class DirectCodeModeClient implements CodeModeClient {
     return codeModeInterfaces(this.toolInterfaces().map(([, text]) => text));
   }
 
-  async callToolChain(code: string, timeout: number): Promise<CodeModeResult> {
+  async callToolChain(code: string, timeout: number, typescript = false): Promise<CodeModeResult> {
     const interfaces = this.toolInterfaces();
     return runCodeModeChain({
-      code, timeout, interfaces, close: () => this.close(),
+      code, timeout, typescript, interfaces, close: () => this.close(),
       call: async (name, args, signal) => {
         const tool = this.tools.get(name);
         if (!tool) throw new Error("Unknown Code Mode tool");

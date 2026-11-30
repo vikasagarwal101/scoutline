@@ -20,6 +20,7 @@ export type WorkerMessage =
 type RunOptions = {
   code: string;
   timeout: number;
+  typescript?: boolean;
   interfaces: readonly (readonly [string, string])[];
   call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
   close: () => Promise<void>;
@@ -48,8 +49,8 @@ export async function runCodeModeChain(options: RunOptions): Promise<CodeModeRes
   try {
     worker = new Worker(new URL("./code-mode-worker.js", import.meta.url), {
       env: {},
-      execArgv: [],
-      workerData: { port: port2, code: options.code, interfaces: options.interfaces },
+      execArgv: options.typescript ? ["--disable-warning=ExperimentalWarning"] : [],
+      workerData: { port: port2, code: options.code, interfaces: options.interfaces, typescript: options.typescript },
       transferList: [port2],
     });
     worker.on("message", (message: WorkerMessage) => {

@@ -119,6 +119,30 @@ test("code run preserves JavaScript rejected by the TypeScript parser", async t 
   assert.match(ledger, /tools\/list/);
 });
 
+test("code run preserves JavaScript comparison semantics in a .ts file", async t => {
+  const { result } = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: "const a = 1, b = 2; return a < b > (0);", natural: true,
+  });
+  assert.equal(result, true);
+});
+
+test("TypeScript and execution share the chain timeout", async t => {
+  const failure = await runCode(t, ["run", "chain.ts", "--timeout", "700"], {
+    script: "const answer: number = 42; while (true) {}", expectedCode: 1, natural: true,
+  });
+  assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(failure.result.error, /Script execution timeout after 700ms/);
+});
+
+test("TypeScript mixed with syntax rejected by the type stripper fails safely", async t => {
+  const failure = await runCode(t, ["run", "chain.ts", "--timeout", "1800"], {
+    script: "const answer: number = 42; with ({ x: 010 }) { return x + answer; }", expectedCode: 1, natural: true,
+  });
+  assert.equal(failure.result.code, "CODE_EXECUTION_ERROR");
+  assert.match(failure.result.error, /Invalid or unsupported TypeScript syntax/);
+  assert.doesNotMatch(failure.ledger, /^tools\/call /m);
+});
+
 test("code run preserves synchronous tools and awaited tools in the same chain", async t => {
   const { result, ledger, stdio } = await runCode(t, ["run", "chain.js", "--logs", "--timeout", "1800"], {
     script: `

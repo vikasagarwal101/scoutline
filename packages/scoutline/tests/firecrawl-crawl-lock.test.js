@@ -272,3 +272,44 @@ test("a delayed terminal result cannot remove a successor's resume record (#390)
   assert.equal(nextRun.code, 0, nextRun.stderr);
   assert.deepEqual(readLedger(await pair.lines()).creates, ["seeder job-seeder-1", "next job-next-1"]);
 });
+
+async function adoptedSuccessorThenVanish(t, exhaust) {
+  const pair = await openPair(t);
+  const seeder = pair.start("seeder");
+  await pair.see("seeder poll job-seeder-1");
+  await pair.open("delay-404-b");
+  const a = pair.start("a");
+  const b = pair.start("b");
+  await pair.see("a poll job-seeder-1");
+  await pair.see("b poll job-seeder-1");
+  pair.kill("seeder");
+  await pair.open("vanish", "job-seeder-1");
+  await pair.see("b 404-held job-seeder-1");
+  await pair.see("a poll job-a-1");
+  await pair.open("release-404-b");
+  await pair.see("b poll job-a-1");
+  assert.deepEqual(readLedger(await pair.lines()).creates, ["seeder job-seeder-1", "a job-a-1"]);
+  pair.kill("a");
+  await pair.open("vanish", "job-a-1");
+  await pair.see("b poll job-b-1");
+  const files = (await readdir(join(pair.root, "cache", "crawl"))).filter((name) => name.endsWith(".json"));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(await readFile(join(pair.root, "cache", "crawl", files[0]), "utf8")).requestId, "job-b-1");
+  assert.deepEqual(readLedger(await pair.lines()).creates, ["seeder job-seeder-1", "a job-a-1", "b job-b-1"]);
+  if (exhaust) {
+    await pair.open("vanish", "job-b-1");
+    const result = await b;
+    assert.notEqual(result.code, 0, "a vanished replacement stops the invocation");
+    assert.deepEqual(readLedger(await pair.lines()).creates, ["seeder job-seeder-1", "a job-a-1", "b job-b-1"]);
+    assert.equal(JSON.parse(await readFile(join(pair.root, "cache", "crawl", files[0]), "utf8")).requestId, "job-b-1");
+  } else {
+    await pair.open("complete");
+    const result = await b;
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(pages(result), ["# job-b-1"]);
+    assert.deepEqual(await readdir(join(pair.root, "cache", "crawl")), []);
+  }
+}
+
+test("an adopted successor can vanish before this invocation creates its first replacement (#390)", (t) => adoptedSuccessorThenVanish(t, false));
+test("a vanished replacement after adoption cannot trigger another create (#390)", (t) => adoptedSuccessorThenVanish(t, true));

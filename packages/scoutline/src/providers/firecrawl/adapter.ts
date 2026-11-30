@@ -1001,7 +1001,7 @@ async function reclaimOrCreateCrawlJob(
   stateDir: string | undefined,
   failedId?: string,
   mayRecreate = true,
-): Promise<string> {
+): Promise<{ id: string; replacementAttempted: boolean }> {
   return withCrawlLock(
     stateDir,
     identityHash,
@@ -1010,21 +1010,23 @@ async function reclaimOrCreateCrawlJob(
       // record. Only its owner may remove it or create a replacement.
       const persisted = await stateFile.read(identityHash);
       if (failedId !== undefined) {
-        if (persisted !== null && persisted.requestId !== failedId) return persisted.requestId;
+        if (persisted !== null && persisted.requestId !== failedId) {
+          return { id: persisted.requestId, replacementAttempted: false };
+        }
         if (persisted === null || !mayRecreate) {
           throw new ApiError("Firecrawl crawl job could not be found after recreate", 500);
         }
         await stateFile.remove(identityHash);
       } else if (persisted !== null) {
-        return persisted.requestId;
+        return { id: persisted.requestId, replacementAttempted: false };
       }
       const active = await listActiveFirecrawlCrawls(apiKey, transport);
       const matched = matchActiveCrawl(active.filter((job) => job.id !== failedId), request, params);
       if (matched !== undefined) {
-        return persistCrawlId(stateFile, identityHash, matched);
+        return { id: await persistCrawlId(stateFile, identityHash, matched), replacementAttempted: false };
       }
       const created = await createFirecrawlCrawl(apiKey, request.url, params, transport);
-      return persistCrawlId(stateFile, identityHash, created.id);
+      return { id: await persistCrawlId(stateFile, identityHash, created.id), replacementAttempted: failedId !== undefined };
     },
     transport,
   );
@@ -1114,7 +1116,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
           id = existing.requestId;
         } else {
           // 2. Reclaim-on-miss or create (zero-retry create; wx-flag write).
-          id = await reclaimOrCreateCrawlJob(
+          id = (await reclaimOrCreateCrawlJob(
             apiKey,
             request,
             identityHash,
@@ -1122,7 +1124,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             stateFile,
             transport,
             stateDir,
-          );
+          )).id;
         }
 
         // Terminal results can arrive after another invocation replaced this
@@ -1178,7 +1180,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // but at most once. A pathological server that 404s every
             // freshly-created job would otherwise loop and re-POST
             // indefinitely (each POST charges credits).
-            id = await reclaimOrCreateCrawlJob(
+            const recovery = await reclaimOrCreateCrawlJob(
               apiKey,
               request,
               identityHash,
@@ -1189,7 +1191,8 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
               id,
               !recreated,
             );
-            recreated = true;
+            id = recovery.id;
+            recreated ||= recovery.replacementAttempted;
             continue;
           }
           // scraping: sleep and poll again. The state file already holds

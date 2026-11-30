@@ -24,7 +24,10 @@ for (const fault of [false, true]) test(`compiled pre-dispatch cancellation: own
   const boundary=events.find(e=>e.event==='boundary'); assert.ok(boundary); assert.equal(boundary.revisionExists,false);
   assert.equal(events.filter(e=>e.url).length,0,'no HTTP dispatch');
   if(fault) assert.deepEqual(events.find(e=>e.event==='release-fault'),{event:'release-fault',listening:true,probe:'EADDRINUSE',probeStatus:0});
-  else assert.equal(events.some(e=>e.event==='release-fault'),false);
+  else {
+    assert.equal(events.some(e=>e.event==='release-fault'),false);
+    assert.deepEqual(events.find(e=>e.event==='release-completed'),{event:'release-completed',probe:'BOUND',probeStatus:0});
+  }
   const error=JSON.parse(stderr); assert.equal(error.code,'VALIDATION_ERROR'); assert.equal(error.help,boundary.ref);
   assert.match(error.help,/^inv_[0-9a-f]{32}$/); await access(join(boundary.recordDir,'requirements.json'));
   assert.equal(error.error, fault?'Round cancelled before dispatch. Ownership release failed; ownership state after process exit is unknown.':'Round cancelled before dispatch.');

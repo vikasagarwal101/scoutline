@@ -183,6 +183,8 @@ scoutline call scoutline.zai.search.webSearchPrime --json '{"search_query":"LLM 
 
 ## Code Mode (Z.AI, TypeScript tool chains)
 
+Each advertised tool gets one guest name, with punctuation replaced by underscores. When two tools map to the same name (for example `foo-bar` and `foo_bar`), `code run`, `code eval` and `code interfaces` fail with `VALIDATION_ERROR` (exit 1) before any tool is called.
+
 ```bash
 scoutline code run ./chain.ts
 scoutline code eval "await call('scoutline.zai.search.webSearchPrime', { search_query: 'Z.AI' })"

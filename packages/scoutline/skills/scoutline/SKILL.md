@@ -386,8 +386,9 @@ per-op `output` writes captured stdout (temp + rename); `vision batch` adds
 per-input files plus `out/summary.json` (`--out` required for more than one
 input).
 Real runs check possible ASCII case collisions using temporary markers in a
-pinned Linux directory owned by the current user and not writable by others.
-Same-user concurrent directory changes must be cooperative. Unsupported
+pinned Linux directory owned by the current user with group/other write mode
+bits clear. Same-user changes and access granted outside those bits must be
+cooperative. Unsupported
 platforms, non-ASCII name groups and unverifiable cleanup reject before
 provider work. VFAT 8.3 aliases are not covered. Dry runs write no probes.
 

@@ -390,8 +390,9 @@ paths write captured stdout via temp-file + rename; `--fail-fast` stops
 scheduling after the first failure (unscheduled operations are recorded).
 Before a real run, potentially case-equivalent ASCII names in a shared output
 directory are checked with temporary markers using a pinned Linux directory
-handle. The directory must be owned by the current user and not writable by
-others; concurrent changes by the same user must be cooperative. When the
+handle. The directory must be owned by the current user with group/other write
+mode bits clear. Same-user changes and access granted outside those mode bits,
+such as by some remote filesystem policies, must be cooperative. When the
 handle or safe cleanup cannot be verified, the batch rejects before provider
 work. Groups with non-ASCII names and potentially case-equivalent groups on
 unsupported platforms also reject. This check does not cover VFAT 8.3 aliases.

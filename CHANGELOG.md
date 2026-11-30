@@ -7,9 +7,9 @@
 - Real batch and vision batch runs check potentially case-equivalent ASCII
   outputs using temporary markers through a pinned Linux directory handle.
   Unsafe ownership, unsupported platforms, non-ASCII name groups, and
-  unverifiable cleanup reject before dispatch. Directory changes by the same
-  user must be cooperative; VFAT 8.3 aliases are not covered. Dry runs make
-  no probe writes.
+  unverifiable cleanup reject before dispatch. Same-user changes and access
+  outside checked mode bits must be cooperative; VFAT 8.3 aliases are not
+  covered. Dry runs make no probe writes.
 
 ### Added
 

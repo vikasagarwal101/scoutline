@@ -448,7 +448,8 @@ export function applyWriteObserved(
   prior: ProviderQuotaSnapshot | undefined, snapshot: ProviderQuotaSnapshot,
   startedAt: number = snapshot.observedAt, token?: QuotaObservationToken,
 ): ProviderQuotaSnapshot {
-  if (!prior || prior.credentialFingerprint === snapshot.credentialFingerprint || !validCredentialFingerprint(snapshot.credentialFingerprint)) {
+  const fingerprint = validCredentialFingerprint(snapshot.credentialFingerprint) ? snapshot.credentialFingerprint : undefined;
+  if (!prior || prior.credentialFingerprint === fingerprint) {
     const result = applyWriteObservedActive(prior, snapshot, startedAt, token);
     return prior?.dormantAccounting ? attachDormant(result, { ...prior.dormantAccounting }) : result;
   }
@@ -457,8 +458,8 @@ export function applyWriteObserved(
     : Math.max(prior.observedAt, prior.locallyUpdatedAt ?? 0) > startedAt;
   if (changed) return applyWriteObservedActive(prior, snapshot, startedAt, token);
   const entries = { ...prior.dormantAccounting };
-  const matching = entries[snapshot.credentialFingerprint];
-  delete entries[snapshot.credentialFingerprint];
+  const matching = fingerprint === undefined ? undefined : entries[fingerprint];
+  if (fingerprint !== undefined) delete entries[fingerprint];
   retainDormant(entries, prior);
   const result = applyWriteObservedActive(matching, snapshot, startedAt);
   const cadence = Math.max(prior.observedAt, prior.lastProviderObservedAt ?? 0, snapshot.observedAt);

@@ -551,3 +551,52 @@ test("active quota, doctor and ranking outputs exclude dormant accounting", asyn
   assert.equal(report.providers.find((row) => row.provider === "tavily").quota.authoritative, true);
   assert.doesNotMatch(JSON.stringify({ dashboard, report, selected }), new RegExp(`${a}|dormantAccounting`));
 });
+
+test("disk unowned observations preserve displaced pending accounting only when admitted", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises"); const { tmpdir } = await import("node:os"); const { join } = await import("node:path");
+  const { createDefaultQuotaStore, quotaObservationToken } = await import("../dist/lib/quota-store.js");
+  const dir = await mkdtemp(join(tmpdir(), "quota-unowned-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const a = fingerprint("synthetic-account-a"), b = fingerprint("synthetic-account-b");
+  const categories = (used) => [{ name: "search", unit: "requests", current: { used, limit: 100 } }];
+  const delta = { category: "search", amount: { kind: "exact", value: 2 } };
+  for (const incoming of [undefined, "malformed-fingerprint"]) {
+    const store = createDefaultQuotaStore({ filePath: join(dir, incoming ?? "missing") });
+    await store.writeObserved("tavily", { observedAt: 10, credentialFingerprint: b, categories: categories(5) });
+    await store.writeConsumption("tavily", delta, 11, b);
+    await store.writeObserved("tavily", { observedAt: 12, credentialFingerprint: a, categories: categories(10) });
+    await store.writeConsumption("tavily", delta, 13, a);
+    const stale = quotaObservationToken(await store.read(), "tavily");
+    await store.writeConsumption("tavily", delta, 14, a);
+    await store.writeObserved("tavily", { observedAt: 15, credentialFingerprint: incoming, categories: categories(1) }, 13, stale);
+    let state = (await store.read()).quota.tavily;
+    assert.equal(state.credentialFingerprint, a); assert.equal(state.decrementedSinceObserved.search, 4);
+    assert.equal(state.dormantAccounting[b].decrementedSinceObserved.search, 2);
+    const current = quotaObservationToken(await store.read(), "tavily");
+    await store.writeObserved("tavily", { observedAt: 16, credentialFingerprint: incoming, categories: categories(1) }, 16, current);
+    state = (await store.read()).quota.tavily;
+    assert.equal(state.credentialFingerprint, undefined); assert.equal(state.categories[0].current.used, 1);
+    assert.equal(state.dormantAccounting[a].decrementedSinceObserved.search, 4);
+    assert.equal(state.dormantAccounting[b].decrementedSinceObserved.search, 2);
+    await store.writeObserved("tavily", { observedAt: 17, credentialFingerprint: a, categories: categories(11) });
+    state = (await store.read()).quota.tavily;
+    assert.equal(state.categories[0].current.used, 14); assert.equal(state.decrementedSinceObserved.search, 3);
+    assert.equal(state.dormantAccounting[b].decrementedSinceObserved.search, 2);
+  }
+});
+
+test("disk equal-time matching debit is accounted for in either order", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises"); const { tmpdir } = await import("node:os"); const { join } = await import("node:path");
+  const { createDefaultQuotaStore } = await import("../dist/lib/quota-store.js");
+  const dir = await mkdtemp(join(tmpdir(), "quota-matching-tie-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const owner = fingerprint("synthetic-account-b");
+  const delta = { category: "search", amount: { kind: "exact", value: 1 } };
+  const observed = { observedAt: 100, credentialFingerprint: owner, categories: [{ name: "search", unit: "requests", current: { used: 2, limit: 10 } }] };
+  for (const order of ["observation-first", "debit-first"]) {
+    const store = createDefaultQuotaStore({ filePath: join(dir, order) });
+    if (order === "debit-first") { await store.writeConsumption("tavily", delta, 100, owner); await store.writeObserved("tavily", observed); }
+    else { await store.writeObserved("tavily", observed); await store.writeConsumption("tavily", delta, 100, owner); }
+    const state = (await store.read()).quota.tavily;
+    assert.equal(state.credentialFingerprint, owner); assert.equal(state.categories[0].current.used, 3);
+    assert.equal(state.decrementedSinceObserved.search, 1);
+  }
+});

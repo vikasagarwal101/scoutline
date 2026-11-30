@@ -79,6 +79,14 @@ async function resolveLocalSchema<T extends Record<string, unknown> | undefined>
   }
 }
 
+/**
+ * Fixed text for a host-call rejection. The executor answers every rejected
+ * host call with this same safe message, so a tool-declared failure reaches
+ * guest code as a catchable `Error` — never as the provider's diagnostic
+ * text, which stays out of guest space.
+ */
+const TOOL_CALL_FAILURE = "MCP tool call failed";
+
 function toolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
   const structured = result.structuredContent;
   if (structured != null) {
@@ -94,6 +102,10 @@ function toolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
   if (!Array.isArray(result.content)) return result;
   const values = result.content.map(item => {
     if (item.type !== "text") return item;
+    // Blank success text is a value, not a number: `Number("")` and
+    // `Number("   ")` are 0, which reported an empty result as a real 0.
+    // (typeof guard: a spec-violating non-string `text` keeps the old path.)
+    if (typeof item.text === "string" && item.text.trim() === "") return item.text;
     try { return JSON.parse(item.text) as unknown; } catch {
       const number = Number(item.text);
       return Number.isFinite(number) ? number : item.text;
@@ -244,6 +256,12 @@ export class DirectCodeModeClient implements CodeModeClient {
         const timeout = tool.server.config.timeout * 1000;
         const result = await this.withSession(tool.server, client =>
           client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout }), signal);
+        // Classify a tool-declared failure AFTER withSession returns. Inside the
+        // session operation its text would reach `sessionFailure`, where an
+        // ordinary application message ("connection closed", "unauthorized")
+        // reads as a transport failure and triggers an eviction plus a replay.
+        // The executor turns this rejection into its fixed safe guest error.
+        if (result.isError === true) throw new Error(TOOL_CALL_FAILURE);
         return toolValue(result);
       },
     });

@@ -189,6 +189,8 @@ scoutline code eval "await call('scoutline.zai.search.webSearchPrime', { search_
 scoutline code interfaces
 ```
 
+A tool response that declares an error throws in the guest script, so `try/catch` around the call catches it as `MCP tool call failed`; the Provider's diagnostic text stays out of guest output, and the call is not retried. Empty and whitespace-only success text arrives as that exact string rather than numeric `0`; numeric-looking text, structured content, and other successful results keep their established shapes.
+
 ## Performance Tuning
 
 ### Skip vision MCP startup

@@ -28,7 +28,7 @@
 - **Repo** — Search and read GitHub repository code
 - **Research journal** — Always-on local memory of every `search`/`read`/`research`/`science` call: thin skeletons (query, provider, url+title identity, content hash) recorded to `~/.scoutline/artifacts/` and re-found offline via `history recall`; opt out per call (`--no-journal`) or globally (`journal: false`)
 - **Tools** — MCP tool discovery, schemas, and raw calls
-- **Code Mode** — TypeScript tool chaining for agent automation
+- **Code Mode** — TypeScript tool chaining for agent automation. Two MCP tools that map to one Code Mode name fail discovery with `VALIDATION_ERROR` instead of sharing it
 - **Provider selection** — Run shared capabilities through Z.AI, MiniMax, Tavily, Exa, Brave, Firecrawl, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, Bocha AI, SearchApi.io, Kagi, or DeepSeek
 
 ## Quick Start
@@ -300,6 +300,10 @@ redirects. Investigation input modes honor `--help`/`-h` before doing lane work.
 Requirements/caller acquisition refuses HTTP redirects from supplier APIs.
 The supplier's separate content-URL resolution and redirect handling remain delegated.
 
+Pre-dispatch caller cancellation reports an observed ownership-release failure;
+state after process exit remains unknown. Interrupted starts can return a retained
+reference in error help for intentional deletion.
+
 Caller evidence pages retain known acquisition attribution across rounds. Late
 invocation cancellation reports exit 130 while preserving inspectable committed work.
 
@@ -444,6 +448,8 @@ Stateful commands refuse at parse time (`VALIDATION_ERROR`, exit 1) rather than 
 | Repo exploration | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline repo` |
 | Raw tools | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline tools` |
 | Code Mode | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline code` |
+
+Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
 
 ### Search Controls
 

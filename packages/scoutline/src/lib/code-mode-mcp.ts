@@ -4,8 +4,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { buildMcpCallTemplate } from "./mcp-config.js";
-import { codeModeInterfaces, codeModeToolInterface, type CodeModeTool } from "./code-mode-interfaces.js";
+import { codeModeInterfaces, codeModeToolInterface, toolAccessName, type CodeModeTool } from "./code-mode-interfaces.js";
 import { runCodeModeChain, type CodeModeResult } from "./code-mode-executor.js";
+import { ValidationError } from "./errors.js";
 
 type Template = ReturnType<typeof buildMcpCallTemplate>;
 type HttpServer = {
@@ -230,12 +231,39 @@ export class DirectCodeModeClient implements CodeModeClient {
     return draining;
   }
 
+  /**
+   * The catalog the guest registers. It is resolved with the worker's own
+   * name mapping: two advertised names that claim one guest property would
+   * leave the later registration answering for both, so discovery fails here
+   * for interfaces and chains alike, before any guest code can run.
+   */
+  private toolInterfaces(): (readonly [string, string])[] {
+    const interfaces = [...this.tools.values()].map(({ metadata }) => [metadata.name, codeModeToolInterface(metadata)] as const);
+    const access = new Map<string, string>();
+    for (const [name] of interfaces) {
+      const guest = toolAccessName(name).join(".");
+      const claimant = access.get(guest);
+      if (claimant !== undefined) {
+        // Name the tools as advertised. The public envelope redacts a
+        // credential from that text, but not from its mapped guest name,
+        // where punctuation is already normalized.
+        const [first, second] = [claimant, name].sort();
+        throw new ValidationError(
+          `Code Mode tool discovery failed: "${first}" and "${second}" both map to one guest name`,
+          "Ask the MCP server operator to rename one of the conflicting tools. If the collision comes from a custom Vision server, disable it with Z_AI_VISION_MCP=0.",
+        );
+      }
+      access.set(guest, name);
+    }
+    return interfaces;
+  }
+
   async getAllToolsTypeScriptInterfaces(): Promise<string> {
-    return codeModeInterfaces([...this.tools.values()].map(({ metadata }) => codeModeToolInterface(metadata)));
+    return codeModeInterfaces(this.toolInterfaces().map(([, text]) => text));
   }
 
   async callToolChain(code: string, timeout: number): Promise<CodeModeResult> {
-    const interfaces = [...this.tools.values()].map(({ metadata }) => [metadata.name, codeModeToolInterface(metadata)] as const);
+    const interfaces = this.toolInterfaces();
     return runCodeModeChain({
       code, timeout, interfaces, close: () => this.close(),
       call: async (name, args, signal) => {

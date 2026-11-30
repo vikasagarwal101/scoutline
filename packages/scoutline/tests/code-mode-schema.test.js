@@ -40,6 +40,12 @@ const good: scoutline_zai.vision_schemaInput = { "dash-key": { 'quote"key': "ok"
 const out: scoutline_zai.vision_schemaOutput = good;
 const more: scoutline_zai.vision_schemaInput = { ...good, flexible: ["x", 2, false] };
 const arr: scoutline_zai.vision_schemaInput = { ...good, choice: ["x", 2] };
+const empty: scoutline_zai.vision_schemaInput = { ...good, forbidden: [] };
+const allowed: scoutline_zai.vision_schemaInput = { ...good, unrestricted: [{ arbitrary: true }] };
+// @ts-expect-error a false positional schema forbids this element
+const forbidden: scoutline_zai.vision_schemaInput = { ...good, forbidden: ["x"] };
+// @ts-expect-error a required false position cannot be filled
+const impossible: scoutline_zai.vision_schemaOutput = { ...good, impossible: [1] };
 // @ts-expect-error positional tuple order
 const wrongOrder: scoutline_zai.vision_schemaInput = { ...good, fixed: [1, "x"] };
 // @ts-expect-error tuple requires both entries

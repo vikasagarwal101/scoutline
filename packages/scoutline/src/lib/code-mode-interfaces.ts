@@ -90,6 +90,8 @@ function literalType(value: unknown): string {
 }
 
 function propertyType(value: unknown): string {
+  if (value === false) return "never";
+  if (value === true) return "unknown";
   const schema = asSchema(value);
   if (Array.isArray(schema.enum)) return schema.enum.map(literalType).join(" | ") || "never";
   switch (schema.type) {

@@ -4,6 +4,9 @@ const schema = { type: "object", properties: {
   'top"quote': { type: "string" },
   fixed: { type: "array", items: [{ type: "string" }, { type: "integer" }], minItems: 2, additionalItems: false },
   flexible: { type: "array", items: [{ type: "string" }, { type: "number" }], minItems: 1 },
+  forbidden: { type: "array", items: [false], additionalItems: false },
+  impossible: { type: "array", items: [false], minItems: 1 },
+  unrestricted: { type: "array", items: [true], minItems: 1, additionalItems: false },
   choice: { enum: ["yes", 3, null, ["x", 2], { "odd-key": true }] },
 }, required: ["dash-key", 'top"quote', "fixed", "flexible", "choice"] };
 createInterface({ input: process.stdin }).on("line", line => {

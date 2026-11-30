@@ -306,16 +306,19 @@ export class ZaiCodeModeClient {
     const client = this.client;
     if (!client) return;
     const closed = client.close().catch(() => undefined);
+    // The injected client seam keeps its original default. The CLI's direct
+    // client owns its own shutdown, including stdio escalation and reaping.
+    const closeTimeout = timeoutMs ?? (this.options.clientFactory ? 2000 : undefined);
     let timer: NodeJS.Timeout | undefined;
     try {
-      if (timeoutMs === undefined) {
+      if (closeTimeout === undefined) {
         // The CLI owns and joins its stdio child. The SDK's kill escalation
         // can outlive the former two-second wrapper cutoff.
         await closed;
       } else {
         // Preserve the explicit bounded-close option for injected clients.
         await Promise.race([closed, new Promise<void>(resolve => {
-          timer = setTimeout(resolve, timeoutMs);
+          timer = setTimeout(resolve, closeTimeout);
         })]);
       }
     } finally {

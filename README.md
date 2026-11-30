@@ -445,7 +445,7 @@ Stateful commands refuse at parse time (`VALIDATION_ERROR`, exit 1) rather than 
 | Raw tools | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline tools` |
 | Code Mode | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline code` |
 
-Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output retains its result and console logs.
+Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
 
 ### Search Controls
 

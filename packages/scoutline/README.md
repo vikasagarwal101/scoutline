@@ -446,7 +446,7 @@ executor preflight, Provider selection, and `doctor`.
 | `tools`, `tool`, `call` (Raw tools) | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | Z.AI-only; accepts but ignores `--provider` |
 | `code` (Code Mode) | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | Z.AI-only; accepts but ignores `--provider` |
 
-Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output retains its result and console logs.
+Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 for script syntax errors, uncaught errors, worker failures, and execution deadlines. The error uses the standard redacted stderr envelope in both normal and `--logs` modes; successful `--logs` output contains the result and captured console logs. Logs have a per-run limit and may be truncated without a marker.
 
 Media limits for general single-image interpretation:
 

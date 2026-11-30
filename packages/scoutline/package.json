@@ -22,7 +22,9 @@
     "dist",
     "skills",
     "!dist/lib/lean-jev-adapter.*",
-    "!dist/lib/lean-candidate-transport.*"
+    "!dist/lib/lean-candidate-transport.*",
+    "LICENSE-MPL-2.0",
+    "src/lib/code-mode-interfaces.ts"
   ],
   "scripts": {
     "build": "node scripts/generate-minimax-vision-revisions.mjs && node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
@@ -50,16 +52,19 @@
     "glm"
   ],
   "author": "Vikas Agarwal",
-  "license": "MIT",
+  "license": "MIT AND MPL-2.0",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
+    "@apidevtools/json-schema-ref-parser": "15.5.2",
     "@inquirer/prompts": "^8.5.2",
-    "@utcp/code-mode": "^1.2.12",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@utcp/mcp": "1.2.0",
-    "@utcp/sdk": "^1.1.2"
+    "@utcp/sdk": "^1.1.2",
+    "quickjs-emscripten-core": "0.32.0"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",

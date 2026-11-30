@@ -10,8 +10,8 @@
  *   - Pack (`npm pack --dry-run --json`) the `bin` and current `dist`
  *     directories while excluding `tests/`, fixtures, local planning
  *     artifacts (`docs/plans/`), and credential-shaped files. The
- *     package manifest explicitly lists `"files": ["bin", "dist", "skills"]`,
- *     so anything outside that allowlist must be rejected.
+ *     package manifest explicitly lists the shipped surfaces and the source
+ *     and license for the MPL-covered Code Mode interface formatter.
  *   - Pin `mmx-cli` to exactly `1.0.16` (no range prefix), preserving
  *     the P2-04 MiniMax SDK isolation contract.
  *   - Install successfully into a fresh temporary directory from the
@@ -228,7 +228,11 @@ describe("scoutline package — root export and metadata", () => {
     const pkg = await loadPackageJson();
     assert.deepStrictEqual(
       pkg.files,
-      ["bin", "dist", "skills", "!dist/lib/lean-jev-adapter.*", "!dist/lib/lean-candidate-transport.*"],
+      [
+        "bin", "dist", "skills",
+        "!dist/lib/lean-jev-adapter.*", "!dist/lib/lean-candidate-transport.*",
+        "LICENSE-MPL-2.0", "src/lib/code-mode-interfaces.ts",
+      ],
       'package.json "files" must restrict shipped surfaces and exclude stale temporary adapters',
     );
   });
@@ -253,6 +257,9 @@ describe("scoutline package — npm pack contents", () => {
     // Spot-check: the compiled `dist/index.js` and `bin/scoutline.js`
     // must both be present so the package is consumable.
     assert.ok(paths.includes("dist/index.js"), "pack must include dist/index.js (compiled main)");
+    assert.ok(paths.includes("dist/lib/code-mode-worker.js"), "pack must include the compiled Code Mode worker");
+    assert.ok(paths.includes("LICENSE-MPL-2.0"), "pack must include the Code Mode formatter license");
+    assert.ok(paths.includes("src/lib/code-mode-interfaces.ts"), "pack must include the MPL-covered formatter source");
     assert.ok(
       paths.includes("bin/scoutline.js"),
       "pack must include bin/scoutline.js (executable entrypoint)",

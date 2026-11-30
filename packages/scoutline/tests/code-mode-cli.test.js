@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const cli = process.env.SCOUTLINE_CODE_MODE_TEST_BIN
+  ?? fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
+const preload = fileURLToPath(new URL("./fixtures/code-mode-preload.mjs", import.meta.url));
+const stdioFixture = fileURLToPath(new URL("./fixtures/code-mode-stdio.mjs", import.meta.url));
+
+function childIsAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+    return false;
+  }
+}
+
+async function runCode(t, args, { script, stdio, natural = false } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "scoutline-code-mode-"));
+  const ledger = join(dir, "mcp.log");
+  const stdioLedger = join(dir, "stdio.log");
+  await writeFile(ledger, "");
+  if (stdio) {
+    await writeFile(stdioLedger, "");
+    t.after(async () => {
+      const pid = Number((await readFile(stdioLedger, "utf8").catch(() => "")).match(/^pid (\d+)$/m)?.[1]);
+      if (pid > 0 && childIsAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+  }
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  if (script !== undefined) await writeFile(join(dir, "chain.js"), script);
+  const child = spawn(process.execPath, ["--import", preload, cli, "--isolated", "code", ...args], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      HOME: dir,
+      USERPROFILE: dir,
+      XDG_CONFIG_HOME: dir,
+      XDG_CACHE_HOME: dir,
+      SCOUTLINE_CONFIG_DIR: join(dir, "config"),
+      SCOUTLINE_CACHE_DIR: join(dir, "cache"),
+      SCOUTLINE_ARTIFACTS_DIR: join(dir, "artifacts"),
+      CODE_MODE_TEST_LEDGER: ledger,
+      Z_AI_API_KEY: "fixture-api-key",
+      Z_AI_VISION_MCP: stdio ? "1" : "0",
+      ...(stdio ? {
+        Z_AI_VISION_MCP_COMMAND: process.execPath,
+        Z_AI_VISION_MCP_ARGS: JSON.stringify([stdioFixture, stdioLedger, stdio]),
+        Z_AI_VISION_MCP_CWD: dir,
+      } : {}),
+      CODE_MODE_TEST_NATURAL_EXIT: natural ? "1" : "0",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const watchdog = setTimeout(() => child.kill("SIGKILL"), 10000);
+  const [code, signal] = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (...args) => resolve(args));
+  }).finally(() => clearTimeout(watchdog));
+  assert.equal(signal, null, `CLI did not exit under its own power. stdout=${stdout}, stderr=${stderr}`);
+  assert.equal(code, 0, stderr);
+  return {
+    result: JSON.parse(stdout),
+    ledger: await readFile(ledger, "utf8"),
+    stdio: stdio ? await readFile(stdioLedger, "utf8") : "",
+  };
+}
+
+test("code eval emits one result and exits after real MCP registration", async t => {
+  const { result, ledger } = await runCode(t, ["eval", "return 42;", "--logs", "--timeout", "1000"]);
+  assert.deepEqual(result, { result: 42, logs: [] });
+  assert.match(ledger, /tools\/list \/api\/mcp\/web_search_prime\/mcp/);
+});
+
+test("code run preserves synchronous tools and awaited tools in the same chain", async t => {
+  const { result, ledger, stdio } = await runCode(t, ["run", "chain.js", "--logs", "--timeout", "1800"], {
+    script: `
+      const first = await scoutline_zai.search_synthetic_echo({ message: "abc" });
+      const next = scoutline_zai.vision_fixture_echo({ message: first.slice(5).toUpperCase() });
+      return next.text;
+    `,
+    stdio: "cooperative",
+  });
+  assert.deepEqual(result, { result: "stdio:ABC", logs: [] });
+  assert.equal(ledger.match(/^tools\/call /gm)?.length, 1);
+  assert.match(stdio, /^call \d+ ABC$/m);
+});
+
+test("code interfaces and the guest expose the same registered definitions", async t => {
+  const listed = await runCode(t, ["interfaces"]);
+  assert.match(listed.result, /Access as: scoutline_zai\.search_synthetic_echo\(args\)/);
+  assert.doesNotMatch(listed.ledger, /^tools\/call /m);
+  const { result } = await runCode(t, ["eval", `return {
+    interfaces: __interfaces,
+    tool: __getToolInterface("scoutline_zai.search.synthetic-echo"),
+    missing: __getToolInterface("missing"),
+    globals: [typeof process, typeof fetch, typeof require],
+  };`]);
+  assert.equal(result.interfaces, listed.result);
+  assert.match(result.tool, /message: string/);
+  assert.equal(result.missing, null);
+  assert.deepEqual(result.globals, ["undefined", "undefined", "undefined"]);
+});
+
+test("deadline interrupts a running script and preserves logs emitted before a held tool", async t => {
+  const cpu = await runCode(t, ["eval", "while (true) {}", "--logs", "--timeout", "700"], { natural: true });
+  assert.equal(cpu.result.result, null);
+  assert.match(cpu.result.logs[0], /timeout after 700ms/);
+  const held = await runCode(t, ["eval", `
+    console.warn("started");
+    return scoutline_zai.search_synthetic_echo({ message: "hold" });
+  `, "--logs", "--timeout", "1400"], { natural: true });
+  assert.equal(held.result.result, null);
+  assert.deepEqual(held.result.logs, ["[WARN] started", "[ERROR] Code execution failed: Script execution timeout after 1400ms"]);
+  assert.equal(held.ledger.match(/^tools\/call /gm)?.length, 1);
+  assert.match(held.ledger, /held request aborted[\s\S]*would force exit/);
+});
+
+test("stdio timeout cancels and reaps a child that ignores EOF and SIGTERM", {
+  skip: process.platform === "win32" ? "requires POSIX signal handling" : false,
+}, async t => {
+  const { result, stdio } = await runCode(t, ["eval", `
+    return scoutline_zai.vision_fixture_echo({ message: "hold" });
+  `, "--logs", "--timeout", "1400"], { stdio: "stubborn" });
+  assert.equal(result.result, null);
+  assert.match(result.logs[0], /timeout after 1400ms/);
+  const pid = Number(stdio.match(/^pid (\d+)$/m)?.[1]);
+  assert.ok(pid > 0);
+  const calls = [...stdio.matchAll(/^call (\d+) hold$/gm)];
+  assert.equal(calls.length, 1);
+  assert.ok(stdio.includes(`cancelled ${calls[0][1]}\n`));
+  assert.match(stdio, /stdin closed[\s\S]*SIGTERM ignored/);
+  assert.equal(childIsAlive(pid), false, "CLI exited before reaping the stdio child");
+});
+
+test("syntax and runtime failures keep the bounded result and logs envelope", async t => {
+  const syntax = await runCode(t, ["eval", "return )", "--logs", "--timeout", "1800"]);
+  assert.equal(syntax.result.result, null);
+  assert.match(syntax.result.logs[0], /^\[ERROR\] Code execution failed:/);
+  const runtime = await runCode(t, ["eval", 'throw new Error("fixture failure")', "--logs", "--timeout", "1800"]);
+  assert.equal(runtime.result.result, null);
+  assert.match(runtime.result.logs[0], /fixture failure/);
+});

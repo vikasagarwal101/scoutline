@@ -388,7 +388,7 @@ input).
 Real runs check possible ASCII case collisions using temporary markers in a
 pinned Linux directory owned by the current user with group/other write mode
 bits clear. Same-user changes and access granted outside those bits must be
-cooperative. Unsupported
+cooperative, and output paths and ancestors must remain stable. Unsupported
 platforms, non-ASCII name groups and unverifiable cleanup reject before
 provider work. VFAT 8.3 aliases are not covered. Dry runs write no probes.
 

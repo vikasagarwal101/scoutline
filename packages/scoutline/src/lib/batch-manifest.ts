@@ -581,17 +581,24 @@ function validateInputObject(
 function probeOutputDestinations(operations: readonly BatchOperation[]): void {
   if (operations.filter((op) => op.output !== undefined).length < 2) return;
   type Entry = { name: string; output: string; index: number; basename: string };
-  const groups = new Map<string, Entry[]>();
+  type Parent = { physical: string; dev: bigint; ino: bigint; entries: Entry[] };
+  const groups = new Map<string, Parent>();
   for (const [index, op] of operations.entries()) {
     if (op.output === undefined) continue;
     let physical: string;
-    try { physical = realpathSync.native(path.dirname(op.output)); }
+    let stat: { dev: bigint; ino: bigint };
+    try {
+      physical = realpathSync.native(path.dirname(op.output));
+      stat = statSync(physical, { bigint: true });
+      if (stat.ino === 0n) throw new Error("unavailable directory identity");
+    }
     catch { throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`); }
-    const entries = groups.get(physical) ?? [];
-    entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output) });
-    groups.set(physical, entries);
+    const key = `${stat.dev}:${stat.ino}`;
+    const group = groups.get(key) ?? { physical, dev: stat.dev, ino: stat.ino, entries: [] };
+    group.entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output) });
+    groups.set(key, group);
   }
-  for (const [physical, entries] of groups) {
+  for (const { physical, dev, ino, entries } of groups.values()) {
     if (entries.length < 2) continue;
     // An ASCII pair differing in a character other than letter case cannot
     // be case-equivalent. This only selects candidates; it never rejects.
@@ -617,7 +624,8 @@ function probeOutputDestinations(operations: readonly BatchOperation[]): void {
     try {
       dirFd = openSync(physical, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       const directory = fstatSync(dirFd, { bigint: true });
-      if (!directory.isDirectory() || directory.uid !== BigInt(process.geteuid()) || (directory.mode & 0o022n) !== 0n) {
+      if (!directory.isDirectory() || directory.dev !== dev || directory.ino !== ino ||
+          directory.uid !== BigInt(process.geteuid()) || (directory.mode & 0o022n) !== 0n) {
         throw new Error("destination ownership or permissions are not safe");
       }
       const anchor = `/proc/self/fd/${dirFd}`;

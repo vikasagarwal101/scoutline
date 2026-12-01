@@ -1084,6 +1084,35 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
     } finally { fs.chmodSync(dir, 0o700); }
   });
+  it("rejects a parent whose opened identity differs from the grouped directory", async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const provider = makeSearchDescriptor("zai", []);
+    const originalOpen = fsDefault.openSync;
+    const originalFstat = fsDefault.fstatSync;
+    let directoryFd;
+    mock.method(fsDefault, "openSync", (...args) => {
+      const fd = originalOpen(...args);
+      if (String(args[0]) === fs.realpathSync.native(dir)) directoryFd = fd;
+      return fd;
+    });
+    mock.method(fsDefault, "fstatSync", (fd, ...args) => {
+      const stat = originalFstat(fd, ...args);
+      if (fd !== directoryFd) return stat;
+      const altered = Object.create(stat);
+      Object.defineProperty(altered, "ino", { value: stat.ino + 1n });
+      return altered;
+    });
+    syncBuiltinESMExports();
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.match(io.stderr.join(""), /cannot safely verify batch output names/);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
   it("rejects an unverifiable non-ASCII group without creating probes", async () => {
     const { dir } = writeManifest({});
     const file = path.join(dir, "batch.json");

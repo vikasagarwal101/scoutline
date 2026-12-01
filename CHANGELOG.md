@@ -8,8 +8,9 @@
   outputs using temporary markers through a pinned Linux directory handle.
   Unsafe ownership, unsupported platforms, non-ASCII name groups, and
   unverifiable cleanup reject before dispatch. Same-user changes and access
-  outside checked mode bits must be cooperative; VFAT 8.3 aliases are not
-  covered. Dry runs make no probe writes.
+  outside checked mode bits must be cooperative, and output paths and their
+  ancestors must remain stable. VFAT 8.3 aliases are not covered. Dry runs
+  make no probe writes.
 
 ### Added
 

@@ -691,6 +691,24 @@ describe("vision batch --out contract", () => {
     );
   });
 
+  it("rejects an unsafe output and summary parent before provider dispatch", async () => {
+    const dir = makeMediaDir(["solo.png"]);
+    const out = makeOutDir();
+    const zai = makeVisionDescriptor("zai");
+    fs.chmodSync(out, 0o777);
+    try {
+      const live = fakeInvocation();
+      assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out], vbatchDeps(live.adapter, [zai])), 1);
+      assert.match(live.stderr.join(""), /cannot safely verify batch output directory/);
+      assert.strictEqual(zai.createCount(), 0);
+      assert.deepStrictEqual(fs.readdirSync(out), []);
+      const dry = fakeInvocation();
+      assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out, "--dry-run"], vbatchDeps(dry.adapter, [zai])), 0);
+      assert.strictEqual(zai.createCount(), 0);
+      assert.deepStrictEqual(fs.readdirSync(out), []);
+    } finally { fs.chmodSync(out, 0o700); }
+  });
+
   it("--out writes one per-input file per op plus <out>/summary.json", async () => {
     const dir = makeMediaDir(["a.png", "b.png"]);
     const out = makeOutDir();
@@ -725,13 +743,18 @@ describe("vision batch --out contract", () => {
     const zai = makeVisionDescriptor("zai");
     const { adapter, stdout } = fakeInvocation();
 
-    const status = await main(
-      ["vision", "batch", path.join(dir, "*"), "--out", out],
-      vbatchDeps(adapter, [zai]),
-    );
+    const oldUmask = process.umask(0o002);
+    let status;
+    try {
+      status = await main(
+        ["vision", "batch", path.join(dir, "*"), "--out", out],
+        vbatchDeps(adapter, [zai]),
+      );
+    } finally { process.umask(oldUmask); }
 
     assert.strictEqual(status, 0);
     assert.ok(fs.existsSync(out), "--out directory is created (recursive)");
+    assert.strictEqual(fs.statSync(out).mode & 0o022, 0, "new output directory denies group/other writes");
     const envelope = parseEnvelope(stdout);
     for (const record of envelope.results) {
       assert.ok(fs.existsSync(path.join(out, `${record.name}.json`)));

@@ -5,12 +5,17 @@
 ### Batch destination case collisions (#384)
 
 - Real batch and vision batch runs check potentially case-equivalent ASCII
-  outputs using temporary markers through a pinned Linux directory handle.
-  Unsafe ownership, unsupported platforms, non-ASCII name groups, and
-  unverifiable cleanup reject before dispatch. Same-user changes and access
-  outside checked mode bits must be cooperative, and output paths and their
-  ancestors must remain stable. VFAT 8.3 aliases are not covered. Dry runs
-  make no probe writes.
+  outputs against the pinned parent directory's verified case policy. Linux
+  ext4 requires trusted e2fsprogs `lsattr` 1.47.2; verified VFAT mount modes
+  are also supported. Every real-run output parent, including the vision
+  summary, requires an owned Linux ext4 or safely masked VFAT directory with
+  group/other write mode bits clear and accessible procfs; unsafe directories fail
+  before dispatch. New vision `--out` directories omit group/other write bits.
+  Same-user and access outside checked mode bits must be cooperative; output
+  paths and ancestors must remain stable. VFAT 8.3 aliases are not covered.
+  Ext4 stages use private children to preserve inherited ACLs; VFAT requires
+  a safe file mask. Live preflight may create and remove an empty private
+  directory. Dry runs make no policy probes or output writes.
 
 ### Added
 

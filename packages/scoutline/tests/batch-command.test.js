@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import fsDefault from "node:fs";
+import childProcessDefault from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { mock } from "node:test";
 import { main } from "../dist/index.js";
@@ -1007,7 +1008,7 @@ describe("batch output directory aliases", () => {
     const { dir } = writeManifest({});
     const real = path.join(dir, "real");
     const alias = path.join(dir, "alias");
-    fs.mkdirSync(real);
+    fs.mkdirSync(real, { mode: 0o700 });
     fs.symlinkSync(real, alias, "dir");
     const first = path.join(real, "result.json");
     const second = path.join(alias, "result.json");
@@ -1054,19 +1055,23 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       { name: "two", command: "search", input: { query: "two" }, output: path.join(dir, "one.json") },
     ] };
   }
-  it("accepts provably case-distinct ASCII names without probing an untrusted directory", async () => {
+  it("rejects single and non-ambiguous outputs in an unsafe directory before dispatch", async () => {
     const { dir } = writeManifest({});
     const file = path.join(dir, "batch.json");
     const manifest = outputs(dir);
     manifest.operations[1].output = path.join(dir, "other.json");
-    fs.writeFileSync(file, JSON.stringify(manifest));
     fs.chmodSync(dir, 0o777);
-    const provider = makeSearchDescriptor("zai", [{ title: "ok", url: "https://example.test", summary: "ok" }]);
+    const provider = makeSearchDescriptor("zai", []);
     try {
-      const io = fakeInvocation();
-      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 0);
-      assert.equal(provider.invokes.length, 2);
-      assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+      for (const operations of [[manifest.operations[0]], manifest.operations]) {
+        fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, operations }));
+        const io = fakeInvocation();
+        assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+        assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
+        assert.equal(provider.invokes.length, 0);
+        const dry = fakeInvocation();
+        assert.equal(await main(["batch", file, "--dry-run"], batchDeps(dry.adapter, [provider])), 0);
+      }
     } finally { fs.chmodSync(dir, 0o700); }
   });
   it("rejects a case-variant group in a directory writable by others before dispatch", async () => {
@@ -1079,7 +1084,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     try {
       const io = fakeInvocation();
       assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely verify batch output names/);
+      assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
       assert.equal(provider.invokes.length, 0);
       assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
     } finally { fs.chmodSync(dir, 0o700); }
@@ -1108,9 +1113,30 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     try {
       const io = fakeInvocation();
       assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely verify batch output names/);
+      assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
       assert.equal(provider.invokes.length, 0);
       assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+  it("rejects a destination whose private stage directory cannot be created", async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    const manifest = outputs(dir);
+    manifest.operations = [manifest.operations[0]];
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const original = fsDefault.mkdirSync;
+    mock.method(fsDefault, "mkdirSync", (target, ...args) => {
+      if (String(target).includes(".scoutline-stage-")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return original(target, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
     } finally { mock.restoreAll(); syncBuiltinESMExports(); }
   });
   it("rejects an unverifiable non-ASCII group without creating probes", async () => {
@@ -1126,125 +1152,54 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.equal(provider.invokes.length, 0);
     assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
   });
-  it("keeps dry runs probe-free and rejects a failed probe before provider activity", async () => {
+  it("keeps dry runs policy-read-free and rejects an old flag reader before dispatch", async (t) => {
     const { dir } = writeManifest({});
+    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
     const file = path.join(dir, "batch.json");
     fs.writeFileSync(file, JSON.stringify(outputs(dir)));
     const provider = makeSearchDescriptor("zai", []);
-    const original = fsDefault.openSync;
-    mock.method(fsDefault, "openSync", (...args) => {
-      if (/^\.p[0-9a-f]{24}\./.test(path.basename(String(args[0])))) throw Object.assign(new Error("denied"), { code: "EACCES" });
-      return original(...args);
+    let calls = 0;
+    mock.method(childProcessDefault, "spawnSync", () => {
+      calls++;
+      return { status: 0, stdout: "--------------e------- /proc/self/fd/3/\n", stderr: "lsattr 1.44.5 (1-Jan-2020)\n" };
     });
     syncBuiltinESMExports();
     try {
       const dry = fakeInvocation();
       assert.equal(await main(["batch", file, "--dry-run"], batchDeps(dry.adapter, [provider])), 0);
+      assert.equal(calls, 0);
+      const before = fs.readdirSync(dir).sort();
       const live = fakeInvocation();
       assert.equal(await main(["batch", file], batchDeps(live.adapter, [provider])), 1);
-      assert.match(live.stderr.join(""), /cannot safely verify batch output names/);
+      assert.match(live.stderr.join(""), /cannot safely verify batch output directory/);
+      assert.equal(calls, 1);
       assert.equal(provider.invokes.length, 0);
-      assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+      assert.deepEqual(fs.readdirSync(dir).sort(), before);
     } finally { mock.restoreAll(); syncBuiltinESMExports(); }
   });
-  it("rejects cleanup failure before provider activity and identifies the reservation", async () => {
+  it("persists distinct 255-byte case variants on a verified ext4 directory", async (t) => {
     const { dir } = writeManifest({});
-    const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
-    const provider = makeSearchDescriptor("zai", []);
-    const original = fsDefault.unlinkSync;
-    mock.method(fsDefault, "unlinkSync", (target, ...args) => {
-      if (/^\.p[0-9a-f]{24}\./.test(path.basename(String(target)))) throw Object.assign(new Error("denied"), { code: "EACCES" });
-      return original(target, ...args);
+    const version = childProcessDefault.spawnSync("/usr/bin/lsattr", ["-V", "-d", dir], {
+      encoding: "utf8", env: { LC_ALL: "C" }, timeout: 2000,
     });
-    syncBuiltinESMExports();
-    try {
-      const io = fakeInvocation();
-      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely clean batch output probe/);
-      assert.equal(provider.invokes.length, 0);
-    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
-    for (const name of fs.readdirSync(dir)) {
-      if (/^\.p[0-9a-f]{24}\./.test(name)) fs.unlinkSync(path.join(dir, name));
+    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n ||
+        version.status !== 0 || !/^lsattr 1\.47\.2 /.test(version.stderr) ||
+        version.stdout.split(" ")[0]?.[17] !== "-") {
+      return t.skip("requires verified ext4 and e2fsprogs 1.47.2");
     }
-  });
-  it("does not remove an unmatched existing probe entry", async () => {
-    const { dir } = writeManifest({});
+    const manifest = outputs(dir);
+    manifest.operations[0].output = path.join(dir, "A".repeat(255));
+    manifest.operations[1].output = path.join(dir, "a".repeat(255));
     const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
-    const provider = makeSearchDescriptor("zai", []);
-    const original = fsDefault.openSync;
-    let attempts = 0;
-    let foreign;
-    mock.method(fsDefault, "openSync", (...args) => {
-      if (/^\.p[0-9a-f]{24}\./.test(path.basename(String(args[0]))) && ++attempts === 2) {
-        foreign = path.join(dir, path.basename(String(args[0])));
-        fsDefault.writeFileSync(foreign, "foreign");
-        throw Object.assign(new Error("exists"), { code: "EEXIST" });
-      }
-      return original(...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      const io = fakeInvocation();
-      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely verify batch output names/);
-      assert.equal(provider.invokes.length, 0);
-      assert.ok(foreign);
-      assert.equal(fs.readFileSync(foreign, "utf8"), "foreign");
-      assert.equal(fs.readdirSync(dir).filter((name) => /^\.p[0-9a-f]{24}\./.test(name)).length, 1);
-    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
-  });
-  it("reports an unidentifiable reservation without dispatching", async () => {
-    const { dir } = writeManifest({});
-    const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
-    const provider = makeSearchDescriptor("zai", []);
-    const originalOpen = fsDefault.openSync;
-    const originalFstat = fsDefault.fstatSync;
-    let probeFd;
-    mock.method(fsDefault, "openSync", (...args) => {
-      const fd = originalOpen(...args);
-      if (/^\.p[0-9a-f]{24}\./.test(path.basename(String(args[0])))) probeFd = fd;
-      return fd;
-    });
-    mock.method(fsDefault, "fstatSync", (fd, ...args) => {
-      if (fd === probeFd) throw Object.assign(new Error("unavailable"), { code: "EIO" });
-      return originalFstat(fd, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      const io = fakeInvocation();
-      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely verify batch output names/);
-      assert.equal(provider.invokes.length, 0);
-      assert.equal(fs.readdirSync(dir).filter((name) => /^\.p[0-9a-f]{24}\./.test(name)).length, 1);
-    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
-  });
-  it("leaves a substituted probe entry untouched and fails before provider activity", async () => {
-    const { dir } = writeManifest({});
-    const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
-    const provider = makeSearchDescriptor("zai", []);
-    const original = fsDefault.lstatSync;
-    let substituted;
-    mock.method(fsDefault, "lstatSync", (target, ...args) => {
-      if (substituted === undefined && /^\.p[0-9a-f]{24}\./.test(path.basename(String(target)))) {
-        substituted = path.join(dir, path.basename(String(target)));
-        fsDefault.renameSync(substituted, substituted + ".owned");
-        fsDefault.writeFileSync(substituted, "foreign");
-      }
-      return original(target, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      const io = fakeInvocation();
-      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
-      assert.match(io.stderr.join(""), /cannot safely clean batch output probe/);
-      assert.equal(provider.invokes.length, 0);
-      assert.ok(substituted);
-      assert.equal(fs.readFileSync(substituted, "utf8"), "foreign");
-    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", [{ title: "result", url: "https://example.test", summary: "result" }]);
+    const io = fakeInvocation();
+    assert.equal(await main(["batch", file, "--concurrency", "1"], batchDeps(io.adapter, [provider])), 0);
+    const envelope = JSON.parse(io.stdout.join(""));
+    assert.equal(envelope.ok, 2);
+    assert.ok(envelope.results.every((entry) => entry.outputWriteError === undefined));
+    assert.equal(provider.invokes.length, 2);
+    for (const entry of manifest.operations) assert.ok(fs.existsSync(entry.output));
   });
   it("replaces a final symlink without writing its target", async () => {
     const { dir } = writeManifest({});
@@ -1252,7 +1207,9 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     fs.writeFileSync(target, "keep");
     fs.symlinkSync(target, path.join(dir, "One.json"));
     const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const manifest = outputs(dir);
+    manifest.operations[1].output = path.join(dir, "other.json");
+    fs.writeFileSync(file, JSON.stringify(manifest));
     const provider = makeSearchDescriptor("zai", [{ title: "result", url: "https://example.test", summary: "result" }]);
     const io = fakeInvocation();
     assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 0);
@@ -1264,11 +1221,13 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
   it("preserves distinct output names that start as hardlinks", async () => {
     const { dir } = writeManifest({});
     const first = path.join(dir, "One.json");
-    const second = path.join(dir, "one.json");
+    const second = path.join(dir, "other.json");
     fs.writeFileSync(first, "old");
     fs.linkSync(first, second);
     const file = path.join(dir, "batch.json");
-    fs.writeFileSync(file, JSON.stringify(outputs(dir)));
+    const manifest = outputs(dir);
+    manifest.operations[1].output = second;
+    fs.writeFileSync(file, JSON.stringify(manifest));
     const provider = makeSearchDescriptor("zai", [{ title: "result", url: "https://example.test", summary: "result" }]);
     const io = fakeInvocation();
     assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 0);

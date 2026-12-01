@@ -385,12 +385,17 @@ default 1); `--fail-fast` stops scheduling after the first failure; optional
 per-op `output` writes captured stdout (temp + rename); `vision batch` adds
 per-input files plus `out/summary.json` (`--out` required for more than one
 input).
-Real runs check possible ASCII case collisions using temporary markers in a
-pinned Linux directory owned by the current user with group/other write mode
-bits clear. Same-user changes and access granted outside those bits must be
-cooperative, and output paths and ancestors must remain stable. Unsupported
-platforms, non-ASCII name groups and unverifiable cleanup reject before
-provider work. VFAT 8.3 aliases are not covered. Dry runs write no probes.
+Every real-run output parent, including the vision summary, must be an owned
+Linux ext4 or safely masked VFAT directory with group/other write mode bits
+clear and accessible procfs. Ext4 uses a private staging child to retain
+inherited ACLs; VFAT requires a file mask blocking group/other writes.
+A new vision `--out` directory is created without group/other write bits.
+Possible ASCII case collisions use the verified policy: ext4 with trusted e2fsprogs `lsattr`
+1.47.2, or supported VFAT mount modes. Unknown policies and non-ASCII groups
+fail before provider work. Same-user and access outside checked mode bits must
+be cooperative; output paths and ancestors must remain stable. VFAT 8.3 aliases
+are not covered. Live preflight may create and remove an empty private
+directory; dry runs write no probes.
 
 ## Investigation (`investigate`, ADR-0013)
 

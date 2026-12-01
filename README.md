@@ -388,16 +388,19 @@ cat manifest.json | scoutline batch -                # manifest on stdin
 touching the cache, or writing per-op output files. Optional per-op `output`
 paths write captured stdout via temp-file + rename; `--fail-fast` stops
 scheduling after the first failure (unscheduled operations are recorded).
-Before a real run, potentially case-equivalent ASCII names in a shared output
-directory are checked with temporary markers using a pinned Linux directory
-handle. The directory must be owned by the current user with group/other write
-mode bits clear. Same-user changes and access granted outside those mode bits,
-such as by some remote filesystem policies, must be cooperative; output
-directory paths and their ancestors must remain stable through dispatch. When the
-handle or safe cleanup cannot be verified, the batch rejects before provider
-work. Groups with non-ASCII names and potentially case-equivalent groups on
-unsupported platforms also reject. This check does not cover VFAT 8.3 aliases.
-Dry runs make no probe writes.
+Before a real run, every output parent (including the vision summary) must
+be an owned Linux ext4 directory or safely masked VFAT directory, with
+group/other write mode bits clear and an accessible pinned handle through
+procfs. Ext4 stages are written inside a private child directory to retain
+inherited ACLs; VFAT requires a file mask that blocks group/other writes.
+Unsafe or unverifiable parents reject before provider work. A new vision `--out` directory is created
+without group/other write permissions. Potentially case-equivalent ASCII names
+are checked against directory policy: ext4 requires trusted e2fsprogs `lsattr` 1.47.2;
+verified VFAT mount modes are also supported. Unknown policies and non-ASCII
+name groups fail closed. Same-user and access outside the checked mode bits
+must be cooperative; output paths and ancestors must remain stable. VFAT 8.3
+aliases are not covered. Live preflight may create and remove an empty
+private directory; dry runs make no policy probes or output writes.
 
 `scoutline vision batch` runs many media inputs through the same runner: a
 single-directory glob (`.jpg .jpeg .png .webp .mp4 .mov .m4v .avi .webm

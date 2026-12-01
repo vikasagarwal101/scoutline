@@ -15,23 +15,22 @@
  * response cache (FR-022).
  */
 
-import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import type { CommandContext, CommandResult } from "../command-invocation.js";
 import type { VisionCapability, VisionRequest, VisionOperation } from "../capabilities/vision.js";
 import { executeProviderOperation } from "../lib/execution.js";
 import { ValidationError } from "../lib/errors.js";
 import type { OutputMode } from "../lib/output.js";
-import { parseBatchManifest } from "../lib/batch-manifest.js";
+import { parseBatchManifest, verifyBatchOutputParent } from "../lib/batch-manifest.js";
 import type {
   AllowedBatchCommand,
   BatchManifest,
   VisionBatchOperation,
 } from "../lib/batch-manifest.js";
 import { assignBatchProviders } from "../lib/batch-assign.js";
-import { runBatch } from "../lib/batch-runner.js";
+import { runBatch, writeBatchOutput } from "../lib/batch-runner.js";
 import type { BatchOperationHandler } from "../lib/batch-runner.js";
 import type { HandlerDependencies } from "../index.js";
 import type { ProviderId } from "../providers/types.js";
@@ -721,7 +720,7 @@ export async function handleVisionBatch(
   // the user is never required to pre-create the output directory.
   if (outDir !== undefined) {
     try {
-      await mkdir(outDir, { recursive: true });
+      await mkdir(outDir, { recursive: true, mode: 0o755 });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new ValidationError(
@@ -905,6 +904,12 @@ export async function handleVisionBatch(
     }
   }
 
+  // The wrapper writes a summary even when its manifest declares no output.
+  // Verify that implicit destination before constructing any provider.
+  const summaryForbidden = new Set(manifest.operations.flatMap((op) => op.output === undefined ? [] : [path.basename(op.output).toLowerCase()]));
+  summaryForbidden.add("summary.json");
+  const summaryParent = outDir !== undefined && !dryRun ? verifyBatchOutputParent(outDir, summaryForbidden) : undefined;
+
   // Per-op assignment happens HERE (D4), never at the `handleVision`
   // seam: precedence per-op pin > global --provider > distribution.
   const assignments = assignBatchProviders(manifest, {
@@ -926,32 +931,11 @@ export async function handleVisionBatch(
     { concurrency, dryRun },
   );
 
-  // The wrapper's one extra write path: `<out>/summary.json` after the
-  // runner returns, through the SAME write-temp-then-rename seam the
-  // runner uses for per-op outputs so a concurrent reader never
-  // observes a truncated summary. Dry runs write nothing (D7), so the
-  // summary file appears only in real runs.
+  // Summary uses the same exclusive stage and pinned parent as per-op files.
   if (outDir !== undefined && !dryRun) {
     const summaryPath = path.join(outDir, "summary.json");
-    // Unique temp name (review fix, mirroring the runner's per-op
-    // temps): a fixed "<summary>.tmp" is predictable — a concurrent
-    // vision batch run against the same --out would clobber it, and a
-    // failed write's cleanup could then remove the other run's temp.
-    const tempPath = `${summaryPath}.tmp-${randomUUID()}`;
-    try {
-      await writeFile(tempPath, `${JSON.stringify(envelope, null, 2)}\n`, "utf8");
-      await rename(tempPath, summaryPath);
-    } catch (error) {
-      try {
-        await rm(tempPath, { force: true });
-      } catch {
-        // Best-effort cleanup of an already-failing write.
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new ValidationError(
-        `failed to write vision batch summary "${summaryPath}": ${message}`,
-      );
-    }
+    const error = await writeBatchOutput(summaryPath, `${JSON.stringify(envelope, null, 2)}\n`, summaryParent, {}, summaryForbidden);
+    if (error !== undefined) throw new ValidationError(`failed to write vision batch summary "${summaryPath}": ${error}`);
   }
   return exitCode;
 }

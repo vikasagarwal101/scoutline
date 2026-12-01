@@ -1,6 +1,13 @@
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import cryptoDefault from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { chmodSync, statfsSync } from "node:fs";
+import fsDefault from "node:fs";
+import { verifyBatchOutputParent } from "../dist/lib/batch-manifest.js";
+import { writeBatchOutput } from "../dist/lib/batch-runner.js";
 import os from "node:os";
 import { join } from "node:path";
 import { ValidationError } from "../dist/lib/errors.js";
@@ -125,6 +132,7 @@ async function runBatchUnderTest(
     writeOutputFile,
     renameOutputFile,
     removeOutputFile,
+    statOutputFile,
     options = {} },
   ...operations
 ) {
@@ -132,6 +140,14 @@ async function runBatchUnderTest(
   const mfst = manifest(...operations);
   const assignments = assignBatchProviders(mfst, { descriptors: descriptors.map((h) => h.descriptor), env: handlerDeps.env ?? {} });
   const global = globalInvocation();
+  const stages = new Map();
+  let nextInode = 1n;
+  const openOutputFile = async (stagePath, flags) => {
+    assert.equal(flags, "wx");
+    const identity = { dev: 1n, ino: nextInode++ };
+    stages.set(stagePath, identity);
+    return { stat: async () => identity, chmod: async () => {}, close: async () => {} };
+  };
   const result = await m.runBatch(
     mfst,
     assignments,
@@ -141,7 +157,12 @@ async function runBatchUnderTest(
       invocation: global.adapter,
       outputMode,
       ...(now !== undefined ? { now } : {}),
-      ...(writeOutputFile !== undefined ? { writeOutputFile } : {}),
+      ...(writeOutputFile !== undefined ? {
+        writeOutputFile: async (_handle, data, stagePath) => writeOutputFile(stagePath, data),
+        openOutputFile,
+        statOutputFile: statOutputFile ?? (async (stagePath) => stages.get(stagePath)),
+        ...(removeOutputFile === undefined ? { removeOutputFile: async (stagePath) => { stages.delete(stagePath); } } : {}),
+      } : {}),
       ...(renameOutputFile !== undefined ? { renameOutputFile } : {}),
       ...(removeOutputFile !== undefined ? { removeOutputFile } : {}),
     },
@@ -671,6 +692,126 @@ describe("batch runner consumption inheritance", () => {
 // ---------------------------------------------------------------------------
 
 describe("batch runner per-op output files", () => {
+  it("preserves a named default ACL through the private stage", async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux ext4 and ACL tools");
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-acl-"));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
+    const set = spawnSync("/usr/bin/setfacl", ["-m", "d:u::rwx,d:u:12345:rwx,d:g::r-x,d:m::rwx,d:o::---", tmp], { encoding: "utf8" });
+    if (set.error || set.status !== 0) return t.skip("requires setfacl and default ACL support");
+    const previous = process.umask(0o077);
+    try {
+      const baseline = join(tmp, "baseline");
+      const out = join(tmp, "out.json");
+      await writeFile(baseline, "baseline");
+      const error = await writeBatchOutput(out, "result", verifyBatchOutputParent(tmp));
+      assert.equal(error, undefined);
+      const a = spawnSync("/usr/bin/getfacl", ["-cp", baseline], { encoding: "utf8" });
+      const b = spawnSync("/usr/bin/getfacl", ["-cp", out], { encoding: "utf8" });
+      if (a.error || b.error) return t.skip("requires getfacl");
+      assert.equal(a.status, 0);
+      assert.equal(b.status, 0);
+      assert.equal(a.stdout, b.stdout);
+      assert.equal((await stat(baseline)).mode & 0o777, (await stat(out)).mode & 0o777);
+      assert.deepEqual((await readdir(tmp)).sort(), ["baseline", "out.json"]);
+    } finally { process.umask(previous); }
+  });
+  it("keeps the stage private and preserves final output-file umask behavior", async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-mode-"));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    const out = join(tmp, "out.json");
+    const previous = process.umask(0o022);
+    try {
+      const error = await writeBatchOutput(out, "result", verifyBatchOutputParent(tmp), {
+        writeOutputFile: async (handle, data, stagePath) => {
+          assert.equal((await stat(join(stagePath, ".."))).mode & 0o777, 0o700);
+          await handle.writeFile(data);
+        },
+      });
+      assert.equal(error, undefined);
+      assert.equal((await stat(out)).mode & 0o777, 0o644);
+    } finally { process.umask(previous); }
+  });
+  it("reports stage-directory cleanup failure without removing the published output", async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-chmod-"));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    const out = join(tmp, "out.json");
+    const parent = verifyBatchOutputParent(tmp);
+    const original = fsDefault.rmdirSync;
+    mock.method(fsDefault, "rmdirSync", (target, ...args) => {
+      if (String(target).includes(".scoutline-stage-")) throw new Error("rmdir denied");
+      return original(target, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const error = await writeBatchOutput(out, "result", parent);
+      assert.equal(error, "rmdir denied");
+      assert.equal(await readFile(out, "utf8"), "result");
+      assert.equal((await readdir(tmp)).filter((name) => name.startsWith(".scoutline-stage-")).length, 1);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+  for (const failWrite of [false, true]) it(`does not publish or clean a stage after parent trust changes (write failure: ${failWrite})`, async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-trust-"));
+    t.after(() => { chmodSync(tmp, 0o700); return rm(tmp, { recursive: true, force: true }); });
+    const target = join(tmp, "out.json");
+    const parent = verifyBatchOutputParent(tmp);
+    const error = await writeBatchOutput(target, "result", parent, {
+      writeOutputFile: async (handle, data) => {
+        await handle.writeFile(data);
+        chmodSync(tmp, 0o777);
+        if (failWrite) throw new Error("injected write failure");
+      },
+    });
+    assert.match(error, /output stage could not be safely removed/);
+    assert.equal((await readdir(tmp)).some((name) => name.startsWith(".scoutline-stage-")), true);
+    assert.equal((await readdir(tmp)).includes("out.json"), false);
+  });
+  it("does not rename or remove a substituted stage", async () => {
+    const renames = [];
+    const removals = [];
+    const handler = async (_args, _mode, deps) => { deps.invocation.writeStdout("result"); return 0; };
+    const { envelope } = await runBatchUnderTest({
+      handler,
+      writeOutputFile: async () => {},
+      statOutputFile: async () => ({ dev: 2n, ino: 2n }),
+      renameOutputFile: async (...args) => { renames.push(args); },
+      removeOutputFile: async (...args) => { removals.push(args); },
+    }, searchOp("s", "q", "/synthetic/out.json"));
+    assert.match(envelope.results[0].outputWriteError, /output stage identity changed/);
+    assert.deepEqual(renames, []);
+    assert.deepEqual(removals, []);
+  });
+  it("retries an existing stage without modifying it", async (t) => {
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-stage-"));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    const existing = join(tmp, `.scoutline-stage-${ids[0]}`);
+    await writeFile(existing, "preserve");
+    mock.method(cryptoDefault, "randomUUID", () => ids.shift());
+    syncBuiltinESMExports();
+    try {
+      const handler = async (_args, _mode, deps) => { deps.invocation.writeStdout("new"); return 0; };
+      const out = join(tmp, "out.json");
+      const { envelope } = await runBatchUnderTest({ handler }, searchOp("s", "q", out));
+      assert.equal(envelope.results[0].outputWriteError, undefined);
+      assert.equal(await readFile(existing, "utf8"), "preserve");
+      assert.equal(await readFile(out, "utf8"), "new");
+      assert.deepEqual((await readdir(tmp)).sort(), [".scoutline-stage-11111111-1111-4111-8111-111111111111", "out.json"]);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+  it("persists a 255-byte output basename through a short stage", async (t) => {
+    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-long-"));
+    t.after(() => rm(tmp, { recursive: true, force: true }));
+    const out = join(tmp, "x".repeat(255));
+    const handler = async (_args, _mode, deps) => { deps.invocation.writeStdout("result"); return 0; };
+    const { envelope } = await runBatchUnderTest({ handler }, searchOp("s", "q", out));
+    assert.equal(envelope.results[0].outputWriteError, undefined);
+    assert.equal(await readFile(out, "utf8"), "result");
+    assert.deepEqual(await readdir(tmp), ["x".repeat(255)]);
+  });
   it("writes captured stdout to the declared output file (temp + rename, no residue)", async (t) => {
     const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-d9-"));
     // Review fix: remove the tmpdir when this test ends (it previously
@@ -763,14 +904,13 @@ describe("batch runner per-op output files", () => {
     assert.strictEqual(record.outputWriteError, "rename denied");
     // The temp file the write produced was removed after the rename
     // failed — the failed write leaves nothing behind. The temp name is
-    // unique per attempt (review fix): it keeps the op index prefix but
-    // carries an unpredictable suffix, so cleanup can only ever remove
+    // unique per attempt and independent of the target name, so cleanup can only ever remove
     // a file THIS attempt created — never a pre-existing file or a
     // concurrent run's temp at the same predictable path.
     const tempPath = written[0].path;
     assert.ok(
-      /^\/tmp\/never\/s1\.json\.tmp-0-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(tempPath),
-      `temp path carries a unique suffix beyond the predictable index name, got ${tempPath}`,
+      /^\/tmp\/never\/\.scoutline-stage-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(tempPath),
+      `stage path carries an independent random name, got ${tempPath}`,
     );
     assert.deepStrictEqual(removed, [tempPath], "cleanup removes exactly the temp this attempt created");
     assert.strictEqual(global.stdoutWrites.length, 1);

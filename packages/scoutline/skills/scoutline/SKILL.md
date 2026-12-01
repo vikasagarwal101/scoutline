@@ -392,12 +392,14 @@ inherited ACLs; VFAT requires a file mask blocking group/other writes.
 A new vision `--out` directory is created without group/other write bits.
 Possible ASCII case collisions use the verified policy: ext4 with trusted e2fsprogs `lsattr`
 1.47.2, or supported VFAT mount modes. Unknown policies and non-ASCII groups
-fail before provider work. Same-user and access outside checked mode bits must
-be cooperative; output paths and ancestors must remain stable. VFAT 8.3 aliases
-are not covered. Live preflight may create and remove an empty private
+fail before provider work. Vision's summary is checked as an output destination.
+Same-user and access outside checked mode bits must
+be cooperative; output paths and ancestors must remain stable. Real runs
+refuse multiple destinations in one VFAT directory because 8.3 aliases cannot
+be verified. Live preflight may create and remove an empty private
 directory. Dry runs skip policy probes and per-operation/summary file writes,
 but vision `--out` still creates a missing directory.
-VFAT trailing-dot aliases reject using the mount's case mode.
+Real runs reject VFAT trailing-dot aliases using the mount's case mode.
 
 ## Investigation (`investigate`, ADR-0013)
 

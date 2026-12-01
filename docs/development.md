@@ -33,6 +33,13 @@ Live modes set `SCOUTLINE_LIVE_TESTS=1` in the spawned child and require
 explicit credentials. Offline and smoke modes clear the variable so a stray
 shell setting cannot accidentally trigger network calls.
 
+Batch and vision CLI output-success tests need an owned ext4 fixture. If
+`TMPDIR` is on an unsupported filesystem such as XFS, set
+`SCOUTLINE_TEST_OUTPUT_ROOT` to an
+owned, writable ext4 directory so those tests can run. Dedicated XFS controls
+still use `TMPDIR` to verify pre-dispatch refusal; without a supported
+fixture, the affected success tests report explicit skips.
+
 | Mode | Behavior |
 | --- | --- |
 | Offline | Every test except the smoke and live files. No credentials. |

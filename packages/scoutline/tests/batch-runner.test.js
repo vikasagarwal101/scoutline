@@ -4,10 +4,11 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import cryptoDefault from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { chmodSync, statfsSync } from "node:fs";
+import { chmodSync } from "node:fs";
 import fsDefault from "node:fs";
 import { verifyBatchOutputParent } from "../dist/lib/batch-manifest.js";
 import { writeBatchOutput } from "../dist/lib/batch-runner.js";
+import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-output-fixture.js";
 import os from "node:os";
 import { join } from "node:path";
 import { ValidationError } from "../dist/lib/errors.js";
@@ -694,9 +695,9 @@ describe("batch runner consumption inheritance", () => {
 describe("batch runner per-op output files", () => {
   it("preserves a named default ACL through the private stage", async (t) => {
     if (process.platform !== "linux") return t.skip("requires Linux ext4 and ACL tools");
-    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-acl-"));
+    const tmp = await mkdtemp(join(batchOutputFixtureRoot(), "scoutline-batch-acl-"));
     t.after(() => rm(tmp, { recursive: true, force: true }));
-    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
+    if (!isExt4OutputFixture(tmp)) return t.skip("requires ext4");
     const set = spawnSync("/usr/bin/setfacl", ["-m", "d:u::rwx,d:u:12345:rwx,d:g::r-x,d:m::rwx,d:o::---", tmp], { encoding: "utf8" });
     if (set.error || set.status !== 0) return t.skip("requires setfacl and default ACL support");
     const previous = process.umask(0o077);
@@ -718,9 +719,9 @@ describe("batch runner per-op output files", () => {
   });
   it("keeps the stage private and preserves final output-file umask behavior", async (t) => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
-    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-mode-"));
+    const tmp = await mkdtemp(join(batchOutputFixtureRoot(), "scoutline-batch-mode-"));
     t.after(() => rm(tmp, { recursive: true, force: true }));
-    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
+    if (!isExt4OutputFixture(tmp)) return t.skip("requires ext4 private staging");
     const out = join(tmp, "out.json");
     const previous = process.umask(0o022);
     try {
@@ -736,9 +737,9 @@ describe("batch runner per-op output files", () => {
   });
   it("reports stage-directory cleanup failure without removing the published output", async (t) => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
-    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-chmod-"));
+    const tmp = await mkdtemp(join(batchOutputFixtureRoot(), "scoutline-batch-chmod-"));
     t.after(() => rm(tmp, { recursive: true, force: true }));
-    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
+    if (!isExt4OutputFixture(tmp)) return t.skip("requires ext4 private staging");
     const out = join(tmp, "out.json");
     const parent = verifyBatchOutputParent(tmp);
     const original = fsDefault.rmdirSync;
@@ -756,9 +757,9 @@ describe("batch runner per-op output files", () => {
   });
   for (const failWrite of [false, true]) it(`does not publish or clean a stage after parent trust changes (write failure: ${failWrite})`, async (t) => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
-    const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-trust-"));
+    const tmp = await mkdtemp(join(batchOutputFixtureRoot(), "scoutline-batch-trust-"));
     t.after(() => { chmodSync(tmp, 0o700); return rm(tmp, { recursive: true, force: true }); });
-    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
+    if (!isExt4OutputFixture(tmp)) return t.skip("requires ext4 private staging");
     const target = join(tmp, "out.json");
     const parent = verifyBatchOutputParent(tmp);
     const error = await writeBatchOutput(target, "result", parent, {

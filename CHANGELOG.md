@@ -12,13 +12,16 @@
   group/other write mode bits clear and accessible procfs; unsafe directories fail
   before dispatch. New vision `--out` directories omit group/other write bits.
   Same-user and access outside checked mode bits must be cooperative; output
-  paths and ancestors must remain stable. VFAT 8.3 aliases are not covered.
+  paths and ancestors must remain stable. Real runs refuse multiple
+  destinations in one VFAT directory because 8.3 aliases cannot be verified.
   Ext4 stages use private children to preserve inherited ACLs; VFAT requires
   a safe file mask. Live preflight may create and remove an empty private
   directory. Dry runs skip policy probes and per-operation/summary file writes;
   vision `--out` still creates a missing directory.
-- On verified VFAT mounts, trailing-dot aliases reject before dispatch,
-  respecting the mount's case mode; VFAT 8.3 aliases remain unsupported.
+- Real vision batches include the implicit summary in duplicate destination
+  validation before any provider work.
+- On verified VFAT mounts, real runs reject trailing-dot aliases before
+  dispatch, respecting the mount's case mode.
 
 ### Added
 

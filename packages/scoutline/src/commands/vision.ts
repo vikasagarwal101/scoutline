@@ -23,7 +23,7 @@ import type { VisionCapability, VisionRequest, VisionOperation } from "../capabi
 import { executeProviderOperation } from "../lib/execution.js";
 import { ValidationError } from "../lib/errors.js";
 import type { OutputMode } from "../lib/output.js";
-import { parseBatchManifest, verifyBatchOutputParent } from "../lib/batch-manifest.js";
+import { parseBatchManifest, verifyBatchOutputDestinations } from "../lib/batch-manifest.js";
 import type {
   AllowedBatchCommand,
   BatchManifest,
@@ -908,7 +908,9 @@ export async function handleVisionBatch(
   // Verify that implicit destination before constructing any provider.
   const summaryForbidden = new Set(manifest.operations.flatMap((op) => op.output === undefined ? [] : [path.basename(op.output).toLowerCase()]));
   summaryForbidden.add("summary.json");
-  const summaryParent = outDir !== undefined && !dryRun ? verifyBatchOutputParent(outDir, summaryForbidden) : undefined;
+  const summaryParent = outDir !== undefined && !dryRun
+    ? verifyBatchOutputDestinations(manifest.operations, { name: "vision summary", output: path.join(outDir, "summary.json") })
+    : undefined;
 
   // Per-op assignment happens HERE (D4), never at the `handleVision`
   // seam: precedence per-op pin > global --provider > distribution.

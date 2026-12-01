@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { mock } from "node:test";
 import { main } from "../dist/index.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
+import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-output-fixture.js";
 
 /**
  * Ticket 4 — `handleBatch` + dispatch + stdin manifest (DESIGN D1, D8).
@@ -148,7 +149,7 @@ after(() => {
 });
 
 function writeManifest(manifest) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-batch-"));
+  const dir = fs.mkdtempSync(path.join(batchOutputFixtureRoot(), "scoutline-batch-"));
   tempDirs.push(dir);
   const file = path.join(dir, "manifest.json");
   fs.writeFileSync(file, JSON.stringify(manifest), "utf8");
@@ -1004,7 +1005,7 @@ describe("batch output directory aliases", () => {
     assert.strictEqual(fs.existsSync(target), false);
   });
 
-  it("rejects aliased destinations before dispatch and preserves distinct outputs", async () => {
+  it("rejects aliased destinations before dispatch and preserves distinct outputs", async (t) => {
     const { dir } = writeManifest({});
     const real = path.join(dir, "real");
     const alias = path.join(dir, "alias");
@@ -1026,6 +1027,7 @@ describe("batch output directory aliases", () => {
     assert.strictEqual(descriptor.invokes.length, 0);
     assert.strictEqual(otherDescriptor.invokes.length, 0);
     assert.strictEqual(fs.existsSync(first), false);
+    if (!isExt4OutputFixture(real)) return t.skip("distinct output control requires an ext4 fixture");
 
     const distinct = path.join(alias, "other.json");
     fs.symlinkSync(first, distinct);
@@ -1055,6 +1057,24 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       { name: "two", command: "search", input: { query: "two" }, output: path.join(dir, "one.json") },
     ] };
   }
+  it("rejects a real XFS output before dispatch while dry-run stays available", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-batch-xfs-"));
+    tempDirs.push(dir);
+    if (fs.statfsSync(dir, { bigint: true }).type !== 0x58465342n) return t.skip("requires XFS tmpdir");
+    const file = path.join(dir, "batch.json");
+    const manifest = { schemaVersion: 1, operations: [outputs(dir).operations[0]] };
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const live = fakeInvocation();
+    assert.equal(await main(["batch", file], batchDeps(live.adapter, [provider])), 1);
+    assert.match(live.stderr.join(""), /cannot safely verify batch output directory/);
+    assert.equal(provider.invokes.length, 0);
+    assert.equal(fs.existsSync(manifest.operations[0].output), false);
+    const dry = fakeInvocation();
+    assert.equal(await main(["batch", file, "--dry-run"], batchDeps(dry.adapter, [provider])), 0);
+    assert.equal(provider.invokes.length, 0);
+    assert.deepEqual(fs.readdirSync(dir), ["batch.json"]);
+  });
   for (const check of ["n", "s"]) it(`rejects VFAT trailing-dot aliases under ${check} case mode`, async () => {
     const { dir } = writeManifest({});
     const file = path.join(dir, "batch.json");
@@ -1092,9 +1112,50 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       assert.equal(fs.existsSync(manifest.operations[1].output), false);
     } finally { mock.restoreAll(); syncBuiltinESMExports(); }
   });
+  it("refuses unverifiable VFAT 8.3 aliases before dispatch", async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    const manifest = outputs(dir);
+    manifest.operations[0].output = path.join(dir, "LongFilename.txt");
+    manifest.operations[1].output = path.join(dir, "LONGFI~1.TXT");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const originalRead = fsDefault.readFileSync;
+    const originalStatfs = fsDefault.statfsSync;
+    let mountId;
+    mock.method(fsDefault, "readFileSync", (target, ...args) => {
+      const name = String(target);
+      if (/^\/proc\/self\/fdinfo\/\d+$/.test(name)) {
+        const value = originalRead(target, ...args);
+        mountId = String(value).match(/^mnt_id:\s*(\d+)/m)?.[1];
+        return value;
+      }
+      if (name === "/proc/self/mountinfo" && mountId !== undefined) {
+        return String(originalRead(target, ...args)).split("\n").map((line) =>
+          line.startsWith(mountId + " ") ? `${mountId} 1 1:1 / / rw - vfat /dev/fake rw,fmask=0022` : line).join("\n");
+      }
+      return originalRead(target, ...args);
+    });
+    mock.method(fsDefault, "statfsSync", (target, ...args) =>
+      String(target).startsWith("/proc/self/fd/") ? { type: 0x4d44n } : originalStatfs(target, ...args));
+    syncBuiltinESMExports();
+    try {
+      const dry = fakeInvocation();
+      assert.equal(await main(["batch", file, "--dry-run"], batchDeps(dry.adapter, [provider])), 0);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.existsSync(manifest.operations[0].output), false);
+      assert.equal(fs.existsSync(manifest.operations[1].output), false);
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.match(io.stderr.join(""), /cannot safely verify VFAT 8\.3 output aliases/);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.existsSync(manifest.operations[0].output), false);
+      assert.equal(fs.existsSync(manifest.operations[1].output), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
   it("preserves distinct trailing-dot outputs on ext4", async (t) => {
     const { dir } = writeManifest({});
-    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
     const manifest = outputs(dir);
     manifest.operations[0].output = path.join(dir, "Report");
     manifest.operations[1].output = path.join(dir, "Report.");
@@ -1171,8 +1232,9 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
     } finally { mock.restoreAll(); syncBuiltinESMExports(); }
   });
-  it("rejects a destination whose private stage directory cannot be created", async () => {
+  it("rejects a destination whose private stage directory cannot be created", async (t) => {
     const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4 private staging");
     const file = path.join(dir, "batch.json");
     const manifest = outputs(dir);
     manifest.operations = [manifest.operations[0]];
@@ -1207,7 +1269,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
   });
   it("keeps dry runs policy-read-free and rejects an old flag reader before dispatch", async (t) => {
     const { dir } = writeManifest({});
-    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
     const file = path.join(dir, "batch.json");
     fs.writeFileSync(file, JSON.stringify(outputs(dir)));
     const provider = makeSearchDescriptor("zai", []);
@@ -1235,7 +1297,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     const version = childProcessDefault.spawnSync("/usr/bin/lsattr", ["-V", "-d", dir], {
       encoding: "utf8", env: { LC_ALL: "C" }, timeout: 2000,
     });
-    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n ||
+    if (!isExt4OutputFixture(dir) ||
         version.status !== 0 || !/^lsattr 1\.47\.2 /.test(version.stderr) ||
         version.stdout.split(" ")[0]?.[17] !== "-") {
       return t.skip("requires verified ext4 and e2fsprogs 1.47.2");
@@ -1254,8 +1316,9 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.equal(provider.invokes.length, 2);
     for (const entry of manifest.operations) assert.ok(fs.existsSync(entry.output));
   });
-  it("replaces a final symlink without writing its target", async () => {
+  it("replaces a final symlink without writing its target", async (t) => {
     const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4 output fixture");
     const target = path.join(dir, "target");
     fs.writeFileSync(target, "keep");
     fs.symlinkSync(target, path.join(dir, "One.json"));
@@ -1271,8 +1334,9 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.equal(provider.invokes.length, 2);
     assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
   });
-  it("preserves distinct output names that start as hardlinks", async () => {
+  it("preserves distinct output names that start as hardlinks", async (t) => {
     const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4 output fixture");
     const first = path.join(dir, "One.json");
     const second = path.join(dir, "other.json");
     fs.writeFileSync(first, "old");

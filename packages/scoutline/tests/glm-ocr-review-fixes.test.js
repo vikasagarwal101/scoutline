@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-output-fixture.js";
 
 import { main } from "../dist/index.js";
 import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
@@ -361,8 +362,12 @@ describe("glm-ocr review m1 — retried-parse failure keeps its taxonomy", () =>
 });
 
 describe("glm-ocr review m2 — batch PDF surface", () => {
-  it("glob expansion picks up .pdf inputs", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "glm-pdfglob-"));
+  it("glob expansion picks up .pdf inputs", async (t) => {
+    const dir = await fs.mkdtemp(path.join(batchOutputFixtureRoot(), "glm-pdfglob-"));
+    if (!isExt4OutputFixture(dir)) {
+      await fs.rm(dir, { recursive: true, force: true });
+      return t.skip("requires supported ext4 output fixture");
+    }
     try {
       await fs.writeFile(path.join(dir, "doc1.pdf"), Buffer.from("pdf-one"));
       await fs.writeFile(path.join(dir, "pic1.png"), Buffer.from("png-one"));

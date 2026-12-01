@@ -722,11 +722,12 @@ function directoryCasePolicy(dirFd: number, mount: ReturnType<typeof describeOut
 }
 
 /** Validate possible ASCII case collisions using an owned, pinned parent. */
-function probeOutputDestinations(operations: readonly BatchOperation[]): void {
-  type Entry = { name: string; output: string; index: number; basename: string };
+function probeOutputDestinations(operations: readonly BatchOperation[], implicit?: { name: string; output: string }): VerifiedOutputParent | undefined {
+  type Entry = { name: string; output: string; index: number; basename: string; op?: BatchOperation };
   type Parent = { physical: string; dev: bigint; ino: bigint; entries: Entry[] };
   const groups = new Map<string, Parent>();
-  for (const [index, op] of operations.entries()) {
+  const planned = implicit === undefined ? [...operations] : [...operations, implicit];
+  for (const [index, op] of planned.entries()) {
     if (op.output === undefined) continue;
     let physical: string;
     let stat: { dev: bigint; ino: bigint };
@@ -737,9 +738,10 @@ function probeOutputDestinations(operations: readonly BatchOperation[]): void {
     } catch { throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`); }
     const key = `${stat.dev}:${stat.ino}`;
     const group = groups.get(key) ?? { physical, dev: stat.dev, ino: stat.ino, entries: [] };
-    group.entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output) });
+    group.entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output), ...(index < operations.length ? { op: operations[index]! } : {}) });
     groups.set(key, group);
   }
+  let implicitParent: VerifiedOutputParent | undefined;
   for (const { physical, dev, ino, entries } of groups.values()) {
     if (entries.length > 1 && entries.some((entry) => !/^[\x00-\x7f]+$/.test(entry.basename))) {
       throw new ValidationError(`cannot verify non-ASCII batch output names in "${physical}"; use separate output directories`);
@@ -771,9 +773,14 @@ function probeOutputDestinations(operations: readonly BatchOperation[]): void {
           seen.set(key, entry);
         }
       }
-      for (const entry of entries) verifiedOutputParents.set(operations[entry.index]!, {
-        dev, ino, ...mount, ...(needsPolicy ? { casePolicy: policy } : {}),
-      });
+      if (mount.kind === "vfat" && entries.length > 1) {
+        throw new ValidationError(`cannot safely verify VFAT 8.3 output aliases in "${physical}"; use separate output directories`);
+      }
+      const identity = { dev, ino, ...mount, ...(needsPolicy ? { casePolicy: policy } : {}) };
+      for (const entry of entries) {
+        if (entry.op !== undefined) verifiedOutputParents.set(entry.op, identity);
+        else implicitParent = identity;
+      }
     } catch (error) { failure = error; }
     finally {
       if (fd !== undefined) try { closeSync(fd); } catch { failure = new Error("directory close failed"); }
@@ -781,6 +788,14 @@ function probeOutputDestinations(operations: readonly BatchOperation[]): void {
     if (failure instanceof ValidationError) throw failure;
     if (failure !== undefined) throw new ValidationError(`cannot safely verify batch output directory or case policy in "${physical}"; use an owned directory with group/other write bits clear and supported tools, and inspect for retained stage directories`);
   }
+  return implicitParent;
+}
+
+/** Include the wrapper-owned output in the same real-run destination check. */
+export function verifyBatchOutputDestinations(operations: readonly BatchOperation[], implicit: { name: string; output: string }): VerifiedOutputParent {
+  const parent = probeOutputDestinations(operations, implicit);
+  if (parent === undefined) throw new ValidationError("cannot verify implicit batch output directory");
+  return parent;
 }
 
 /**

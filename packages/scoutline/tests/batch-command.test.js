@@ -1169,6 +1169,58 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.ok(fs.existsSync(manifest.operations[1].output));
     assert.notEqual(fs.statSync(manifest.operations[0].output).ino, fs.statSync(manifest.operations[1].output).ino);
   });
+  it("rejects a trailing separator without replacing the existing output", async (t) => {
+    const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
+    const target = path.join(dir, "existing.json");
+    fs.writeFileSync(target, "preserve");
+    const manifest = outputs(dir);
+    manifest.operations = [manifest.operations[0]];
+    manifest.operations[0].output = target + path.sep;
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const io = fakeInvocation();
+    assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+    assert.match(io.stderr.join(""), /output target must name a file/);
+    assert.equal(provider.invokes.length, 0);
+    assert.equal(fs.readFileSync(target, "utf8"), "preserve");
+  });
+  it("writes and cleans its stage under a restrictive umask", async (t) => {
+    const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
+    const manifest = outputs(dir);
+    manifest.operations = [manifest.operations[0]];
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", [{ title: "ok", url: "https://example.test", summary: "ok" }]);
+    const previous = process.umask(0o177);
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 0);
+      assert.equal(provider.invokes.length, 1);
+      assert.equal(fs.statSync(manifest.operations[0].output).mode & 0o777, 0o600);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
+    } finally { process.umask(previous); }
+  });
+  it("removes the verified empty stage if permission repair fails", async (t) => {
+    const { dir } = writeManifest({});
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
+    const manifest = outputs(dir);
+    manifest.operations = [manifest.operations[0]];
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const previous = process.umask(0o177);
+    mock.method(fsDefault, "fchmodSync", () => { throw new Error("synthetic chmod failure"); });
+    syncBuiltinESMExports();
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); process.umask(previous); }
+  });
   it("rejects single and non-ambiguous outputs in an unsafe directory before dispatch", async () => {
     const { dir } = writeManifest({});
     const file = path.join(dir, "batch.json");
@@ -1200,7 +1252,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
       assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
       assert.equal(provider.invokes.length, 0);
-      assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
     } finally { fs.chmodSync(dir, 0o700); }
   });
   it("rejects a parent whose opened identity differs from the grouped directory", async () => {
@@ -1229,7 +1281,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
       assert.match(io.stderr.join(""), /cannot safely verify batch output directory/);
       assert.equal(provider.invokes.length, 0);
-      assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+      assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
     } finally { mock.restoreAll(); syncBuiltinESMExports(); }
   });
   it("rejects a destination whose private stage directory cannot be created", async (t) => {
@@ -1265,7 +1317,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
     assert.match(io.stderr.join(""), /cannot verify non-ASCII batch output names/);
     assert.equal(provider.invokes.length, 0);
-    assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+    assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
   });
   it("keeps dry runs policy-read-free and rejects an old flag reader before dispatch", async (t) => {
     const { dir } = writeManifest({});
@@ -1332,7 +1384,7 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
     assert.equal(fs.readFileSync(target, "utf8"), "keep");
     assert.equal(fs.lstatSync(path.join(dir, "One.json")).isSymbolicLink(), false);
     assert.equal(provider.invokes.length, 2);
-    assert.equal(fs.readdirSync(dir).some((name) => /^\.p[0-9a-f]{24}\./.test(name)), false);
+    assert.equal(fs.readdirSync(dir).some((name) => name.startsWith(".scoutline-stage-")), false);
   });
   it("preserves distinct output names that start as hardlinks", async (t) => {
     const { dir } = writeManifest({});

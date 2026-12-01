@@ -403,6 +403,35 @@ describe("vision batch prompt templates", () => {
 // ---------------------------------------------------------------------------
 
 describe("vision batch manifest input mode", () => {
+  it("retains output parent verification after prompt substitution without --out", async (t) => {
+    const dir = makeOutDir();
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
+    const source = path.join(makeMediaDir(["image.png"]), "image.png");
+    const target = path.join(dir, "result.json");
+    const file = writeManifestFile({ schemaVersion: 1, promptTemplate: "Describe {filename}", operations: [
+      { name: "image", command: "vision", input: { subcommand: "analyze", source }, output: target },
+    ] });
+    const provider = makeVisionDescriptor("zai");
+    const create = provider.descriptor.create;
+    provider.descriptor.create = () => {
+      const adapter = create();
+      const invoke = adapter.vision.invoke;
+      adapter.vision.invoke = async (request) => {
+        const result = await invoke(request);
+        fs.chmodSync(dir, 0o777);
+        return result;
+      };
+      return adapter;
+    };
+    const io = fakeInvocation();
+    try {
+      await main(["vision", "batch", file], vbatchDeps(io.adapter, [provider]));
+      const result = parseEnvelope(io.stdout).results[0];
+      assert.match(result.outputWriteError, /output directory trust changed/);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(provider.invokes.length, 1);
+    } finally { fs.chmodSync(dir, 0o700); }
+  });
   it("runs a single named vision op via the shared runner; promptTemplate substitutes and overrides input.prompt; --prompt is ignored", async () => {
     const dir = makeMediaDir(["chart.png"]);
     const source = path.join(dir, "chart.png");

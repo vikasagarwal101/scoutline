@@ -833,10 +833,9 @@ export async function handleVisionBatch(
         typeof op.input.source === "string"
           ? substituteVisionBatchPrompt(manifestPromptTemplate, op.input.source)
           : manifestPromptTemplate;
-      manifest = {
-        schemaVersion: 1,
-        operations: [{ ...op, input: { ...op.input, prompt: substituted } }],
-      };
+      // The strict parser owns this input object. Keep the operation identity:
+      // preflight attaches the verified output parent to that exact object.
+      Object.assign(op.input, { prompt: substituted });
     }
   } else {
     const inputs = await expandVisionBatchGlob(input);

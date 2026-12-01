@@ -758,18 +758,21 @@ function probeOutputDestinations(operations: readonly BatchOperation[]): void {
       fd = openVerifiedOutputParent(physical, { dev, ino });
       const mount = describeOutputMount(fd);
       if (mount.kind === "ext4") removeBatchStageDirectory(createBatchStageDirectory(fd, { dev, ino }, new Set(entries.map((entry) => entry.basename.toLowerCase()))));
-      const policy = possible.length > 0 ? directoryCasePolicy(fd, mount) : "sensitive";
-      if (policy === "insensitive") {
+      const needsPolicy = possible.length > 0 || (mount.kind === "vfat" && entries.length > 1);
+      const policy = needsPolicy ? directoryCasePolicy(fd, mount) : "sensitive";
+      if (mount.kind === "vfat" || policy === "insensitive") {
         const seen = new Map<string, Entry>();
-        for (const entry of possible) {
-          const key = entry.basename.toLowerCase();
+        for (const entry of mount.kind === "vfat" ? entries : possible) {
+          // VFAT lookup ignores trailing dots even in strict case mode.
+          const name = mount.kind === "vfat" ? entry.basename.replace(/\.+$/, "") : entry.basename;
+          const key = policy === "insensitive" ? name.toLowerCase() : name;
           const prior = seen.get(key);
           if (prior !== undefined) throw new ValidationError(`operations[${entry.index}]: duplicate output target "${entry.output}" (already declared by operation "${prior.name}")`);
           seen.set(key, entry);
         }
       }
       for (const entry of entries) verifiedOutputParents.set(operations[entry.index]!, {
-        dev, ino, ...mount, ...(possible.length > 0 ? { casePolicy: policy } : {}),
+        dev, ino, ...mount, ...(needsPolicy ? { casePolicy: policy } : {}),
       });
     } catch (error) { failure = error; }
     finally {

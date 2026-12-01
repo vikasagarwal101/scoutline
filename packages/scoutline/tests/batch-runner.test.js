@@ -720,6 +720,7 @@ describe("batch runner per-op output files", () => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
     const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-mode-"));
     t.after(() => rm(tmp, { recursive: true, force: true }));
+    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
     const out = join(tmp, "out.json");
     const previous = process.umask(0o022);
     try {
@@ -737,6 +738,7 @@ describe("batch runner per-op output files", () => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
     const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-chmod-"));
     t.after(() => rm(tmp, { recursive: true, force: true }));
+    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
     const out = join(tmp, "out.json");
     const parent = verifyBatchOutputParent(tmp);
     const original = fsDefault.rmdirSync;
@@ -756,6 +758,7 @@ describe("batch runner per-op output files", () => {
     if (process.platform !== "linux") return t.skip("requires Linux pinned directory handles");
     const tmp = await mkdtemp(join(os.tmpdir(), "scoutline-batch-trust-"));
     t.after(() => { chmodSync(tmp, 0o700); return rm(tmp, { recursive: true, force: true }); });
+    if (statfsSync(tmp, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4 private staging");
     const target = join(tmp, "out.json");
     const parent = verifyBatchOutputParent(tmp);
     const error = await writeBatchOutput(target, "result", parent, {

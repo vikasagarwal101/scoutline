@@ -1155,6 +1155,18 @@ describe("vision batch dry run", () => {
     assert.strictEqual(zai.invokes.length + minimax.invokes.length, 0);
     assert.deepStrictEqual(fs.readdirSync(out), [], "dry runs write nothing to --out");
   });
+  it("a dry run creates a missing --out directory but no output files", async () => {
+    const dir = makeMediaDir(["a.png"]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-vbdry-missing-"));
+    tempDirs.push(root);
+    const out = path.join(root, "created");
+    const zai = makeVisionDescriptor("zai");
+    const io = fakeInvocation();
+    assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out, "--dry-run"], vbatchDeps(io.adapter, [zai])), 0);
+    assert.ok(fs.statSync(out).isDirectory());
+    assert.deepStrictEqual(fs.readdirSync(out), []);
+    assert.strictEqual(zai.createCount(), 0);
+  });
 });
 
 // ---------------------------------------------------------------------------

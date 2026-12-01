@@ -1055,6 +1055,59 @@ describe("batch destination probe", { skip: process.platform !== "linux" }, () =
       { name: "two", command: "search", input: { query: "two" }, output: path.join(dir, "one.json") },
     ] };
   }
+  for (const check of ["n", "s"]) it(`rejects VFAT trailing-dot aliases under ${check} case mode`, async () => {
+    const { dir } = writeManifest({});
+    const file = path.join(dir, "batch.json");
+    const manifest = outputs(dir);
+    manifest.operations[0].output = path.join(dir, "Report");
+    manifest.operations[1].output = path.join(dir, check === "s" ? "Report..." : "report...");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", []);
+    const originalRead = fsDefault.readFileSync;
+    const originalStatfs = fsDefault.statfsSync;
+    let mountId;
+    mock.method(fsDefault, "readFileSync", (target, ...args) => {
+      const name = String(target);
+      if (/^\/proc\/self\/fdinfo\/\d+$/.test(name)) {
+        const value = originalRead(target, ...args);
+        mountId = String(value).match(/^mnt_id:\s*(\d+)/m)?.[1];
+        return value;
+      }
+      if (name === "/proc/self/mountinfo" && mountId !== undefined) {
+        const value = String(originalRead(target, ...args));
+        return value.split("\n").map((line) => line.startsWith(mountId + " ")
+          ? `${mountId} 1 1:1 / / rw - vfat /dev/fake rw,fmask=0022,check=${check}` : line).join("\n");
+      }
+      return originalRead(target, ...args);
+    });
+    mock.method(fsDefault, "statfsSync", (target, ...args) =>
+      String(target).startsWith("/proc/self/fd/") ? { type: 0x4d44n } : originalStatfs(target, ...args));
+    syncBuiltinESMExports();
+    try {
+      const io = fakeInvocation();
+      assert.equal(await main(["batch", file], batchDeps(io.adapter, [provider])), 1);
+      assert.match(io.stderr.join(""), /operations\[1\].*duplicate output target.*one/);
+      assert.equal(provider.invokes.length, 0);
+      assert.equal(fs.existsSync(manifest.operations[0].output), false);
+      assert.equal(fs.existsSync(manifest.operations[1].output), false);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+  it("preserves distinct trailing-dot outputs on ext4", async (t) => {
+    const { dir } = writeManifest({});
+    if (fs.statfsSync(dir, { bigint: true }).type !== 0xef53n) return t.skip("requires ext4");
+    const manifest = outputs(dir);
+    manifest.operations[0].output = path.join(dir, "Report");
+    manifest.operations[1].output = path.join(dir, "Report.");
+    const file = path.join(dir, "batch.json");
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const provider = makeSearchDescriptor("zai", [{ title: "ok", url: "https://example.test", summary: "ok" }]);
+    const io = fakeInvocation();
+    assert.equal(await main(["batch", file, "--concurrency", "1"], batchDeps(io.adapter, [provider])), 0);
+    assert.equal(provider.invokes.length, 2);
+    assert.ok(fs.existsSync(manifest.operations[0].output));
+    assert.ok(fs.existsSync(manifest.operations[1].output));
+    assert.notEqual(fs.statSync(manifest.operations[0].output).ino, fs.statSync(manifest.operations[1].output).ino);
+  });
   it("rejects single and non-ambiguous outputs in an unsafe directory before dispatch", async () => {
     const { dir } = writeManifest({});
     const file = path.join(dir, "batch.json");

@@ -395,7 +395,9 @@ Possible ASCII case collisions use the verified policy: ext4 with trusted e2fspr
 fail before provider work. Same-user and access outside checked mode bits must
 be cooperative; output paths and ancestors must remain stable. VFAT 8.3 aliases
 are not covered. Live preflight may create and remove an empty private
-directory; dry runs write no probes.
+directory. Dry runs skip policy probes and per-operation/summary file writes,
+but vision `--out` still creates a missing directory.
+VFAT trailing-dot aliases reject using the mount's case mode.
 
 ## Investigation (`investigate`, ADR-0013)
 

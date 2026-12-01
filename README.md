@@ -400,7 +400,9 @@ verified VFAT mount modes are also supported. Unknown policies and non-ASCII
 name groups fail closed. Same-user and access outside the checked mode bits
 must be cooperative; output paths and ancestors must remain stable. VFAT 8.3
 aliases are not covered. Live preflight may create and remove an empty
-private directory; dry runs make no policy probes or output writes.
+private directory. Dry runs skip policy probes and per-operation/summary
+file writes, but vision `--out` still creates a missing directory.
+On VFAT, trailing-dot aliases are rejected using the mount's case mode.
 
 `scoutline vision batch` runs many media inputs through the same runner: a
 single-directory glob (`.jpg .jpeg .png .webp .mp4 .mov .m4v .avi .webm

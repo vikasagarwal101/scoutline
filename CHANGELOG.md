@@ -15,7 +15,10 @@
   paths and ancestors must remain stable. VFAT 8.3 aliases are not covered.
   Ext4 stages use private children to preserve inherited ACLs; VFAT requires
   a safe file mask. Live preflight may create and remove an empty private
-  directory. Dry runs make no policy probes or output writes.
+  directory. Dry runs skip policy probes and per-operation/summary file writes;
+  vision `--out` still creates a missing directory.
+- On verified VFAT mounts, trailing-dot aliases reject before dispatch,
+  respecting the mount's case mode; VFAT 8.3 aliases remain unsupported.
 
 ### Added
 

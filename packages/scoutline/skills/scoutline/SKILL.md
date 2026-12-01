@@ -396,9 +396,11 @@ fail before provider work. Vision's summary is checked as an output destination.
 Same-user and access outside checked mode bits must
 be cooperative; output paths and ancestors must remain stable. Real runs
 refuse multiple destinations in one VFAT directory because 8.3 aliases cannot
-be verified. Live preflight may create and remove an empty private
-directory. Dry runs skip policy probes and per-operation/summary file writes,
-but vision `--out` still creates a missing directory.
+be verified. Even one VFAT output can replace a pre-existing entry reached
+through an 8.3 alias; that alias is not detected. Live preflight may create
+and remove an empty private directory. Dry runs skip policy probes and
+per-operation/summary file writes, but vision `--out` still creates a
+missing directory.
 Real runs reject VFAT trailing-dot aliases using the mount's case mode.
 
 ## Investigation (`investigate`, ADR-0013)

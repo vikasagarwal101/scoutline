@@ -3607,6 +3607,10 @@ AND capability-advertised, reason: ready | provider not configured |
 capability not advertised — but nothing executes: no transport, no
 cache reads or writes, no per-op output files. Per-handler flag
 semantics (post-compiler) are not validated in a dry run.
+Real-run outputs require a safely owned Linux ext4 or VFAT directory and
+procfs. Possible ASCII case collisions require a verified filesystem policy.
+Dry runs skip these trust and case-policy checks but retain existing duplicate
+checks.
 
 Examples:
   scoutline batch manifest.json
@@ -3750,6 +3754,7 @@ async function handleBatch(
   const manifest = parseBatchManifest(rawManifest, {
     descriptors: deps.providerDescriptors,
     dirExists: (dir) => existsSync(dir),
+    probeOutputCollisions: flags["dry-run"] !== true,
     // #157b: under --isolated, stateful ops reject per-op at parse time.
     // The injected env carries the isolation stamp from main() (the same
     // env view the artifact/cache resolvers read). PR #183 F1: the shared

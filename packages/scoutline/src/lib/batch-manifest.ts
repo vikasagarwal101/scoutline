@@ -19,7 +19,9 @@
  */
 
 import * as path from "node:path";
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { accessSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, statSync, statfsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { ValidationError } from "./errors.js";
 import { PROVIDER_IDS } from "../providers/types.js";
 import type { ProviderCapability, ProviderDescriptor, ProviderId } from "../providers/types.js";
@@ -434,6 +436,7 @@ export interface BatchManifest {
 export interface BatchManifestDeps {
   readonly descriptors: readonly ProviderDescriptor[];
   readonly dirExists: (dir: string) => boolean;
+  readonly probeOutputCollisions?: boolean;
   /**
    * #157b: true when the enclosing CLI run is under `--isolated`. The
    * stateful async-job commands (research/crawl) then reject per-op: a
@@ -573,6 +576,250 @@ function validateInputObject(
       }
     }
   }
+}
+
+export type VerifiedOutputParent = { readonly dev: bigint; readonly ino: bigint; readonly mountId: string; readonly kind: "ext4" | "vfat"; readonly fmask?: number; readonly casePolicy?: "sensitive" | "insensitive" };
+type ParentIdentity = { readonly dev: bigint; readonly ino: bigint };
+export type BatchStageDirectory = { readonly fd: number; readonly path: string; readonly dev: bigint; readonly ino: bigint };
+const verifiedOutputParents = new WeakMap<BatchOperation, VerifiedOutputParent>();
+
+/** Parent identity for output writes whose case policy was verified. */
+export function getBatchVerifiedOutputParent(op: BatchOperation): VerifiedOutputParent | undefined {
+  return verifiedOutputParents.get(op);
+}
+
+/** Open only a directory owned by this user without group/other write bits. */
+function openVerifiedOutputParent(physical: string, expected: ParentIdentity): number {
+  if (process.platform !== "linux" || typeof process.geteuid !== "function") throw new Error("secure output directory verification is unavailable on this platform");
+  const fd = openSync(physical, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const directory = fstatSync(fd, { bigint: true });
+    if (!directory.isDirectory() || directory.dev !== expected.dev || directory.ino !== expected.ino ||
+        directory.ino === 0n || directory.uid !== BigInt(process.geteuid()) || (directory.mode & 0o022n) !== 0n) {
+      throw new Error("destination ownership or permissions are not safe");
+    }
+    const anchored = statSync(`/proc/self/fd/${fd}`, { bigint: true });
+    if (anchored.dev !== expected.dev || anchored.ino !== expected.ino) throw new Error("directory handle cannot be verified");
+    return fd;
+  } catch (error) { closeSync(fd); throw error; }
+}
+
+/** A short private child protects a staged file while retaining inherited ACLs. */
+export function createBatchStageDirectory(parentFd: number, expected: ParentIdentity, forbidden: ReadonlySet<string> = new Set()): BatchStageDirectory {
+  const anchor = `/proc/self/fd/${parentFd}`;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const name = `.scoutline-stage-${randomUUID()}`;
+    if (forbidden.has(name.toLowerCase())) continue;
+    const stagePath = `${anchor}/${name}`;
+    try { mkdirSync(stagePath, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") continue; throw error; }
+    let fd: number | undefined;
+    try {
+      fd = openSync(stagePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      let st = fstatSync(fd, { bigint: true });
+      const entry = lstatSync(stagePath, { bigint: true });
+      if (!st.isDirectory() || st.dev !== expected.dev || st.ino === 0n || st.uid !== BigInt(process.geteuid!()) ||
+          st.dev !== entry.dev || st.ino !== entry.ino) {
+        throw new Error("private output stage directory cannot be verified");
+      }
+      try {
+        if ((st.mode & 0o777n) !== 0o700n) fchmodSync(fd, 0o700);
+        st = fstatSync(fd, { bigint: true });
+        if ((st.mode & 0o777n) !== 0o700n) throw new Error("private output stage permissions cannot be verified");
+      } catch (error) {
+        const current = lstatSync(stagePath, { bigint: true });
+        if (current.isDirectory() && current.dev === st.dev && current.ino === st.ino) rmdirSync(stagePath);
+        throw error;
+      }
+      return { fd, path: stagePath, dev: st.dev, ino: st.ino };
+    } catch (error) {
+      if (fd !== undefined) closeSync(fd);
+      // Without a verified identity, the entry is intentionally left alone.
+      throw error;
+    }
+  }
+  throw new Error("cannot reserve private output stage directory");
+}
+
+/** Remove only the verified, empty stage directory; never recurse. */
+export function removeBatchStageDirectory(stage: BatchStageDirectory): void {
+  try {
+    const current = lstatSync(stage.path, { bigint: true });
+    const pinned = fstatSync(stage.fd, { bigint: true });
+    if (!current.isDirectory() || current.dev !== stage.dev || current.ino !== stage.ino ||
+        pinned.dev !== stage.dev || pinned.ino !== stage.ino || (pinned.mode & 0o777n) !== 0o700n) {
+      throw new Error("private output stage directory changed");
+    }
+    rmdirSync(stage.path);
+  } finally { closeSync(stage.fd); }
+}
+
+/** Verify a wrapper-owned output directory before provider dispatch. */
+export function verifyBatchOutputParent(dir: string, forbidden: ReadonlySet<string> = new Set()): VerifiedOutputParent {
+  let fd: number | undefined;
+  try {
+    const physical = realpathSync.native(dir);
+    const st = statSync(physical, { bigint: true });
+    fd = openVerifiedOutputParent(physical, { dev: st.dev, ino: st.ino });
+    const mount = describeOutputMount(fd);
+    if (mount.kind === "ext4") removeBatchStageDirectory(createBatchStageDirectory(fd, st, forbidden));
+    return { dev: st.dev, ino: st.ino, ...mount };
+  } catch {
+    throw new ValidationError(`cannot safely use batch output directory "${dir}"; use an owned ext4 or safely masked VFAT directory and inspect for retained stage directories`);
+  } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** Inspect the pinned mount and reject staging modes that cannot be secured. */
+function describeOutputMount(dirFd: number): Pick<VerifiedOutputParent, "mountId" | "kind" | "fmask"> & { readonly vfatCase?: "sensitive" | "insensitive" } {
+  const anchor = `/proc/self/fd/${dirFd}`;
+  const info = readFileSync(`/proc/self/fdinfo/${dirFd}`, "utf8");
+  if (info.length > 16_384) throw new Error("directory fdinfo is too large");
+  const mountId = /^mnt_id:\s*(\d+)\s*$/m.exec(info)?.[1];
+  if (mountId === undefined) throw new Error("directory mount identity unavailable");
+  const mounts = readFileSync("/proc/self/mountinfo", "utf8");
+  if (mounts.length > 4_194_304) throw new Error("mount information is too large");
+  const lines = mounts.split("\n").filter((line) => line.startsWith(`${mountId} `));
+  if (lines.length !== 1) throw new Error("directory mount identity is ambiguous");
+  const halves = lines[0]!.split(" - ");
+  if (halves.length !== 2) throw new Error("invalid mount information");
+  const mountOptions = halves[0]!.split(" ")[5]?.split(",") ?? [];
+  if (!mountOptions.includes("rw") || mountOptions.includes("ro")) throw new Error("output mount is not writable");
+  const fields = halves[1]!.split(" ");
+  const type = statfsSync(anchor, { bigint: true }).type;
+  if (fields[0] === "ext4" && type === 0xef53n) return { mountId, kind: "ext4" };
+  if (fields[0] !== "vfat" || type !== 0x4d44n) throw new Error("unsupported filesystem");
+  if ((fstatSync(dirFd, { bigint: true }).mode & 0o300n) !== 0o300n) throw new Error("VFAT output directory is not writable and searchable");
+  accessSync(anchor, constants.W_OK | constants.X_OK);
+  const options = (fields[2] ?? "").split(",");
+  const masks = options.filter((part) => part.startsWith("fmask="));
+  if (masks.length !== 1 || !/^fmask=[0-7]{4}$/.test(masks[0]!)) throw new Error("unverifiable VFAT file mask");
+  const fmask = parseInt(masks[0]!.slice(6), 8);
+  if ((fmask & 0o022) !== 0o022) throw new Error("VFAT file mask permits group/other writes");
+  const checks = options.filter((part) => part.startsWith("check="));
+  if (checks.length > 1) throw new Error("ambiguous VFAT check option");
+  const check = checks[0]?.slice(6) ?? "n";
+  if (check !== "s" && check !== "n" && check !== "r") throw new Error("unsupported VFAT check option");
+  return { mountId, kind: "vfat", fmask, vfatCase: check === "s" ? "sensitive" : "insensitive" };
+}
+
+/** Recheck pinned mount and parent trust at publication and cleanup. */
+export function recheckBatchOutputParent(dirFd: number, expected: VerifiedOutputParent): void {
+  const st = fstatSync(dirFd, { bigint: true });
+  if (!st.isDirectory() || st.dev !== expected.dev || st.ino !== expected.ino ||
+      st.uid !== BigInt(process.geteuid!()) || (st.mode & 0o022n) !== 0n) throw new Error("output directory trust changed");
+  const current = describeOutputMount(dirFd);
+  if (current.mountId !== expected.mountId || current.kind !== expected.kind || current.fmask !== expected.fmask) throw new Error("output mount policy changed");
+  if (expected.casePolicy !== undefined && directoryCasePolicy(dirFd, current) !== expected.casePolicy) throw new Error("output case policy changed");
+}
+
+/** Resolve filesystem case policy using the mount attached to the pinned fd. */
+function directoryCasePolicy(dirFd: number, mount: ReturnType<typeof describeOutputMount>): "sensitive" | "insensitive" {
+  if (mount.kind === "vfat") return mount.vfatCase!;
+  // Only this root-owned e2fsprogs protocol has been verified against real
+  // ext4 directories with the casefold flag both set and clear.
+  for (const location of ["/", "/usr", "/usr/bin", "/usr/bin/lsattr"]) {
+    const st = lstatSync(location, { bigint: true });
+    if (st.uid !== 0n || (st.mode & 0o022n) !== 0n || (location.endsWith("lsattr") ? !st.isFile() : !st.isDirectory())) {
+      throw new Error("untrusted lsattr executable path");
+    }
+  }
+  const result = spawnSync("/usr/bin/lsattr", ["-V", "-d", "/proc/self/fd/3/"], {
+    encoding: "utf8", env: { LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe", dirFd], timeout: 2000, maxBuffer: 4096,
+  });
+  if (result.error || result.status !== 0 || !/^lsattr 1\.47\.2 \([^\n]+\)\r?\n$/.test(result.stderr)) {
+    throw new Error("unsupported or unavailable lsattr");
+  }
+  const flags = /^([A-Za-z-]{22}) \/proc\/self\/fd\/3\/\r?\n$/.exec(result.stdout)?.[1];
+  if (flags === undefined || !["F", "-"].includes(flags[17]!)) throw new Error("unverifiable ext4 flags");
+  return flags[17] === "F" ? "insensitive" : "sensitive";
+}
+
+/** Validate possible ASCII case collisions using an owned, pinned parent. */
+function probeOutputDestinations(operations: readonly BatchOperation[], implicit?: { name: string; output: string }): VerifiedOutputParent | undefined {
+  type Entry = { name: string; output: string; index: number; basename: string; physical: string; op?: BatchOperation };
+  type Parent = { physical: string; dev: bigint; ino: bigint; entries: Entry[] };
+  const groups = new Map<string, Parent>();
+  const planned = implicit === undefined ? [...operations] : [...operations, implicit];
+  for (const [index, op] of planned.entries()) {
+    if (op.output === undefined) continue;
+    if (op.output.endsWith(path.sep) || (path.sep === "\\" && op.output.endsWith("/"))) {
+      throw new ValidationError(`operations[${index}]: output target must name a file, not a directory path`);
+    }
+    let physical: string;
+    let stat: { dev: bigint; ino: bigint };
+    try {
+      physical = realpathSync.native(path.dirname(op.output));
+      stat = statSync(physical, { bigint: true });
+      if (stat.ino === 0n) throw new Error("unavailable directory identity");
+    } catch { throw new ValidationError(`operations[${index}]: cannot verify output directory for collision detection`); }
+    const key = `${stat.dev}:${stat.ino}`;
+    const group = groups.get(key) ?? { physical, dev: stat.dev, ino: stat.ino, entries: [] };
+    group.entries.push({ name: op.name, output: op.output, index, basename: path.basename(op.output), physical, ...(index < operations.length ? { op: operations[index]! } : {}) });
+    groups.set(key, group);
+  }
+  let implicitParent: VerifiedOutputParent | undefined;
+  for (const { physical, dev, ino, entries } of groups.values()) {
+    if (entries.length > 1 && entries.some((entry) => !/^[\x00-\x7f]+$/.test(entry.basename))) {
+      throw new ValidationError(`cannot verify non-ASCII batch output names in "${physical}"; use separate output directories`);
+    }
+    const candidates = new Map<string, Entry[]>();
+    for (const entry of entries) {
+      const key = entry.basename.toLowerCase();
+      const group = candidates.get(key) ?? [];
+      group.push(entry);
+      candidates.set(key, group);
+    }
+    const possible = [...candidates.values()].filter((group) => group.length > 1).flat().sort((a, b) => a.index - b.index);
+    let fd: number | undefined;
+    let failure: unknown;
+    try {
+      fd = openVerifiedOutputParent(physical, { dev, ino });
+      const mount = describeOutputMount(fd);
+      if (mount.kind === "ext4") removeBatchStageDirectory(createBatchStageDirectory(fd, { dev, ino }, new Set(entries.map((entry) => entry.basename.toLowerCase()))));
+      const needsPolicy = possible.length > 0 || (mount.kind === "vfat" && entries.length > 1);
+      const policy = needsPolicy ? directoryCasePolicy(fd, mount) : "sensitive";
+      if (mount.kind === "vfat" || possible.length > 0) {
+        const seen = new Map<string, Entry>();
+        for (const entry of mount.kind === "vfat" ? entries : possible) {
+          // VFAT lookup ignores trailing dots even in strict case mode.
+          const name = mount.kind === "vfat" ? entry.basename.replace(/\.+$/, "") : entry.basename;
+          const key = policy === "insensitive" ? name.toLowerCase() : name;
+          const prior = seen.get(key);
+          if (prior !== undefined) throw new ValidationError(`operations[${entry.index}]: duplicate output target "${entry.output}" (already declared by operation "${prior.name}")`);
+          seen.set(key, entry);
+        }
+      }
+      if (mount.kind === "vfat" && entries.length > 1) {
+        throw new ValidationError(`cannot safely verify VFAT 8.3 output aliases in "${physical}"; use separate output directories`);
+      }
+      for (const entry of entries) {
+        const routeFd = openVerifiedOutputParent(entry.physical, { dev, ino });
+        try {
+          const routeMount = describeOutputMount(routeFd);
+          if (routeMount.kind !== mount.kind || (needsPolicy && directoryCasePolicy(routeFd, routeMount) !== policy)) {
+            throw new Error("output directory routes have inconsistent policies");
+          }
+          if (routeMount.kind === "ext4") removeBatchStageDirectory(createBatchStageDirectory(routeFd, { dev, ino }, new Set(entries.map((item) => item.basename.toLowerCase()))));
+          const identity = { dev, ino, ...routeMount, ...(needsPolicy ? { casePolicy: policy } : {}) };
+          if (entry.op !== undefined) verifiedOutputParents.set(entry.op, identity);
+          else implicitParent = identity;
+        } finally { closeSync(routeFd); }
+      }
+    } catch (error) { failure = error; }
+    finally {
+      if (fd !== undefined) try { closeSync(fd); } catch { failure = new Error("directory close failed"); }
+    }
+    if (failure instanceof ValidationError) throw failure;
+    if (failure !== undefined) throw new ValidationError(`cannot safely verify batch output directory or case policy in "${physical}"; use an owned directory with group/other write bits clear and supported tools, and inspect for retained stage directories`);
+  }
+  return implicitParent;
+}
+
+/** Include the wrapper-owned output in the same real-run destination check. */
+export function verifyBatchOutputDestinations(operations: readonly BatchOperation[], implicit: { name: string; output: string }): VerifiedOutputParent {
+  const parent = probeOutputDestinations(operations, implicit);
+  if (parent === undefined) throw new ValidationError("cannot verify implicit batch output directory");
+  return parent;
 }
 
 /**
@@ -754,6 +1001,7 @@ export function parseBatchManifest(raw: unknown, deps: BatchManifestDeps): Batch
     } as unknown as BatchOperation);
   }
 
+  if (deps.probeOutputCollisions === true) probeOutputDestinations(operations);
   return { schemaVersion: 1, operations };
 }
 

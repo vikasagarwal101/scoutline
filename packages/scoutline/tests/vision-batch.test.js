@@ -1,10 +1,13 @@
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import childProcessDefault from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { main } from "../dist/index.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
+import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-output-fixture.js";
 import { ValidationError } from "../dist/lib/errors.js";
 
 /**
@@ -148,7 +151,7 @@ function makeMediaDir(names) {
 }
 
 function makeOutDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-vbout-"));
+  const dir = fs.mkdtempSync(path.join(batchOutputFixtureRoot(), "scoutline-vbout-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -176,9 +179,10 @@ function parseError(stderr) {
 // ---------------------------------------------------------------------------
 
 describe("vision batch glob expansion", () => {
-  it("expands lexicographically and filters to the media union (.webp in, non-media never an op)", async () => {
+  it("expands lexicographically and filters to the media union (.webp in, non-media never an op)", async (t) => {
     const dir = makeMediaDir(["b.png", "a.png", "c.webp", "notes.txt", "e.mp4", "old.jpg.bak"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai", {
       capabilities: ["vision.interpret-image", "vision.video"],
     });
@@ -207,9 +211,10 @@ describe("vision batch glob expansion", () => {
     assert.ok(!zai.invokes.some((r) => r.source === path.join(dir, "old.jpg.bak")));
   });
 
-  it("infers the subcommand from the extension: video ext -> video, image ext -> analyze", async () => {
+  it("infers the subcommand from the extension: video ext -> video, image ext -> analyze", async (t) => {
     const dir = makeMediaDir(["clip.mp4", "shot.png", "pic.webp"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai", {
       capabilities: ["vision.interpret-image", "vision.video"],
     });
@@ -228,9 +233,10 @@ describe("vision batch glob expansion", () => {
     assert.strictEqual(bySource.get(path.join(dir, "pic.webp")), "interpret-image");
   });
 
-  it("sanitizes op names (runs of disallowed chars collapse to _) and rejects collisions naming both files", async () => {
+  it("sanitizes op names (runs of disallowed chars collapse to _) and rejects collisions naming both files", async (t) => {
     const clean = makeMediaDir(["my shot.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai");
     const ok = fakeInvocation();
 
@@ -265,9 +271,10 @@ describe("vision batch glob expansion", () => {
 // ---------------------------------------------------------------------------
 
 describe("vision batch prompt templates", () => {
-  it("substitutes {filename}/{filepath} from --prompt in glob mode; no template -> subcommand default", async () => {
+  it("substitutes {filename}/{filepath} from --prompt in glob mode; no template -> subcommand default", async (t) => {
     const dir = makeMediaDir(["shot.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai");
     const withTemplate = fakeInvocation();
 
@@ -396,6 +403,35 @@ describe("vision batch prompt templates", () => {
 // ---------------------------------------------------------------------------
 
 describe("vision batch manifest input mode", () => {
+  it("retains output parent verification after prompt substitution without --out", async (t) => {
+    const dir = makeOutDir();
+    if (!isExt4OutputFixture(dir)) return t.skip("requires ext4");
+    const source = path.join(makeMediaDir(["image.png"]), "image.png");
+    const target = path.join(dir, "result.json");
+    const file = writeManifestFile({ schemaVersion: 1, promptTemplate: "Describe {filename}", operations: [
+      { name: "image", command: "vision", input: { subcommand: "analyze", source }, output: target },
+    ] });
+    const provider = makeVisionDescriptor("zai");
+    const create = provider.descriptor.create;
+    provider.descriptor.create = () => {
+      const adapter = create();
+      const invoke = adapter.vision.invoke;
+      adapter.vision.invoke = async (request) => {
+        const result = await invoke(request);
+        fs.chmodSync(dir, 0o777);
+        return result;
+      };
+      return adapter;
+    };
+    const io = fakeInvocation();
+    try {
+      await main(["vision", "batch", file], vbatchDeps(io.adapter, [provider]));
+      const result = parseEnvelope(io.stdout).results[0];
+      assert.match(result.outputWriteError, /output directory trust changed/);
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(provider.invokes.length, 1);
+    } finally { fs.chmodSync(dir, 0o700); }
+  });
   it("runs a single named vision op via the shared runner; promptTemplate substitutes and overrides input.prompt; --prompt is ignored", async () => {
     const dir = makeMediaDir(["chart.png"]);
     const source = path.join(dir, "chart.png");
@@ -610,6 +646,37 @@ describe("vision batch manifest input mode", () => {
     assert.strictEqual(zai.invokes.length, 0);
   });
 
+  it("rejects a case-equivalent implicit summary before provider dispatch", async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux directory handles");
+    const dir = makeMediaDir(["shot.png"]);
+    const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires ext4 policy fixture");
+    const manifest = { schemaVersion: 1, operations: [
+      { name: "SUMMARY", command: "vision", input: { subcommand: "analyze", source: path.join(dir, "shot.png") } },
+    ] };
+    const zai = makeVisionDescriptor("zai");
+    let calls = 0;
+    mock.method(childProcessDefault, "spawnSync", () => {
+      calls++;
+      return { status: 0, stdout: "--------------e--F---- /proc/self/fd/3/\n", stderr: "lsattr 1.47.2 (1-Jan-2025)\n" };
+    });
+    syncBuiltinESMExports();
+    try {
+      const dry = fakeInvocation();
+      assert.equal(await main(["vision", "batch", writeManifestFile(manifest), "--out", out, "--dry-run"], vbatchDeps(dry.adapter, [zai])), 0);
+      assert.equal(calls, 0);
+      assert.equal(zai.createCount(), 0);
+      assert.deepEqual(fs.readdirSync(out), []);
+      const io = fakeInvocation();
+      const status = await main(["vision", "batch", writeManifestFile(manifest), "--out", out], vbatchDeps(io.adapter, [zai]));
+      assert.equal(status, 1);
+      assert.match(io.stderr.join(""), /duplicate output target.*SUMMARY/);
+      assert.equal(zai.createCount(), 0);
+      assert.equal(calls, 1);
+      assert.deepEqual(fs.readdirSync(out), []);
+    } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  });
+
   it("a missing source fails only that op (envelope on stdout, failure inside results[])", async () => {
     const manifest = {
       schemaVersion: 1,
@@ -648,6 +715,23 @@ describe("vision batch manifest input mode", () => {
 // ---------------------------------------------------------------------------
 
 describe("vision batch --out contract", () => {
+  it("rejects a real XFS output before dispatch while dry-run remains available", async (t) => {
+    if (process.platform !== "linux") return t.skip("requires Linux XFS");
+    const dir = makeMediaDir(["solo.png"]);
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-vbout-xfs-"));
+    tempDirs.push(out);
+    if (fs.statfsSync(out, { bigint: true }).type !== 0x58465342n) return t.skip("requires XFS tmpdir");
+    const zai = makeVisionDescriptor("zai");
+    const live = fakeInvocation();
+    assert.equal(await main(["vision", "batch", path.join(dir, "*"), "--out", out], vbatchDeps(live.adapter, [zai])), 1);
+    assert.match(live.stderr.join(""), /cannot safely verify batch output directory/);
+    assert.equal(zai.createCount(), 0);
+    assert.deepEqual(fs.readdirSync(out), []);
+    const dry = fakeInvocation();
+    assert.equal(await main(["vision", "batch", path.join(dir, "*"), "--out", out, "--dry-run"], vbatchDeps(dry.adapter, [zai])), 0);
+    assert.equal(zai.createCount(), 0);
+    assert.deepEqual(fs.readdirSync(out), []);
+  });
   it("requires --out when the glob matches more than one input", async () => {
     const dir = makeMediaDir(["a.png", "b.png"]);
     const zai = makeVisionDescriptor("zai");
@@ -691,9 +775,28 @@ describe("vision batch --out contract", () => {
     );
   });
 
-  it("--out writes one per-input file per op plus <out>/summary.json", async () => {
+  it("rejects an unsafe output and summary parent before provider dispatch", async () => {
+    const dir = makeMediaDir(["solo.png"]);
+    const out = makeOutDir();
+    const zai = makeVisionDescriptor("zai");
+    fs.chmodSync(out, 0o777);
+    try {
+      const live = fakeInvocation();
+      assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out], vbatchDeps(live.adapter, [zai])), 1);
+      assert.match(live.stderr.join(""), /cannot safely verify batch output directory/);
+      assert.strictEqual(zai.createCount(), 0);
+      assert.deepStrictEqual(fs.readdirSync(out), []);
+      const dry = fakeInvocation();
+      assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out, "--dry-run"], vbatchDeps(dry.adapter, [zai])), 0);
+      assert.strictEqual(zai.createCount(), 0);
+      assert.deepStrictEqual(fs.readdirSync(out), []);
+    } finally { fs.chmodSync(out, 0o700); }
+  });
+
+  it("--out writes one per-input file per op plus <out>/summary.json", async (t) => {
     const dir = makeMediaDir(["a.png", "b.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai");
     const { adapter, stdout } = fakeInvocation();
 
@@ -717,21 +820,27 @@ describe("vision batch --out contract", () => {
     assert.deepStrictEqual(fs.readdirSync(out).sort(), ["a.png.json", "b.png.json", "summary.json"]);
   });
 
-  it("--out creates the directory when it does not exist (review fix: no pre-existing-dir requirement)", async () => {
+  it("--out creates the directory when it does not exist (review fix: no pre-existing-dir requirement)", async (t) => {
     const dir = makeMediaDir(["a.png", "b.png"]);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-vbout-missing-"));
+    const root = fs.mkdtempSync(path.join(batchOutputFixtureRoot(), "scoutline-vbout-missing-"));
     tempDirs.push(root);
+    if (!isExt4OutputFixture(root)) return t.skip("requires supported ext4 output fixture");
     const out = path.join(root, "created", "nested"); // neither exists
     const zai = makeVisionDescriptor("zai");
     const { adapter, stdout } = fakeInvocation();
 
-    const status = await main(
-      ["vision", "batch", path.join(dir, "*"), "--out", out],
-      vbatchDeps(adapter, [zai]),
-    );
+    const oldUmask = process.umask(0o002);
+    let status;
+    try {
+      status = await main(
+        ["vision", "batch", path.join(dir, "*"), "--out", out],
+        vbatchDeps(adapter, [zai]),
+      );
+    } finally { process.umask(oldUmask); }
 
     assert.strictEqual(status, 0);
     assert.ok(fs.existsSync(out), "--out directory is created (recursive)");
+    assert.strictEqual(fs.statSync(out).mode & 0o022, 0, "new output directory denies group/other writes");
     const envelope = parseEnvelope(stdout);
     for (const record of envelope.results) {
       assert.ok(fs.existsSync(path.join(out, `${record.name}.json`)));
@@ -746,9 +855,10 @@ describe("vision batch --out contract", () => {
     );
   });
 
-  it("a glob input named summary.png with --out runs fine (glob op names carry the extension: no summary.json collision)", async () => {
+  it("a glob input named summary.png with --out runs fine (glob op names carry the extension: no summary.json collision)", async (t) => {
     const dir = makeMediaDir(["summary.png", "other.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai");
     const { adapter, stdout } = fakeInvocation();
 
@@ -774,9 +884,10 @@ describe("vision batch --out contract", () => {
 // ---------------------------------------------------------------------------
 
 describe("vision batch concurrency and distribution", () => {
-  it("defaults to concurrency 1 (max-active instrumentation never exceeds 1)", async () => {
+  it("defaults to concurrency 1 (max-active instrumentation never exceeds 1)", async (t) => {
     const dir = makeMediaDir(["a.png", "b.png", "c.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai", { trackActive: true });
     const { adapter, stdout } = fakeInvocation();
 
@@ -792,9 +903,10 @@ describe("vision batch concurrency and distribution", () => {
     assert.strictEqual(zai.maxActive(), 1, "vision batch runs serially by default (D8)");
   });
 
-  it("distributes ops across zai + minimax when both are configured and capable", async () => {
+  it("distributes ops across zai + minimax when both are configured and capable", async (t) => {
     const dir = makeMediaDir(["a.png", "b.png"]);
     const out = makeOutDir();
+    if (!isExt4OutputFixture(out)) return t.skip("requires supported ext4 output fixture");
     const zai = makeVisionDescriptor("zai");
     const minimax = makeVisionDescriptor("minimax");
     const { adapter, stdout } = fakeInvocation();
@@ -1131,6 +1243,18 @@ describe("vision batch dry run", () => {
     assert.strictEqual(minimax.createCount(), 0);
     assert.strictEqual(zai.invokes.length + minimax.invokes.length, 0);
     assert.deepStrictEqual(fs.readdirSync(out), [], "dry runs write nothing to --out");
+  });
+  it("a dry run creates a missing --out directory but no output files", async () => {
+    const dir = makeMediaDir(["a.png"]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-vbdry-missing-"));
+    tempDirs.push(root);
+    const out = path.join(root, "created");
+    const zai = makeVisionDescriptor("zai");
+    const io = fakeInvocation();
+    assert.strictEqual(await main(["vision", "batch", path.join(dir, "*"), "--out", out, "--dry-run"], vbatchDeps(io.adapter, [zai])), 0);
+    assert.ok(fs.statSync(out).isDirectory());
+    assert.deepStrictEqual(fs.readdirSync(out), []);
+    assert.strictEqual(zai.createCount(), 0);
   });
 });
 

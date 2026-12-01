@@ -19,6 +19,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-output-fixture.js";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -258,8 +259,12 @@ describe("glm-ocr T4 — ledger rows (D7)", () => {
 });
 
 describe("glm-ocr T4 — vision batch composition pin", () => {
-  it("batch extract-text routes to layout_parsing (warm) and falls back on 1113 (two single-op runs)", async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "glm-t4-batch-"));
+  it("batch extract-text routes to layout_parsing (warm) and falls back on 1113 (two single-op runs)", async (t) => {
+    const tmp = await fs.mkdtemp(path.join(batchOutputFixtureRoot(), "glm-t4-batch-"));
+    if (!isExt4OutputFixture(tmp)) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      return t.skip("requires supported ext4 output fixture");
+    }
     const outDir = path.join(tmp, "out");
     const imgA = path.join(tmp, "a.png");
     const imgB = path.join(tmp, "b.png");

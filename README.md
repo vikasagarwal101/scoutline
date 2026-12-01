@@ -388,6 +388,23 @@ cat manifest.json | scoutline batch -                # manifest on stdin
 touching the cache, or writing per-op output files. Optional per-op `output`
 paths write captured stdout via temp-file + rename; `--fail-fast` stops
 scheduling after the first failure (unscheduled operations are recorded).
+Before a real run, every output parent (including the vision summary) must
+be an owned Linux ext4 directory or safely masked VFAT directory, with
+group/other write mode bits clear and an accessible pinned handle through
+procfs. Ext4 stages are written inside a private child directory to retain
+inherited ACLs; VFAT requires a file mask that blocks group/other writes.
+Unsafe or unverifiable parents reject before provider work. A new vision `--out` directory is created
+without group/other write permissions. Potentially case-equivalent ASCII names
+are checked against directory policy: ext4 requires trusted e2fsprogs `lsattr` 1.47.2;
+verified VFAT mount modes are also supported. Unknown policies and non-ASCII
+name groups fail closed. Vision's summary is included in real-run destination
+checks. Same-user and access outside the checked mode bits
+must be cooperative; output paths and ancestors must remain stable. Because
+VFAT 8.3 aliases cannot be verified, real runs refuse multiple destinations
+in the same VFAT directory (including a vision summary). Live preflight may create and remove an empty
+private directory. Dry runs skip policy probes and per-operation/summary
+file writes, but vision `--out` still creates a missing directory.
+On VFAT, real runs reject trailing-dot aliases using the mount's case mode.
 
 `scoutline vision batch` runs many media inputs through the same runner: a
 single-directory glob (`.jpg .jpeg .png .webp .mp4 .mov .m4v .avi .webm

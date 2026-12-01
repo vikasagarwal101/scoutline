@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Batch destination case collisions (#384)
+
+- Real batch and vision batch runs check potentially case-equivalent ASCII
+  outputs against the pinned parent directory's verified case policy. Linux
+  ext4 requires trusted e2fsprogs `lsattr` 1.47.2; verified VFAT mount modes
+  are also supported. Every real-run output parent, including the vision
+  summary, requires an owned Linux ext4 or safely masked VFAT directory with
+  group/other write mode bits clear and accessible procfs; unsafe directories fail
+  before dispatch. New vision `--out` directories omit group/other write bits.
+  Same-user and access outside checked mode bits must be cooperative; output
+  paths and ancestors must remain stable. Real runs refuse multiple
+  destinations in one VFAT directory because 8.3 aliases cannot be verified.
+  Ext4 stages use private children to preserve inherited ACLs; VFAT requires
+  a safe file mask. Live preflight may create and remove an empty private
+  directory. Dry runs skip policy probes and per-operation/summary file writes;
+  vision `--out` still creates a missing directory.
+- Real vision batches include the implicit summary in duplicate destination
+  validation before any provider work.
+- On verified VFAT mounts, real runs reject trailing-dot aliases before
+  dispatch, respecting the mount's case mode.
+
 ### Added
 
 - **`investigate` workflow mode (EXPERIMENTAL, v3 consumer public integration):** `scoutline investigate --workflow <file|->` runs ONE reviewed v3 consumer workflow from a bounded JSON document (1 MiB ceiling). The envelope is exact — `{ "schemaVersion": 1, "kind": "...", "request": {...} }` with kind one of `comparison`, `monitor`, `extraction`, `audit`, `resolution`; unknown keys/kinds and mode conflicts (positional question, `--requirements*`, `--caller-request*`, plain-mode controls) reject with `VALIDATION_ERROR` BEFORE any runtime construction. Each kind forwards to its reviewed lane callable through the same runtime selection, owned SIGINT (exit 130, including a blocked stdin read), judge consent and one-basis redaction as requirements mode; the delivered envelope is kind-tagged with `resultSha256` over the UTF-8 bytes of `JSON.stringify` of the delivered redacted object excluding its own digest field (comparison engine results also carry an independent digest), and evidence display digests are computed against the delivered content (the shared projector no longer records display hashes before the final redaction can act). `monitor` runs one explicit tick against a caller-owned `stateRoot` (no implicit store; late commits exit 2); `extraction` runs the closed release-manifest set (`Version:`/`License:` grammar, unverified claimed-URL attribution) with judgment routed only through the authorized runtime judge — a request can never carry its own judge, and no consent stays an honest partial; `audit` pins one full revision of an EXISTING local repository and materializes declared paths through bounded local Git object reads only (`ls-tree` mode screen refuses symlinks/submodules; no fetch, hooks or shell); `resolution` preserves exact correction binding and selects a value only when every material alternative is accounted for. Engine closed-evidence capability (private adapter declaration on deps, never a contract key): extraction and audit close a field's contrary coverage only while every declared source is retained byte-exact — no search is faked as successful, open-search semantics elsewhere are unchanged, and absent/refused declared sources block only the fields that name them.

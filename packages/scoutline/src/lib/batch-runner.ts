@@ -34,14 +34,17 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { rename as fsRename, rm as fsRemove, writeFile as fsWriteFile } from "node:fs/promises";
+import * as path from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statSync } from "node:fs";
+import { open as fsOpen, lstat as fsLstat, rename as fsRename, unlink as fsUnlink } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { ValidationError, getErrorExitCode } from "./errors.js";
 import { formatErrorOutput, formatSuccessOutput } from "./output.js";
 import type { OutputMode } from "./output.js";
 import { redactSecrets } from "./redact.js";
 import { runQuietlyWithSuppressedConsole } from "../node-command-invocation-adapter.js";
-import { compileInput } from "./batch-manifest.js";
-import type { AllowedBatchCommand, BatchManifest, BatchOperation } from "./batch-manifest.js";
+import { compileInput, createBatchStageDirectory, getBatchVerifiedOutputParent, recheckBatchOutputParent, removeBatchStageDirectory } from "./batch-manifest.js";
+import type { AllowedBatchCommand, BatchManifest, BatchOperation, BatchStageDirectory, VerifiedOutputParent } from "./batch-manifest.js";
 import type { BatchProviderAssignment } from "./batch-assign.js";
 import type { CommandInvocationAdapter } from "../command-invocation.js";
 import type { HandlerDependencies, ServingCapture } from "../index.js";
@@ -90,11 +93,13 @@ export interface BatchRunnerDeps {
   readonly outputMode: OutputMode;
   readonly now?: () => number;
   /**
-   * D9 per-op output write seam (temp file write). Defaults to the real
-   * `node:fs/promises` `writeFile`; tests inject doubles to observe or
-   * fail the write.
+   * D9 per-op output write seam. Receives the exclusively opened stage;
+   * tests may inject a double to observe or fail the write.
    */
-  readonly writeOutputFile?: (path: string, data: string) => Promise<void>;
+  readonly writeOutputFile?: (handle: FileHandle, data: string, path: string) => Promise<void>;
+  /** Test seam for an exclusively opened stage and its identity lookup. */
+  readonly openOutputFile?: typeof fsOpen;
+  readonly statOutputFile?: typeof fsLstat;
   /**
    * D9 per-op output rename seam (atomic land over the target).
    * Defaults to the real `node:fs/promises` `rename`.
@@ -245,44 +250,111 @@ function normalizeConcurrency(raw: number | undefined): number {
   return value;
 }
 
-/**
- * D9 post-success output write: captured stdout lands at `outputPath`
- * through write-temp-then-rename so a reader never observes a partial
- * file. The temp name keeps the op index (debuggability) plus a random
- * UUID suffix (review fix): a predictable `<target>.tmp-<index>` name
- * could collide with a CONCURRENT batch run holding the same index or
- * clobber a PRE-EXISTING file at that path — and the failure cleanup
- * would then remove a file this run never owned. With the unique
- * suffix the temp is exclusively owned by this attempt, so best-effort
- * cleanup can only ever remove a file this attempt created. A failed
- * write OR rename removes the temp file best-effort so nothing is left
- * behind. Returns the failure message on error — the caller records it
- * as `outputWriteError`; it NEVER propagates as a per-op failure.
- */
-async function writeCapturedOutput(
+/** Persist captured output through an exclusive, owned stage. */
+export async function writeBatchOutput(
   outputPath: string,
   data: string,
-  index: number,
-  deps: BatchRunnerDeps,
+  verified: VerifiedOutputParent | undefined,
+  deps: Partial<BatchRunnerDeps> = {},
+  forbiddenStages: ReadonlySet<string> = new Set(),
 ): Promise<string | undefined> {
-  const tempPath = `${outputPath}.tmp-${index}-${randomUUID()}`;
+  let parentFd: number | undefined;
+  let stageDirectory: BatchStageDirectory | undefined;
+  let stagePath: string | undefined;
+  let stageIdentity: { dev: bigint; ino: bigint } | undefined;
+  let stageHandle: FileHandle | undefined;
+  let stageOwned = false;
+  const assertParentSafe = (): void => {
+    if (parentFd === undefined || verified === undefined) return;
+    recheckBatchOutputParent(parentFd, verified);
+    const anchored = statSync(`/proc/self/fd/${parentFd}`, { bigint: true });
+    if (anchored.dev !== verified.dev || anchored.ino !== verified.ino) throw new Error("verified output directory handle changed");
+  };
+  const assertStageDirectorySafe = (): void => {
+    if (stageDirectory === undefined) return;
+    const st = fstatSync(stageDirectory.fd, { bigint: true });
+    const entry = lstatSync(stageDirectory.path, { bigint: true });
+    if (!st.isDirectory() || st.dev !== stageDirectory.dev || st.ino !== stageDirectory.ino ||
+        st.uid !== BigInt(process.geteuid!()) || (st.mode & 0o777n) !== 0o700n ||
+        entry.dev !== st.dev || entry.ino !== st.ino) throw new Error("private output stage directory changed");
+  };
   try {
-    const writeFile = deps.writeOutputFile ?? fsWriteFile;
-    const renameFile = deps.renameOutputFile ?? fsRename;
-    await writeFile(tempPath, data);
-    await renameFile(tempPath, outputPath);
+    let parent = path.dirname(outputPath);
+    let target = outputPath;
+    if (verified !== undefined) {
+      const physical = realpathSync.native(parent);
+      parentFd = openSync(physical, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      assertParentSafe();
+      parent = `/proc/self/fd/${parentFd}`;
+      target = `${parent}/${path.basename(outputPath)}`;
+      if (verified.kind === "ext4") {
+        stageDirectory = createBatchStageDirectory(parentFd, verified, forbiddenStages);
+      }
+    }
+    const separator = parent.endsWith(path.sep) || (path.sep === "\\" && parent.endsWith("/")) ? "" : path.sep;
+    let staged = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const stageName = stageDirectory === undefined ? `.scoutline-stage-${randomUUID()}` : "stage";
+      if (stageDirectory === undefined && (stageName.toLowerCase() === path.basename(outputPath).toLowerCase() || forbiddenStages.has(stageName.toLowerCase()))) continue;
+      stagePath = stageDirectory === undefined ? `${parent}${separator}${stageName}` : `/proc/self/fd/${stageDirectory.fd}/${stageName}`;
+      try {
+        const handle = await (deps.openOutputFile ?? fsOpen)(stagePath, "wx", 0o666);
+        stageHandle = handle;
+        stageOwned = true;
+        const st = await handle.stat({ bigint: true });
+        stageIdentity = { dev: st.dev, ino: st.ino };
+        if (st.ino === 0n || (verified?.kind === "vfat" && (st.mode & 0o022n) !== 0n)) throw new Error("cannot safely identify or protect output stage");
+        if (deps.writeOutputFile !== undefined) await deps.writeOutputFile(handle, data, stagePath);
+        else await handle.writeFile(data);
+        staged = true;
+        break;
+      } catch (error) {
+        if (!stageOwned && stageDirectory === undefined && (error as NodeJS.ErrnoException).code === "EEXIST") continue;
+        throw error;
+      }
+    }
+    if (!staged || stagePath === undefined) throw new Error("cannot reserve a unique output stage");
+    if (stageIdentity === undefined) throw new Error("cannot identify output stage");
+    assertParentSafe();
+    assertStageDirectorySafe();
+    const current = await (deps.statOutputFile ?? fsLstat)(stagePath, { bigint: true });
+    if (current.dev !== stageIdentity.dev || current.ino !== stageIdentity.ino || current.ino === 0n) throw new Error("output stage identity changed");
+    await (deps.renameOutputFile ?? fsRename)(stagePath, target);
+    stageOwned = false;
+    await stageHandle!.close();
+    stageHandle = undefined;
+    if (stageDirectory !== undefined) {
+      assertParentSafe();
+      const finished = stageDirectory;
+      stageDirectory = undefined;
+      removeBatchStageDirectory(finished);
+    }
     return undefined;
   } catch (error) {
-    // Best-effort cleanup: a failed write or rename must never leave
-    // the temp file behind.
-    const removeFile = deps.removeOutputFile ?? ((p: string) => fsRemove(p, { force: true }));
-    try {
-      await removeFile(tempPath);
-    } catch {
-      // The recorded write error is the actionable signal; a failed
-      // cleanup of an already-failed write stays silent.
+    let message = error instanceof Error ? error.message : String(error);
+    if (stageOwned && stagePath !== undefined) {
+      try {
+        assertParentSafe();
+        assertStageDirectorySafe();
+        if (stageIdentity === undefined) throw new Error("output stage identity unavailable");
+        const st = await (deps.statOutputFile ?? fsLstat)(stagePath, { bigint: true });
+        if (st.dev !== stageIdentity.dev || st.ino !== stageIdentity.ino || st.ino === 0n) throw new Error("output stage identity changed");
+        await (deps.removeOutputFile ?? fsUnlink)(stagePath);
+      } catch { message += "; output stage could not be safely removed; inspect the destination directory"; }
     }
-    return error instanceof Error ? error.message : String(error);
+    if (stageDirectory !== undefined) {
+      try {
+        assertParentSafe();
+        const abandoned = stageDirectory;
+        stageDirectory = undefined;
+        removeBatchStageDirectory(abandoned);
+      } catch { message += "; private stage directory could not be safely removed"; }
+    }
+    return message;
+  } finally {
+    if (stageHandle !== undefined) try { await stageHandle.close(); } catch { /* output result was already determined */ }
+    if (stageDirectory !== undefined) try { closeSync(stageDirectory.fd); } catch { /* leave unverified directory alone */ }
+    if (parentFd !== undefined) try { closeSync(parentFd); } catch { /* output result was already determined */ }
   }
 }
 
@@ -414,6 +486,7 @@ export async function runBatch(
     return runDryRun(manifest, assignments, concurrency, deps, now);
   }
   const secrets = deps.handlerDeps.secrets ?? [];
+  const forbiddenStages = new Set(manifest.operations.flatMap((op) => op.output === undefined ? [] : [path.basename(op.output).toLowerCase()]));
   const total = manifest.operations.length;
   const records: BatchRunRecord[] = new Array<BatchRunRecord>(total);
   let nextIndex = 0;
@@ -494,7 +567,7 @@ export async function runBatch(
       if (stdoutText.length === 0) {
         outputWriteError = "operation emitted no stdout; no output file written";
       } else {
-        outputWriteError = await writeCapturedOutput(op.output, stdoutText, index, deps);
+        outputWriteError = await writeBatchOutput(op.output, stdoutText, getBatchVerifiedOutputParent(op), deps, forbiddenStages);
       }
     }
 

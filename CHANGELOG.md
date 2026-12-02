@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-03
+
 ### Batch destination case collisions (#384)
 
 - Real batch and vision batch runs check potentially case-equivalent ASCII

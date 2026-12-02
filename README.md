@@ -38,9 +38,9 @@ Code Mode interfaces render property names, JSON enum literals and draft-07 tupl
 ```bash
 export Z_AI_API_KEY="your-api-key"
 
-npx scoutline@0.20.0 --help
-npx scoutline@0.20.0 search "React 19 new features" --count 5
-npx scoutline@0.20.0 vision analyze ./screenshot.png "What errors do you see?"
+npx scoutline --help
+npx scoutline search "React 19 new features" --count 5
+npx scoutline vision analyze ./screenshot.png "What errors do you see?"
 ```
 
 Get your Z.AI API key at: https://z.ai/manage-apikey/apikey-list
@@ -75,17 +75,17 @@ environment override reports health without verifying the stored key;
 
 ```bash
 export MINIMAX_API_KEY="your-minimax-key"
-npx scoutline@0.20.0 --provider minimax search "latest LLM benchmarks"
+npx scoutline --provider minimax search "latest LLM benchmarks"
 ```
 
 ### Using Tavily (Search, Reader, Crawl, Map, Research)
 
 ```bash
 export TAVILY_API_KEY="your-tavily-key"
-npx scoutline@0.20.0 --provider tavily search "AI funding rounds" --topic news
-npx scoutline@0.20.0 --provider tavily read https://example.com/
-npx scoutline@0.20.0 --provider tavily crawl https://docs.example.com --depth 2
-npx scoutline@0.20.0 --provider tavily research "Compare React vs Svelte for production"
+npx scoutline --provider tavily search "AI funding rounds" --topic news
+npx scoutline --provider tavily read https://example.com/
+npx scoutline --provider tavily crawl https://docs.example.com --depth 2
+npx scoutline --provider tavily research "Compare React vs Svelte for production"
 ```
 
 Get your Tavily API key at: https://app.tavily.com
@@ -94,9 +94,9 @@ Get your Tavily API key at: https://app.tavily.com
 
 ```bash
 export EXA_API_KEY="your-exa-key"
-npx scoutline@0.20.0 --provider exa search "latest AI research" --topic news
-npx scoutline@0.20.0 --provider exa read https://example.com/
-npx scoutline@0.20.0 --provider exa research "Compare Rust async runtimes"
+npx scoutline --provider exa search "latest AI research" --topic news
+npx scoutline --provider exa read https://example.com/
+npx scoutline --provider exa research "Compare Rust async runtimes"
 ```
 
 Get your Exa API key at: https://dashboard.exa.ai
@@ -105,9 +105,9 @@ Get your Exa API key at: https://dashboard.exa.ai
 
 ```bash
 export BRAVE_SEARCH_API_KEY="your-brave-key"
-npx scoutline@0.20.0 --provider brave search "AI policy news" --topic news
-npx scoutline@0.20.0 --provider brave search "rust async" --type video
-npx scoutline@0.20.0 --provider brave search "large context topic" --content-size high
+npx scoutline --provider brave search "AI policy news" --topic news
+npx scoutline --provider brave search "rust async" --type video
+npx scoutline --provider brave search "large context topic" --content-size high
 ```
 
 Brave is the only Provider that supports `--type video`. `--content-size high`
@@ -119,10 +119,10 @@ a pure free tier to $5 monthly metered credits.
 
 ```bash
 export FIRECRAWL_API_KEY="your-firecrawl-key"
-npx scoutline@0.20.0 --provider firecrawl search "AI funding rounds" --content-size high
-npx scoutline@0.20.0 --provider firecrawl read https://example.com/
-npx scoutline@0.20.0 --provider firecrawl crawl https://docs.example.com --limit 10
-npx scoutline@0.20.0 --provider firecrawl map https://example.com/
+npx scoutline --provider firecrawl search "AI funding rounds" --content-size high
+npx scoutline --provider firecrawl read https://example.com/
+npx scoutline --provider firecrawl crawl https://docs.example.com --limit 10
+npx scoutline --provider firecrawl map https://example.com/
 ```
 
 Get your Firecrawl API key at: https://www.firecrawl.dev/signin
@@ -130,15 +130,15 @@ Get your Firecrawl API key at: https://www.firecrawl.dev/signin
 Firecrawl is credit-based. `--content-size high` on search returns richer
 (markdown) summaries at +1 credit/result. Crawl is asynchronous and resumes
 after Ctrl-C with no double-charge (state-file resume + reclaim-on-miss).
-`--provider firecrawl research` is not supported (`UNSUPPORTED_CAPABILITY`).
+`--provider firecrawl research` is not supported by Firecrawl; with fallback enabled it reroutes to the next eligible configured research provider (stderr notice), and `--no-fallback` restores `UNSUPPORTED_CAPABILITY`.
 
 ### Using Parallel AI (Search, Reader, Research)
 
 ```bash
 export PARALLEL_API_KEY="your-parallel-key"
-npx scoutline@0.20.0 --provider parallel search "AI funding rounds" --topic news
-npx scoutline@0.20.0 --provider parallel read https://example.com/
-npx scoutline@0.20.0 --provider parallel research "Compare React vs Svelte for production"
+npx scoutline --provider parallel search "AI funding rounds" --topic news
+npx scoutline --provider parallel read https://example.com/
+npx scoutline --provider parallel research "Compare React vs Svelte for production"
 ```
 
 Get your Parallel AI API key at: https://api.parallel.ai
@@ -147,8 +147,8 @@ Get your Parallel AI API key at: https://api.parallel.ai
 
 ```bash
 export PERPLEXITY_API_KEY="your-perplexity-key"
-npx scoutline@0.20.0 --provider perplexity search "latest AI research" --topic news
-npx scoutline@0.20.0 --provider perplexity research "Compare Rust async runtimes"
+npx scoutline --provider perplexity search "latest AI research" --topic news
+npx scoutline --provider perplexity research "Compare Rust async runtimes"
 ```
 
 Get your Perplexity API key at: https://www.perplexity.ai/settings/api
@@ -157,16 +157,17 @@ Get your Perplexity API key at: https://www.perplexity.ai/settings/api
 
 ```bash
 export JINA_API_KEY="your-jina-key"  # optional — keyless supported
-npx scoutline@0.20.0 --provider jina search "AI policy news" --topic news
-npx scoutline@0.20.0 --provider jina read https://example.com/
-npx scoutline@0.20.0 --provider jina research "State of carbon capture 2025"
+npx scoutline --provider jina search "AI policy news" --topic news
+npx scoutline --provider jina read https://example.com/
+npx scoutline --provider jina research "State of carbon capture 2025"
 ```
 
 Get your Jina AI API key at: https://jina.ai/api-dashboard/
 
-Jina AI supports keyless access (no API key required). Setting `JINA_API_KEY`
-enables higher rate limits. The init wizard omits Jina when no key is
-entered — keyless still works without any wizard configuration.
+Jina AI's Reader is keyless (no API key required). Search, Research, Quota,
+and Diagnostics require `JINA_API_KEY` — which also raises Reader rate limits.
+The init wizard omits Jina when no key is entered; keyless Reader still works
+without any wizard configuration.
 
 Deep-search streams can legitimately run for minutes; the client budget
 defaults to 120 seconds. Raise it with `JINA_DEEPSEARCH_TIMEOUT`
@@ -176,9 +177,9 @@ defaults to 120 seconds. Raise it with `JINA_DEEPSEARCH_TIMEOUT`
 
 ```bash
 export YDC_API_KEY="your-you-key"  # YOU_API_KEY also accepted
-npx scoutline@0.20.0 --provider you search "AI policy news" --topic news
-npx scoutline@0.20.0 --provider you read https://example.com/
-npx scoutline@0.20.0 --provider you research "State of carbon capture 2025"
+npx scoutline --provider you search "AI policy news" --topic news
+npx scoutline --provider you read https://example.com/
+npx scoutline --provider you research "State of carbon capture 2025"
 ```
 
 Get your You.com API key at: https://you.com/api
@@ -324,7 +325,7 @@ Sub-query planning precedence: explicit pipes (the `--merge` grammar) > `--conte
 
 ## Saved Artifacts (`--save` + `history`)
 
-Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `investigate`, `repo`, `vision`) can save its result as a durable, clean report — content plus a request id, nothing else — while stdout stays exactly what it would be without the flag:
+Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `investigate`, `science`, `repo`, `vision`) can save its result as a durable, clean report — content plus a request id, nothing else — while stdout stays exactly what it would be without the flag:
 
 ```bash
 scoutline search "rust vs go" --save ~/report.json          # master copy + export copy
@@ -407,8 +408,8 @@ file writes, but vision `--out` still creates a missing directory.
 On VFAT, real runs reject trailing-dot aliases using the mount's case mode.
 
 `scoutline vision batch` runs many media inputs through the same runner: a
-single-directory glob (`.jpg .jpeg .png .webp .mp4 .mov .m4v .avi .webm
-.wmv`; the extension infers `video` vs `analyze`) or a one-vision-op
+single-directory glob (`.jpg .jpeg .png .webp .pdf .mp4 .mov .m4v .avi .webm
+.wmv`; the extension infers `video`, `extract-text` (`.pdf`), or `analyze`) or a one-vision-op
 manifest, `{filename}`/`{filepath}` prompt substitution, sanitized per-input
 result files plus `summary.json` under `--out` (required for more than one
 input; the directory is created if missing), and distribution across
@@ -423,13 +424,17 @@ scoutline history recall "rust async"              # offline re-find over record
 scoutline history recall "rust" --capability search --limit 5
 scoutline history recall "state of ai" --as-of 2026-08-01   # what the journal knew then
 scoutline history note --capability search "decided on tavily for finance"  # explicit entry
+scoutline history note --capability search "chose Postgres" \
+  --url https://example.com/report --title "Q3 report" --tags database,decision
 scoutline history export                            # markdown dossier, provenance-cited
 scoutline history list --kind journal               # journal entries only; --repeats shows markers
 scoutline history clear                             # clears journal entries only
 scoutline history clear --all                       # also wipes --save artifacts + masters
 ```
 
-**Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as search: live runs record full skeleton entries, cache-warm re-asks record the tiny repeat markers.
+`history note` also accepts repeatable evidence pairs (`--url <url> [--title <title>]`) and `--tags a,b` to attach provenance and tags to the explicit entry.
+
+**Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science`/`investigate` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as search: live runs record full skeleton entries, cache-warm re-asks record the tiny repeat markers.
 
 ### Process Isolation (`--isolated`)
 
@@ -474,15 +479,19 @@ Code Mode `code run` and `code eval` return `CODE_EXECUTION_ERROR` with exit 1 f
 
 In `.ts` files, code valid as JavaScript keeps JavaScript semantics. Code requiring type erasure must parse with Node's TypeScript parser; combinations it rejects, such as type annotations with legacy octal literals or `with`, are unsupported.
 
+`scoutline code prompt` prints the guest prompt template. `--timeout <ms>` sets the execution budget for `code run` and `code eval` (default 30000; maximum 2147483647).
+
 ### Search Controls
 
-`--topic <general|news|finance>` is accepted by all providers. Tavily passes it natively; Z.AI, MiniMax, Bocha AI, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, and DeepSeek append a keyword to the query; Exa maps it to a category; Firecrawl maps `news` to a news source type; Brave routes `news` to a dedicated news endpoint; SearchApi.io routes `news` to the `google_news` engine; Kagi routes `news` natively to its enrich/news endpoint and appends a keyword for `finance`.
+`--topic <general|news|finance>` is accepted by every provider except Firecrawl, which rejects `finance` with `UNSUPPORTED_OPTION`. Tavily passes it natively; Z.AI, MiniMax, Bocha AI, Parallel AI, Perplexity, Jina AI, You.com, Linkup, Spider.cloud, and DeepSeek append a keyword to the query; Exa maps it to a category; Firecrawl maps `news` to a news source type; Brave routes `news` to a dedicated news endpoint; SearchApi.io routes `news` to the `google_news` engine; Kagi routes `news` natively to its enrich/news endpoint and appends a keyword for `finance`.
 
 `--type <video>` is Brave-only (mutually exclusive with `--topic`).
 
 `--domain` and `--recency` are honored by Z.AI, Tavily, Exa, Brave, Firecrawl, Parallel AI, Perplexity, and You.com (Brave maps `--domain` → `site:`, `--recency` → `freshness`; Parallel forwards both through `advanced_settings`; Perplexity forwards both as native search filters). Jina honors `--domain` (`X-Site`) but not `--recency`; Linkup honors both (`includeDomains`, `fromDate` date window); Spider.cloud honors both (`whitelist`, Google-style `tbs` filter). `--location` is honored by Z.AI, Brave (`country`), Parallel AI (`us` only), Jina (`gl`), You.com (`country`), Linkup (locale keyword appended to the query), and Spider.cloud (`country_code`); MiniMax rejects these controls. SearchApi.io honors `--domain` (a `site:` operator appended to the query), `--recency` (`time_period`), and `--location` (`gl`), and routes `--topic news` to the `google_news` engine (every other topic stays on the default `google` engine — no keyword appendage). Bocha AI honors `--domain` (`site:` prefix) and `--recency` (`freshness`) but rejects `--location`; Kagi honors `--domain` (`site:` prefix) but rejects `--recency` and `--location`. DeepSeek honors `--domain` (`site:` prefix) and `--recency` (`after:` UTC date) and rejects `--location`.
 
-`--content-size` is a deliberate per-provider overload: `high` maps to Z.AI `content_size`, Tavily `search_depth=advanced`, Brave's LLM Context endpoint (extracted passages joined into summaries), and Parallel AI's per-result excerpt budget; Exa accepts it; You.com maps it to an extraction mode (`full_page`/`highlights`); Firecrawl returns scraped markdown summaries (+1 credit/result); Linkup maps it to a `depth` search parameter (`high` -> `deep`); Spider.cloud pins the markdown `return_format` (the canonical payload is the observation); Bocha AI always pins a `summary: true` body flag (AI summaries in place of plain snippets); MiniMax, Jina, SearchApi.io, Kagi, and DeepSeek reject it (`UNSUPPORTED_OPTION`).
+`--content-size` is a deliberate per-provider overload: `high` maps to Z.AI `content_size`, Tavily `search_depth=advanced`, Brave's LLM Context endpoint (extracted passages joined into summaries), and Parallel AI's per-result excerpt budget; Exa accepts it; Perplexity maps it to `search_context_size` (`high`→`high`, `medium`→`medium`); You.com maps it to an extraction mode (`full_page`/`highlights`); Firecrawl returns scraped markdown summaries (+1 credit/result); Linkup maps it to a `depth` search parameter (`high` -> `deep`); Spider.cloud pins the markdown `return_format` (the canonical payload is the observation); Bocha AI always pins a `summary: true` body flag (AI summaries in place of plain snippets); MiniMax, Jina, SearchApi.io, Kagi, and DeepSeek reject it (`UNSUPPORTED_OPTION`).
+
+`--fields <a,b,c>` filters each JSON result object to an allowlist: only the named keys are emitted (for example `title,url`). It is applied after merge/fusion.
 
 ## Science
 
@@ -503,7 +512,9 @@ scoutline science get 10.1038/nature12373
 the supplier wire supports them. `science get <identifier>` fetches one
 work by bare DOI, numeric PMID, or arXiv id. Both consult a 24h local
 response cache keyed per supplier and request; `--no-cache` bypasses the
-cache for one invocation. Transient failures (timeouts, network errors,
+cache for one invocation. `science` is save-capable: `--save`,
+`--save-format`, and `--save-force` work exactly as for the other
+provider-backed commands. Transient failures (timeouts, network errors,
 5xx) retry once with jittered backoff that honors a supplier-sent
 `Retry-After` / `X-RateLimit-Retry-After` / `X-RateLimit-Reset`
 hint as a floor (capped at 8s);
@@ -541,16 +552,20 @@ scoutline cache --help        # Local cache inspection, clearing, and pruning
 # Evidentiary Direct Retrieval (no AI credentials required)
 scoutline fetch https://api.github.com/repos/nodejs/node --md5
 scoutline fetch https://example.com/api -X POST --data @payload.json -H "Content-Type: application/json"
+scoutline fetch https://example.com/api --method POST --header "Content-Type: application/json" --data @payload.json
+scoutline fetch https://example.com/page --raw -A "my-agent/1.0"   # raw body, custom User-Agent
 scoutline fetch https://example.com/doc.pdf --pdf text --out extracted.txt
 
 # Temporal Archival (Wayback Machine)
 scoutline archive cdx https://example.com/ --from 20200101 --limit 5
+scoutline archive cdx https://example.com/ --status 200 --limit 5   # filter by HTTP status
 scoutline archive get https://example.com/ --at 20210601000000 --raw
 scoutline archive diff https://example.com/docs --since 30d   # snapshot vs live sections
 
 # Page Monitoring (keyless, cron-friendly)
 scoutline watch add https://example.com/changelog --name example-changelog
 scoutline watch run example-changelog     # exit 0/1/2 — see table below
+scoutline watch run example-changelog --timeout 60000   # per-tick live-fetch timeout (default 30000 ms)
 scoutline watch run --all                 # worst result wins (2 > 1 > 0)
 scoutline watch feed example-changelog --format rss
 scoutline watch remove example-changelog --purge
@@ -586,11 +601,12 @@ scoutline read https://example.com/long-article --max-chars 2000
 scoutline --provider tavily read https://example.com/
 
 # Crawl
-scoutline crawl https://docs.example.com --depth 2 --limit 20
-scoutline crawl https://example.com --select-paths "/api/.*,/guide/.*"
+scoutline crawl https://docs.example.com --depth 2 --breadth 10 --limit 20
+scoutline crawl https://example.com --select-paths "/api/.*,/guide/.*" --exclude-paths "/blog/.*"
+scoutline crawl https://docs.example.com --instructions "API reference pages only"
 
 # Map
-scoutline map https://docs.example.com --depth 2
+scoutline map https://docs.example.com --depth 2 --breadth 10
 
 # Research (credit-intensive — 4-250 credits per request)
 scoutline research "Compare React vs Svelte for enterprise apps"
@@ -625,6 +641,7 @@ Default output is **data-only JSON** for token efficiency. Use `--output-format`
 | `compact` | Condensed text (varies per command) |
 | `markdown` | Formatted text for human reading |
 | `refs` | Citation-style URLs only |
+| `tty` | Terminal presentation (auto-selected on a TTY; also selectable via `-O tty`) |
 
 The CLI waits without a deadline for pending output to drain. A consumer that stays open without reading can therefore hold the process open.
 
@@ -662,6 +679,7 @@ When a command fails, Scoutline writes a JSON error envelope to stderr (data-onl
 | `VALIDATION_ERROR` | Invalid command-line input |
 | `TIMEOUT_ERROR` | Request timed out |
 | `NETWORK_ERROR` | Network connectivity failure |
+| `USER_CANCELLED` | Explicit interruption (exit 130); the interrupted operation may still carry a reference |
 | `UNKNOWN_ERROR` | Generic catch-all for unclassified errors (plain `Error` instances, unknown values passed through `formatErrorOutput`) |
 | `FILE_ERROR` | File or media I/O error |
 

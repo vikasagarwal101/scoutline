@@ -78,13 +78,13 @@ without constructing the Adapter.
 
 ### MiniMax direct transport
 
-The MiniMax Adapter uses a direct HTTP transport for Search, Vision, and
-Quota. The transport implementation lives in
-`src/providers/minimax/coding-plan-client.ts`. Quota probes a narrow
-Adapter-local endpoint (`<baseUrl>/v1/api/openplatform/coding_plan/remains`)
-to report plan usage. The earlier `mmx-cli/sdk` dependency was removed in
-0.6.0 — the direct transport requires no SDK and is the sole runtime path
-for every MiniMax capability.
+The MiniMax Adapter uses a direct HTTP transport for Search and Vision in
+`src/providers/minimax/coding-plan-client.ts` and for Quota in
+`src/providers/minimax/quota-client.ts`. Quota probes a narrow Adapter-local
+endpoint (`<baseUrl>/v1/api/openplatform/coding_plan/remains`) to report
+plan usage. The earlier `mmx-cli/sdk` runtime call path was removed in 0.6.0
+(the package remains a devDependency for envelope-parity tests) — the direct
+transport is the sole runtime path for every MiniMax capability.
 
 ## Shared Capabilities
 
@@ -206,9 +206,12 @@ the same provider-partitioned cache keys. Arm results are merged by
 canonical URL identity (scheme/host lowercased, default ports,
 fragments, trailing slashes, `utm_*`/`fbclid` stripped — identity only;
 the emitted URL, title, and summary stay the first arm's originals),
-ranked by occurrence count across all arms with arm-order tiebreak, and
-sliced to `--count` after the merge; each result carries an additive
-`mergedFrom` provenance list. An arm that rejects a search control drops
+ranked by the configured fusion mode (`SCOUTLINE_FUSION` / config `fusion`,
+default `rrf`: fused reciprocal-rank score with occurrence count then best
+rank as tiebreaks; `occurrence` ranks by occurrence count then best rank),
+and near-duplicate titles (Jaccard >= 0.80) are clustered as well as
+URL-identical rows, sliced to `--count` after the merge; each result carries
+an additive `mergedFrom` provenance list. An arm that rejects a search control drops
 with a stderr notice naming the control; as long as one arm succeeds the
 invocation exits 0 with the merged output. N arms = N billable calls,
 stated in `config set fanout` and `--help`; the default is off. The
@@ -243,8 +246,12 @@ size limit, existence, and conversion.
 | Z.AI | JPG, JPEG, PNG | 5 MiB |
 | MiniMax | JPG, JPEG, PNG, WebP | 50 MiB |
 
-Vision results never use the response cache. Shared execution owns the retry
-policy; each Vision attempt is uncached and uncacheable.
+Vision analyze-family results never use the shared response cache: shared
+execution owns the retry policy, and each analyze attempt is uncached and
+uncacheable. Exception: `extract-text`'s GLM-OCR arm is adapter-side
+content-hash cached for 24 h
+(`v2.vision-ocr-layout-parsing.zai.<credential-hash>.<request-hash>.json`;
+see the capability matrix).
 
 ### Quota
 
@@ -353,10 +360,12 @@ focus-gated sections (`tree`/`docs`/`entryPoints`/`files`), an always-present
 Key boundaries:
 
 - **Selection happens before configuration.** Descriptor metadata is the
-  support truth. MiniMax does not advertise `repository-exploration`; an
-  explicit or environment-selected MiniMax returns `UNSUPPORTED_CAPABILITY`
-  before `descriptor.isConfigured`, `descriptor.create`, credential
-  resolution for use, cache identity, or transport construction.
+  support truth. MiniMax does not advertise `repository-exploration`; under
+  `--no-fallback` an explicit or environment-selected MiniMax returns
+  `UNSUPPORTED_CAPABILITY` before `descriptor.isConfigured`,
+  `descriptor.create`, credential resolution for use, cache identity, or
+  transport construction. With fallback on (the default) MiniMax is skipped
+  with a stderr notice and the next eligible Provider (normally Z.AI) serves.
 - **Descriptor/Adapter agreement is mandatory.** The Z.AI descriptor
   advertises `repository-exploration` and the created Adapter supplies
   `adapter.repository`; the MiniMax descriptor advertises neither and the
@@ -478,12 +487,13 @@ read argv + global flags
 Key boundaries:
 
 - **Selection happens before configuration.** Descriptor metadata is the
-  support truth. Nine Providers advertise `reader` (Z.AI, Tavily, Exa,
-  Firecrawl, Parallel, Jina, You.com, Linkup, Spider.cloud); MiniMax,
-  Brave, and Perplexity do not, and
-  an explicit or environment-selected non-supplier returns
-  `UNSUPPORTED_CAPABILITY` before
-  `descriptor.isConfigured`, `descriptor.create`, credential resolution
+  support truth. Ten Providers advertise `reader` (Z.AI, Tavily, Exa,
+  Firecrawl, Parallel, Jina, You.com, Linkup, Spider.cloud, and DeepSeek);
+  MiniMax, Brave, Perplexity, Bocha, SearchApi, and Kagi do not. With
+  fallback on (the default) a non-supplier is skipped with a stderr notice
+  and the next eligible Provider serves; an explicit or environment-selected
+  non-supplier returns `UNSUPPORTED_CAPABILITY` only under `--no-fallback`,
+  before `descriptor.isConfigured`, `descriptor.create`, credential resolution
   for use, cache identity, or transport construction. The Tavily, Exa,
   Firecrawl, and Parallel Adapters
   reject the Z.AI-only options (`--with-links`, `--no-gfm`,
@@ -833,9 +843,10 @@ key, a wire request, or the artifacts log's `args` allow-list.
   `--max-chars` at parse time with `UNSUPPORTED_OPTION` — `vision`,
   `map`, `batch`, `tools`, `tool`, `call`, `doctor`, `quota`, `code`,
   `cache`, `usage`, `history`, `init`, `config`, `fetch`, `archive`,
-  and `repo tree` (the former accept-and-drop). The seven ladder
-  surfaces are `search`, `read`, `crawl`, `research`, `repo search`,
-  `repo read`, `repo brief`. Batch manifests carry per-op `maxChars`
+  and `watch` (the former accept-and-drop); `repo tree` rejects downstream
+  in repo handling. The nine ladder surfaces are
+  `search`, `read`, `crawl`, `research`, `repo search`, `repo read`,
+  `repo brief`, `science`, and `investigate`. Batch manifests carry per-op `maxChars`
   onto the read/crawl/research/repo search/read/brief ops at the op
   level; the batch envelope itself is never budgeted.
 
@@ -893,8 +904,9 @@ journal-cold-but-cache-warm hit (no prior full entry with that cacheKey)
 writes the full entry once. The log is strictly append-only — no entry
 is ever rewritten (an in-place counter bump was explicitly rejected).
 
-Switches: per-call `--no-journal` (accepted on exactly the three
-journalable commands, `UNSUPPORTED_OPTION` everywhere else) and
+Switches: per-call `--no-journal` (accepted on exactly the journalable
+commands — `search`, `read`, `research`, `science`, and `investigate`;
+`UNSUPPORTED_OPTION` everywhere else) and
 top-level config `"journal": false` (the `fanout` idiom inverted —
 absent means ON). Disclosure is one `scoutline init` confirm (default
 enabled); the wizard, `config set/unset journal`, and the runtime all

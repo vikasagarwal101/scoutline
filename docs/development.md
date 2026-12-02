@@ -2,7 +2,7 @@
 
 The publishable package is `packages/scoutline`. Run package commands from that directory.
 
-Development requires Node.js 22 or later.
+Development requires Node.js 24 or later.
 
 ## Setup
 
@@ -45,7 +45,7 @@ fixture, the affected success tests report explicit skips.
 | Offline | Every test except the smoke and live files. No credentials. |
 | Smoke | Only `cli-smoke.test.js` (executable spawn + CLI parsing). |
 | Live | Both opt-in live files (`mcp-live.test.js`, `provider-live.test.js`). Unconfigured Providers may skip. |
-| Live-release | Only `provider-live.test.js`. Both `Z_AI_API_KEY` and `MINIMAX_API_KEY` required; any skip fails. |
+| Live-release | Only `provider-live.test.js`. Both `Z_AI_API_KEY` and `MINIMAX_API_KEY` required (the runner preflight exits 2 if either is missing); fail-on-skip enforcement is gated on `SCOUTLINE_LIVE_MODE=release`, which `test:live:release` does not set. |
 
 ## Test Layout
 
@@ -95,38 +95,37 @@ fixture, the affected success tests report explicit skips.
 5. Keep Provider field names, response shapes, and media rules inside the matching Adapter. Commands consume Capability interfaces only.
 6. Repository exploration is a Provider Capability. Participation in selection follows descriptor metadata: only the Z.AI descriptor advertises `repository-exploration`; the others do not. Provider fallback is **always-on by default** (0.11.0+): selecting any non-supplier emits a stderr notice and silently reroutes to Z.AI. The preflight still runs capability metadata → configuration → adapter handle on the effective provider in order, so the strict ordering is preserved. **Do not add an additional implicit fallback path beyond the executor** — `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`) is the documented opt-out that restores the previous `UNSUPPORTED_CAPABILITY` behavior under the same preflight.
 7. Repository results are schema-version-1 structured values (`{schemaVersion, repository, ...}`). The breaking migration from v0.2 raw strings and the depth-dependent raw Tree shape is intentional. Any new repo subcommand must use the same contract; raw Provider grammar stays inside the Z.AI Adapter.
-8. Reader is a Provider Capability. Participation in selection follows descriptor metadata: Z.AI, Tavily, Exa, and Firecrawl advertise `reader`; MiniMax and Brave do not. Provider fallback is **always-on by default** (0.11.0+): selecting a non-supplier emits a stderr notice and silently reroutes to the next eligible Provider. The preflight still runs capability metadata → configuration → adapter handle on the effective provider in order. **Do not add an additional implicit fallback path beyond the executor** — `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`) is the documented opt-out that restores the previous `UNSUPPORTED_CAPABILITY` behavior under the same preflight. Reader has no Explorer module — projection lives in the thin `commands/read.ts` handler.
+8. Reader is a Provider Capability. Participation in selection follows descriptor metadata: Z.AI, Tavily, Exa, Firecrawl, Parallel AI, Jina AI, Linkup, You.com, Spider.cloud, and DeepSeek advertise `reader`; MiniMax, Brave, Perplexity, Bocha, SearchApi, and Kagi do not. Provider fallback is **always-on by default** (0.11.0+): selecting a non-supplier emits a stderr notice and silently reroutes to the next eligible Provider. The preflight still runs capability metadata → configuration → adapter handle on the effective provider in order. **Do not add an additional implicit fallback path beyond the executor** — `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`) is the documented opt-out that restores the previous `UNSUPPORTED_CAPABILITY` behavior under the same preflight. Reader has no Explorer module — projection lives in the thin `commands/read.ts` handler.
 9. Reader results are schema-version-1 structured values (`{schemaVersion, url, finalUrl, ...}`). The breaking migration from v0.2 raw content strings and bare extract arrays is intentional. The four `--extract` modes and their item shapes are unchanged from v0.2. `--full-envelope` is silently deprecated; `--max-chars` is a whole-envelope Output Budget on both shapes (extract reads trim field values only and report `originalItemCount`).
 10. Run `npm run build`, `npm run test:offline`, `npm run test:smoke`, and `npm pack --dry-run` before release. For P6 and P7 also run `env -u Z_AI_API_KEY -u ZAI_API_KEY -u MINIMAX_API_KEY npm run test:offline` to confirm the credential-clean matrix. Do not run live tests unless you have explicitly opted in.
 
 ## Package and Publication
 
-The package manifest declares `"files": ["bin", "dist"]` — tests, fixtures,
-local planning artifacts, and credential-shaped files are excluded from the
-tarball. `prepublishOnly` runs the full offline suite, so publishing without a
+The package manifest declares `"files": ["bin", "dist", "skills", "!dist/lib/lean-jev-adapter.*", "!dist/lib/lean-candidate-transport.*", "LICENSE-MPL-2.0", "src/lib/code-mode-interfaces.ts"]` — tests, fixtures, local planning artifacts, and credential-shaped files are excluded from the tarball. `prepublishOnly` runs the full offline suite, so publishing without a
 green offline build fails fast.
 
 `tests/package.test.js` verifies the pack contents, the root export, the
 `mmx-cli@1.0.16` pin, and a generated-tarball install. The install test uses
-`--offline --ignore-scripts` so it never contacts the npm registry: it relies
-on the surrounding `npm install` of the package itself having already
-populated the local cache.
+`--prefer-offline --ignore-scripts --no-audit --no-fund` so it never contacts
+the npm registry: npm cannot resolve a tarball dependency's tree from cache
+alone (`npm install <tgz> --offline` fails), so `--prefer-offline` serves every
+request from the cache.
 
-## Transitional SDK and Direct Replacement
+## MiniMax transport
 
-The initial MiniMax Adapter uses `mmx-cli/sdk` (pinned to exactly `1.0.16`)
-as a replaceable transport for Search and Vision. Only
-`src/providers/minimax/sdk-client.ts` imports the SDK directly. Quota uses a
-narrow Adapter-local transport against
-`<baseUrl>/v1/api/openplatform/coding_plan/remains` because the pinned SDK
-does not preserve an arbitrary configured quota host.
+The MiniMax Adapter uses a direct HTTP transport
+(`src/providers/minimax/coding-plan-client.ts`) that POSTs to the MiniMax
+Coding Plan endpoints; the transitional `mmx-cli/sdk` runtime dependency was
+removed from the Adapter's call path in 0.6.0. `mmx-cli` remains a
+devDependency pinned to exactly `1.0.16` so the live envelope-parity test can
+compare the direct transport against the legacy SDK. No source file imports
+`mmx-cli/sdk`; the former `src/providers/minimax/sdk-client.ts` was deleted
+when the Adapter moved to the direct transport (only the live envelope-parity
+test still loads the SDK).
 
-Replacing the SDK transport with a direct MiniMax endpoint implementation
-requires no change outside the MiniMax Adapter, its transport tests, the
-package manifest, the lockfile, and the documentation. The same Search,
-Vision, quota, diagnostics, media, error, and live conformance suite must
-pass before the SDK pin is removed. No release date is currently planned for
-this replacement.
+Quota uses a narrow Adapter-local transport
+(`src/providers/minimax/quota-client.ts`) against
+`<baseUrl>/v1/api/openplatform/coding_plan/remains`.
 
 See [RELEASING.md](../RELEASING.md) for the publish checklist and
 [CONTRIBUTING.md](../CONTRIBUTING.md) for repository contribution guidance.

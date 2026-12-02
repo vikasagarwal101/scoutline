@@ -22,9 +22,13 @@ export BRAVE_SEARCH_API_KEY="your-brave-key"
 scoutline doctor --provider brave
 ```
 
-Provider selection is never inferred from which credentials are present. An
-unconfigured effective Provider is a configuration failure (`exit 3`) for the
-default quota command and a diagnostic failure (`exit 1`) for `doctor`.
+With no pin, capability commands select among the configured, capable
+Providers (routing list first, then quota-aware ranking); only the
+observational `quota`/`doctor` paths never derive selection from credentials.
+`doctor` exits 1 when the effective Provider is unconfigured. Bare
+`scoutline quota` runs in all-providers mode and exits 3 only when no
+Provider is configured; in single-Provider mode (`--provider <id> quota`) an
+unconfigured effective Provider is a configuration failure (`exit 3`).
 
 Alternatively, run `scoutline init` to record API keys in
 `~/.scoutline/config.json` interactively. The wizard validates each key
@@ -37,16 +41,18 @@ config.json is corrupt
 ```
 
 `scoutline init` offers to back up the corrupt file and rewrite a fresh
-config. The backup is named `<config.json>.corrupt-<timestamp>.bak` and is
-never deleted by scoutline. Declining the repair exits without modifying
-the live file.
+config. It attempts `<config.json>.corrupt-<timestamp>.bak`; when the store
+cannot rename it, init asks before rewriting without a backup (the atomic
+write still preserves the previous bytes as `<config.json>.bak`). Declining
+the repair exits without modifying the live file.
 
 ```bash
 scoutline init   # offers backup + rewrite on a corrupt config
 ```
 
-Credential-free commands (`--help`, `--version`, `cache`, `<command> --help`)
-never read the config file, so a corrupt config never blocks help rendering.
+Bare `--help`, `--version`, and `cache` never read the config file;
+`<command> --help` reads it but tolerates a corrupt config, so a corrupt
+config never blocks help rendering.
 Credentialed commands (`search`, `read`, `vision`, `tools`, etc.) refuse
 with `CONFIGURATION_ERROR` exit 3 until the config is repaired.
 
@@ -89,9 +95,9 @@ Provider "minimax" does not support capability "reader"
 
 By default (0.11.0+) provider fallback handles this automatically:
 selecting MiniMax (explicitly or via `SCOUTLINE_PROVIDER`) for `read`
-emits a stderr notice and reroutes to the next eligible Provider
-(Z.AI, Tavily, Exa, or Firecrawl) that supplies the `reader`
-Capability. To restore the previous strict single-provider behavior,
+emits a stderr notice and reroutes to the next eligible Provider that
+supplies the `reader` Capability (e.g. Z.AI, Tavily, Exa, Firecrawl, Parallel
+AI, Jina AI, You.com, Linkup, Spider.cloud, or DeepSeek). To restore the previous strict single-provider behavior,
 opt out with `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`):
 
 ```bash
@@ -166,7 +172,7 @@ provider only, so the double-charge path is unreachable.
 ## Unsupported MiniMax Search Control
 
 ```
-Unsupported option "domain" for minimax.search
+Provider "minimax" does not support option "domain" for capability "search"
 ```
 
 MiniMax does not accept domain, recency, content-size, or location search
@@ -222,8 +228,9 @@ SCOUTLINE_LIVE_TESTS=1 node scripts/attest-minimax-vision.mjs --operation chart
 
 Replace `chart` with the operation you want to attest. The script
 evaluates the fixture semantics in memory and either commits a sanitized
-attestation (success) or sets the registry's `live` state to `fail`
-(failure). Run `npm run build` afterwards so the registry is recompiled
+attestation and flips `live` to `pass` (success) or reports the failure and
+leaves `live` at `pending` — set it to `fail` manually if the regression is
+permanent. Run `npm run build` afterwards so the registry is recompiled
 with the new state.
 
 No environment value can promote a mapping to supported on its own —
@@ -335,7 +342,8 @@ zero-content File, so a zero-excerpt Z.AI response is malformed.
 **after** caching, validation, `--count`, and `--max-summary`. It never
 invokes a model:
 
-- absent, zero, or negative → no budget;
+- absent → no budget; zero or negative → `VALIDATION_ERROR`
+  (`--max-chars must be a positive integer`);
 - `search` → summaries trim, then source/date drop, then lowest-ranked
   results drop; URLs and titles are never cut;
 - `read` (content read) → later paragraphs trim first, bottom sections
@@ -448,7 +456,7 @@ The published executable loads `dist/index.js`, not TypeScript source files.
 
 Dependencies are missing or incomplete. Remove any partial install only if it
 is safe to do so, then run `npm ci` from `packages/scoutline`. The package
-requires Node 22 or later.
+requires Node 24 or later.
 
 ## A command times out
 

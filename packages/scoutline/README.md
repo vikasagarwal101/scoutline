@@ -123,9 +123,10 @@ Run `scoutline init --help` for the full lifecycle and exit-code reference.
 
 ### Agent Registration
 
-During `scoutline init`, every agent tool detected under your home directory
-(claude, opencode, codex, gemini, qwen, copilot) gets a confirm prompt
-(default yes) to register scoutline. Registering writes two things per tool:
+During `scoutline init`, every supported agent tool detected under your home
+directory (claude, opencode, codex, gemini, qwen, copilot) gets a confirm
+prompt (default yes) to register scoutline. A detected `.cursor` home is
+detected but unsupported — it is never prompted and never mentioned. Registering writes two things per tool:
 
 - a **thin rules file** (always loaded — identity, one-line capability
   surface, and a pointer to the full skill), and
@@ -329,7 +330,7 @@ output is byte-identical to previous releases.
 
 ### Saved Artifacts (`--save` + `history`)
 
-Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
+Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
 
 ### Research Journal (always-on, local-only)
 
@@ -363,9 +364,10 @@ directory is created 0700 and the files inside 0600, never uploaded), and
 query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in
 `scoutline init` (default: enabled, writing `"journal": true`); users who
 never run init get the enabled default too. Escape hatches: `--no-journal`
-on any single `search`/`read`/`research` call (rejected as
-`UNSUPPORTED_OPTION` everywhere else), `scoutline config set journal false`
-(or the init re-config menu) to stop entirely.
+on any single `search`/`read`/`research` call, and on `science`/`investigate`
+(which journal their underlying ops), rejected as `UNSUPPORTED_OPTION` on
+every other command; `scoutline config set journal false` (or the init
+re-config menu) stops it entirely.
 
 Scale note: the journal shares `index.json` with `--save` and appends
 rewrite the whole log under a write lock. Measured appends stay well under
@@ -461,7 +463,7 @@ Media limits for general single-image interpretation:
 | Z.AI | JPG, JPEG, PNG | 5 MiB |
 | MiniMax | JPG, JPEG, PNG, WebP | 50 MiB |
 
-Vision results are never written to the local response cache.
+Vision analyze-family results are never written to the shared response cache. Exception: `extract-text`'s GLM-OCR arm is adapter-side content-hash cached for 24 h.
 
 ### Specialized MiniMax Vision Mappings
 
@@ -775,6 +777,21 @@ content-URL fetch. Other Reader command transport behavior is unchanged.
 `--help`/`-h` with either investigation input
 mode prints help without reading input, loading config or constructing a runtime.
 
+Retained-store failures surface in the standard error envelope with these `code` values:
+
+| `code` | Meaning |
+| --- | --- |
+| `STORE_CAPACITY` | The retained store is full; delete records to free space. |
+| `OWNER_BUSY` | Another process holds the record's ownership; retry later. |
+| `OWNER_UNCERTAIN` | Ownership could not be confirmed after an interruption; inspect before retrying. |
+| `EXPECTED_REVISION` | The supplied `expectedRevision` is stale; re-`inspect` and retry with the current revision. |
+| `CORRUPT_RECORD` | Record metadata is corrupt; the store fails closed for repair. |
+| `CORRUPT_CONTENT` | Stored content fails digest/validation; the store fails closed. |
+| `INVALID_REFERENCE` | The investigation reference is unknown or malformed. |
+| `INVALID_RECORD_INPUT` | A write payload violates the record contract. |
+| `UNACKNOWLEDGED_INTERRUPTION` | A round was interrupted and not acknowledged; inspect/acknowledge before continuing. |
+| `DELETION_INCOMPLETE` | Deletion removed some data but not all; retrying `delete` is safe. |
+
 Evidence pages expose `attribution`: source class, known serving Reader and
 original/final URL, actual cache-service state, serve time, and supplied format/time.
 Discovery Provider or original retrieval/publication time is not inferred from a
@@ -916,6 +933,14 @@ scoutline cache prune --older-than 168h --provider zai    # age override + selec
 scoutline usage                       # last 7 days, every provider (usage.json ledger)
 scoutline usage --days 30             # wider UTC-day window
 scoutline usage --provider zai        # one provider's rows only
+
+# Raw tools - discover and call MCP tools directly (Z.AI)
+scoutline tools --filter vision                      # names only; --full for schemas, --typescript for interfaces
+scoutline tool scoutline.zai.vision.analyze_image    # one tool's schema
+scoutline call scoutline.zai.search.webSearchPrime --json '{"search_query":"LLM tools"}'
+scoutline call scoutline.zai.zread.get_repo_structure --file ./args.json
+echo '{"repo_name":"owner/repo"}' | scoutline call scoutline.zai.zread.get_repo_structure --stdin
+scoutline call scoutline.zai.search.webSearchPrime --json '{}' --dry-run   # resolve without invoking
 
 # Saved artifacts - clean reports (content + requestId), metadata joined by id
 scoutline search "rust vs go" --save report.json   # master copy + export copy

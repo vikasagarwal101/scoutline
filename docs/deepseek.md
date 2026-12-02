@@ -7,7 +7,7 @@ DeepSeek supplies Search, Reader, and Diagnostics through its standalone
 export DEEPSEEK_API_KEY="your-deepseek-key"
 scoutline search "TypeScript release notes" --provider deepseek --count 5
 scoutline read https://example.com/article --provider deepseek
-scoutline doctor --provider deepseek --probe
+scoutline doctor --provider deepseek
 ```
 
 Create a key at https://platform.deepseek.com/api_keys, or store it through
@@ -74,8 +74,8 @@ as `API_ERROR`. In particular, Fetch's 403 security-policy response is
 not classified as an invalid credential. Shared execution owns retries
 and provider fallback; the adapter makes one attempt per invocation.
 
-`doctor --probe` makes one search request with count 1 and can incur a
-charge. No quota capability is advertised; quota availability remains
+`doctor` probes every configured provider; DeepSeek's probe makes one
+search request with count 1 and can incur a charge. No quota capability is advertised; quota availability remains
 unknown. The usage ledger counts attempts, rather than invoiced requests.
 DeepSeek documents billing for successful nonempty searches and successful
 content fetches; consult its current [billing rules](https://api-docs.deepseek.com/guides/search/#billing).

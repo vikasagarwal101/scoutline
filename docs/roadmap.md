@@ -17,8 +17,11 @@ features next; features that reverse a written decision (ADR) last.
 - Keep local artifacts, local context, and cached responses separate so users control what leaves their machine.
 - Make every new operation testable without a live API where practical.
 - Keep provider adapters behind a stable Scoutline command and capability
-  contract. Adding a provider must never require changing command modules,
-  capability interfaces, normalized fixtures, or outward result shapes.
+  contract. Adding a provider must never require changing command execution/dispatch
+  modules, capability interfaces, normalized fixtures, or outward result shapes.
+  (The one expected per-provider command-module edit is the `init` wizard's
+  `PROVIDER_PROMPT_META` row in `src/commands/init.ts`, enforced by
+  `tests/provider-init-meta.test.js`.)
 
 ## Candidate Features
 
@@ -27,11 +30,11 @@ features next; features that reverse a written decision (ADR) last.
 ### Studied seeds — contract-extending
 
 - **Fan-out fusion & ranking layer**
-  (`docs/plans/fanout-fusion/`) — **planned**. Grilled Q1–Q7
+  (`docs/plans/fanout-fusion/`) — **SHIPPED** (0.23.0; ADR-0012 accepted). Grilled Q1–Q7
   (2026-09-18): RRF default-on via `config set fusion` (no query
   flag) + init prompt; near-dup clustering in v1 (canonicalization
   widening + title shingles); provider weights deferred behind an
-  unseeded routing-preference capability; ADR-0012 (drafted)
+  unseeded routing-preference capability; ADR-0012 (accepted)
   supersedes ADR-0004. Plan set: PRD (12 ACs) / DESIGN (D1–D7) /
   TASKS (T1–T7).
 - **GLM-OCR: supersede the vision-model OCR path**
@@ -70,7 +73,7 @@ features next; features that reverse a written decision (ADR) last.
 - **`investigate` pipeline** (`docs/plans/v2/06-investigate-pipeline.md`)
   — **SHIPPED** (PR #264; ADR-0013, plan set
   `docs/plans/investigate-pipeline/` retained for reference).
-  `verify` mode remains a deferred follow-up.
+  `verify` mode shipped (`CHANGELOG.md` 0.24.0: `investigate --verify`).
 - **Selection strategies** (`docs/plans/v2/11-selection-strategies.md`) —
   `--strategy cheapest|freshest|diverse` extending the quota-aware ranking.
 
@@ -118,8 +121,8 @@ cache clear` after a credential change is the documented recovery path.
   Provider fallback itself shipped (`--no-fallback` / `SCOUTLINE_NO_FALLBACK`
   to opt out); *inferring* a provider from ambient credentials remains
   excluded.
-- **MiniMax raw tools, Code Mode, image diff, video analysis, or repository
-  exploration.**
+- **MiniMax raw tools.** (Code Mode, image diff, video analysis, and
+  repository exploration shipped — see `CHANGELOG.md`.)
 - **MiniMax Reader Adapter, removing the deprecated `--full-envelope` flag,
   and a `--max-items` truncation policy for extract reads.**
 - **A deprecation notice for the legacy `ZAI_CACHE*` / `ZAI_MCP_TOOL_CACHE*` /

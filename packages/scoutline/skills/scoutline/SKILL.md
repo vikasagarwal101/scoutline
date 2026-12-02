@@ -156,8 +156,9 @@ in registry order `[zai, minimax, tavily, exa, brave, firecrawl, parallel, perpl
   (`layout_parsing`, PAYG balance-gated): verbatim markdown extraction,
   PDF input accepted (≤50 MB; images ≤10 MB), content-hash cached for
   24 h (disable for a run with `SCOUTLINE_CACHE=0`). On exhaustion (error 1113) it prints one
-  stderr notice and falls back to the plan-covered vision model with
-  identical invocation semantics. `--language` and a custom `[prompt]`
+  stderr notice and falls back to the plan-covered vision model ONLY for
+  sources that arm can accept (URLs, local images ≤5 MiB); PDFs and images
+  >5 MiB fail terminal with a 422 naming both engines. `--language` and a custom `[prompt]`
   are warn-and-strip on the OCR arm (stderr notice) and honored
   verbatim on the fallback arm and on MiniMax.
 - `quota` — Z.AI, MiniMax, Tavily, Firecrawl (credits), Brave
@@ -317,7 +318,7 @@ scoutline search "x" --no-journal                           # skip this one call
 | Raw tools | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline tools`, `tool`, `call` |
 | Code Mode | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No | `scoutline code ...` |
 
-Vision results are never cached. Z.AI image limits are JPG/JPEG/PNG ≤5 MiB.
+Vision results never use the shared response cache — except the Z.AI `vision.extract-text` glm-ocr arm, which keeps its own 24 h content-hash cache. Z.AI vision image limits are JPG/JPEG/PNG ≤5 MiB.
 Search result count is applied locally after normalization; for every
 Provider except Bocha and DeepSeek it is never sent to the active Provider.
 Both forward count (default 10) and partition cache entries by the resolved
@@ -599,18 +600,18 @@ cat reqs.json | scoutline investigate --requirements -
 | search | Real-time web search | `--help` for filtering options (incl. `--topic`) and local context |
 | science | Keyless scholarly search/get across five suppliers | `--help` for search/get and controls |
 | read | Fetch web pages as markdown (nine providers) | `--help` for format options |
-| fetch | Direct evidentiary HTTP retrieval (credential-free) | `--help` for `--out`/`--md5`/`--sha256`/`--pdf`/`-X`/`--data` |
+| fetch | Direct evidentiary HTTP retrieval (credential-free) | `--help` for `--out`/`--md5`/`--sha256`/`--pdf`/`--raw`/`--ua`/`-X`/`--method`/`-H`/`--header`/`--data` |
 | archive | Wayback CDX indexing, verbatim snapshot replay, snapshot-vs-live diff (credential-free) | `--help` for `cdx`/`get` (`--at`, `--raw`) and `diff` (`--since`) |
-| watch | Keyless page monitoring (credential-free, stateful; rejected under `--isolated`) | `--help` for `add`/`list`/`remove`/`run`/`feed`; `run` exits 0/1/2 |
+| watch | Keyless page monitoring (credential-free, stateful; rejected under `--isolated`) | `--help` for `add`/`list`/`remove`/`run`/`feed`; `run --timeout <ms>` sets the per-tick fetch timeout; `run` exits 0/1/2 |
 | crawl | Multi-page website traversal (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
 | map | URL-set discovery without fetching pages (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
 | research | Deep research with citations (seven providers; 4-250 credits) | `--help` for model/citation/timeout and local context |
 | investigate | Local investigation pipeline returning an EvidencePack (ADR-0013); `--verify` adds claim verdicts (cue-heuristic, hint-grade) | `--help` for planner tiers, controls, and cost |
 | repo | GitHub code search and reading (Z.AI) | `--help` for tree/search/read/brief |
 | quota | Provider-normalized plan usage dashboard | `--help` for `--all-providers` |
-| tools | List available MCP tools (Z.AI) | |
-| tool | Show tool schema | |
-| call | Raw MCP tool invocation | |
+| tools | List available MCP tools (Z.AI) | `--help` for `--filter`/`--full`/`--typescript` |
+| tool | Show tool schema | `--help` for `tool <name>` |
+| call | Raw MCP tool invocation | `--help` for `--json`/`--file`/`--stdin`/`--dry-run` |
 | doctor | Provider-aware diagnostics (schema v2) | `--help` for `--no-tools` |
 | cache | Inspect or clear the local cache | `--help` for stats/clear |
 | usage | Local call-usage report (90-day `usage.json` ledger) | `--help` for `--days`/`--provider` |
@@ -628,11 +629,14 @@ scoutline read https://docs.example.com/api
 scoutline read https://docs.example.com/api --with-images-summary --no-gfm
 scoutline fetch https://api.github.com/repos/nodejs/node --sha256
 scoutline fetch https://example.com/report.pdf --pdf text --out report.txt
+scoutline fetch https://example.com/page --raw -A "my-agent/1.0"
+scoutline fetch https://example.com/api --method POST --header "Content-Type: application/json" --data @payload.json
 scoutline archive cdx https://example.com/ --from 20230101 --to 20231231
 scoutline archive get https://example.com/ --at 20230601000000 --raw
 scoutline archive diff https://example.com/ --since 30d
 scoutline watch add https://example.com/changelog --name example-changelog
 scoutline watch run --all        # exit 0/1/2: no-change / change / fetch error
+scoutline watch run example-changelog --timeout 60000   # per-tick fetch timeout
 scoutline watch feed example-changelog --format rss
 scoutline repo search facebook/react "server components"
 scoutline repo search openai/codex "config" --language en

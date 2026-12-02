@@ -127,7 +127,8 @@ The version-1 shape is:
 
 Supported provider IDs are `zai`, `minimax`, `tavily`, `exa`, `brave`,
 `firecrawl`, `parallel`, `perplexity`, `jina`, `you`, `linkup`, `spider`, `bocha`,
-`searchapi`, `kagi`, and `deepseek`. Unknown IDs are ignored
+`searchapi`, `kagi`, `deepseek`, `arxiv`, `openalex`, `crossref`, `pubmed`, and
+`europepmc` (21 IDs). Unknown IDs are ignored
 with a warning, and blank API keys are
 treated as absent. Malformed files fail as corrupt configuration; unsupported
 versions require a Scoutline upgrade. Writes use a private (`0600`) temporary
@@ -386,13 +387,35 @@ scoutline --no-fallback --provider minimax read https://example.com
 | `ZAI_API_KEY` | Alias for `Z_AI_API_KEY` | Compatibility alias. |
 | `Z_AI_MODE` or `PLATFORM_MODE` | `ZAI` | Selects `ZAI` or `ZHIPU` base URLs. |
 | `Z_AI_BASE_URL` | Mode-specific URL | Overrides the API base URL. |
+| `ZAI_MONITOR_BASE_URL` | `https://api.z.ai` | Overrides the base URL of the Z.AI monitor/quota transport. |
 | `Z_AI_TIMEOUT` | `30000` | Request timeout in milliseconds. |
 | `Z_AI_VISION_MODEL` | `glm-5.3-flash` | Vision model name. |
 | `Z_AI_TEMPERATURE` | `1` | Vision generation temperature (glm-5.3-flash documented recipe). |
 | `Z_AI_TOP_P` | `0.95` | Vision generation top-p value (glm-5.3-flash documented recipe). |
 | `Z_AI_MAX_TOKENS` | `32768` | Vision response token limit. |
-| `SCOUTLINE_PROVIDER` | (none) | Selects the effective Provider (`zai`, `minimax`, `tavily`, `exa`, `brave`, `firecrawl`, `parallel`, `perplexity`, `jina`, `you`, `linkup`, `spider`, `bocha`, `searchapi`, `kagi`, or `deepseek`) for shared capabilities. |
+| `SCOUTLINE_PROVIDER` | (none) | Selects the effective Provider (`zai`, `minimax`, `tavily`, `exa`, `brave`, `firecrawl`, `parallel`, `perplexity`, `jina`, `you`, `linkup`, `spider`, `bocha`, `searchapi`, `kagi`, `deepseek`, `arxiv`, `openalex`, `crossref`, `pubmed`, or `europepmc`) for shared capabilities. |
 | `SCOUTLINE_NO_FALLBACK` | (unset) | When set to a non-empty value, restores the strict single-provider, fail-loud behavior for shared capabilities — `--no-fallback` on the CLI is the per-invocation equivalent. |
+| `SCOUTLINE_STRICT_FLAGS` | (unset) | When set to a non-empty value, unknown command flags are rejected with `VALIDATION_ERROR` naming the offender instead of being silently ignored (a typo like `--fusio` otherwise runs as if absent). |
+
+### Provider timeout overrides
+
+Per-provider request timeouts, in milliseconds. Every value is clamped to
+Node's `setTimeout` ceiling; non-numeric or non-positive values fall back to
+the default.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TAVILY_TIMEOUT` | `30000` | Tavily search/read/research request timeout. |
+| `EXA_TIMEOUT` | `30000` | Exa search/read/research request timeout. |
+| `PARALLEL_TIMEOUT` | `30000` | Parallel AI search/read/research request timeout. |
+| `PERPLEXITY_TIMEOUT` | `30000` | Perplexity search request timeout. |
+| `PERPLEXITY_RESEARCH_TIMEOUT` | `300000` | Perplexity research request timeout. |
+| `JINA_TIMEOUT` | `30000` | Jina Reader search/read request timeout. |
+| `JINA_DEEPSEARCH_TIMEOUT` | `120000` | Jina DeepSearch research request timeout. |
+| `MINIMAX_TIMEOUT` | `30000` | MiniMax search/vision/quota request timeout. |
+| `LINKUP_TIMEOUT` | `30000` | Linkup search/read request timeout. |
+| `BOCHA_TIMEOUT` | `30000` | Bocha AI search request timeout. |
+| `SEARCHAPI_TIMEOUT` | `30000` | SearchApi.io search request timeout. |
 
 ## MiniMax Token Plan Settings
 
@@ -771,6 +794,8 @@ Every science `*_TIMEOUT` override is clamped to the `setTimeout`
 
 The default is data-only output for pipelines and agents. When stdout is interactive, the CLI automatically uses a TTY-oriented presentation unless an explicit mode is supplied.
 
+Resolution order: explicit `--output-format`/`-O` (or `--pretty-output`/`--raw`) wins, then the `ZAI_OUTPUT_MODE` environment variable, then `tty` when stdout is interactive, then `data`. `ZAI_OUTPUT_MODE` accepts the same mode names as `-O`. `NO_COLOR` disables all ANSI styling in `tty`/pretty output (https://no-color.org).
+
 ```bash
 scoutline --output-format json search "MCP protocol"
 scoutline -O markdown search "MCP protocol"
@@ -789,6 +814,10 @@ Use `scoutline --help` for the complete list of output aliases and command-speci
 | `Z_AI_VISION_MCP_CWD` | Current directory | Working directory for the vision server. |
 | `ZAI_MCP_VISION_RETRY_COUNT` | `2` | Retries for vision tool calls. |
 | `ZAI_MCP_RETRY_COUNT` | `1` | Retries for other MCP tool calls. |
+| `ZAI_MCP_RETRY_BASE_MS` | `500` | Base delay for MCP retry backoff, in milliseconds. |
+| `ZAI_MCP_RETRY_MAX_MS` | `8000` | Maximum delay for MCP retry backoff, in milliseconds. |
+| `ZAI_MCP_RETRY_JITTER_MS` | `250` | Jitter added to MCP retry backoff, in milliseconds. |
+| `Z_AI_RETRY_COUNT` | (unset) | Legacy alias for the vision retry count; `ZAI_MCP_VISION_RETRY_COUNT` wins when both are set. |
 
 ## Specialized MiniMax Vision Mappings
 

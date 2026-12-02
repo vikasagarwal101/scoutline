@@ -139,8 +139,9 @@ The fresh flow:
     no provider-call volume: savings come from using
     \`history recall\` instead of re-running searches)
   - asks the judge access setup: which route (OpenRouter is the
-    default, TypeSafe direct is the alternative), which supported SystemOne
-    model, that route's API key (hidden input, or leave empty to remove
+    default, TypeSafe direct is the alternative), which SystemOne profile
+    (Jev 1.14 is the default; the other profiles are experimental and not
+    production-verified), that route's API key (hidden input, or leave empty to remove
     its stored key and use the route's environment variable), and explicit transmission
     consent for that route. Declining consent stores the preference
     with judging disabled. Setup never probes the model, the account
@@ -1360,11 +1361,15 @@ async function runJudgeSetup(
 
   let model: string;
   try {
+    const routeDefault = judgeDefaultModel(route);
     model = await deps.prompts.select<string>(
-      `Which model should the ${route} route use?`,
+      `Which ${route} judge profile should investigations use? (${routeDefault} is the default; other profiles are experimental)`,
       [...JUDGE_ROUTE_MODELS[route]]
         .sort((a, b) => Number(b === existing[route]?.model) - Number(a === existing[route]?.model))
-        .map((id) => ({ value: id, name: `${id}${id === existing[route]?.model ? " (current)" : ""}` })),
+        .map((id) => ({
+          value: id,
+          name: `${id}${id === routeDefault ? " (default)" : " (experimental)"}${id === existing[route]?.model ? " (current)" : ""}`,
+        })),
     );
   } catch {
     return null;

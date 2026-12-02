@@ -33,10 +33,13 @@ test("malformed higher-priority controls never fall back", () => {
   }
 });
 
-test("stored settings reject unknown or malformed fields without leaking values", () => {
-  for (const stored of [null, { openrouter: null }, { extra: "secret" }, { route: "secret" }, { openrouter: { transmitConsent: "secret" } }, { typesafe: { model: "secret" } }, { typesafe: { apiKey: " " } }]) {
+test("stored settings reject malformed fields without leaking values", () => {
+  for (const stored of [null, { openrouter: null }, { extra: "secret" }, { route: "secret" }, { openrouter: { transmitConsent: "secret" } }, { typesafe: { apiKey: " " } }]) {
     assert.throws(() => judgeConfig.parseJudgeSettings(stored), error => error instanceof ValidationError && !error.message.includes("secret"));
   }
+  // A model string is shape-valid even when retired; the registry check is
+  // deferred to resolution so stored settings cannot brick unrelated commands.
+  assert.doesNotThrow(() => judgeConfig.parseJudgeSettings({ typesafe: { model: "retired/model" } }));
 });
 
 test("direct key with default route refuses with actionable guidance", () => {
@@ -45,7 +48,7 @@ test("direct key with default route refuses with actionable guidance", () => {
 
 test("malformed stored settings refuse selection instead of falling back", () => {
   assert.throws(() => judgeConfig.resolveJudgeSettings({}, { route: "nope" }), ValidationError);
-  assert.throws(() => judgeConfig.resolveJudgeSettings({}, { typesafe: { model: "jev-9.9.9" } }), ValidationError);
+  assert.throws(() => judgeConfig.resolveJudgeSettings({}, { route: "typesafe", typesafe: { model: "jev-9.9.9" } }), ValidationError);
 });
 
 test("consent reversal disables judging without changing saved preferences", () => {
@@ -93,14 +96,21 @@ test("finite profiles bind immutable exact model identities", () => {
   }
 });
 
+test("a stored model retired from the registry loads but fails when resolved", () => {
+  const stored = { route: "openrouter", openrouter: { model: "liquid/d1.1", transmitConsent: true, apiKey: "k" } };
+  assert.doesNotThrow(() => judgeConfig.parseJudgeSettings(stored));
+  assert.throws(
+    () => judgeConfig.resolveJudgeSettings({}, stored),
+    (error) => error instanceof ValidationError && /Unsupported judge model "liquid\/d1\.1"/.test(error.message),
+  );
+});
+
 
 test("route model lists and helpers match the immutable descriptor table", () => {
   const expected = {
     openrouter: ["OPENROUTER_API_KEY", "https://openrouter.ai/api/v1/systemone", [
       ["typesafe/jev-1.14", "typesafe/jev-1.14-20261014"],
       ["typesafe/jev-1.13", "typesafe/jev-1.13-20260917"],
-      ["liquid/d1", "liquid/d1-20260930"],
-      ["liquid/d1.1", "liquid/d1.1-20261027"],
       ["liquid/d1.2", "liquid/d1.2-20261116"],
       ["liquid/d1-ultra", "liquid/d1-ultra-20261015"],
       ["baseten/joey-1", "baseten/joey-1-20261029"],
@@ -112,8 +122,6 @@ test("route model lists and helpers match the immutable descriptor table", () =>
       ["nace-ai/drex-max-finance", "nace-ai/drex-max-finance-20261110"],
       ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-v1.2-20261016"],
       ["perplexity/pplx-decider-flash-v1.2", "perplexity/pplx-decider-flash-v1.2-20261016"],
-      ["perplexity/pplx-decider-v1.3:free", "perplexity/pplx-decider-v1.3-20261112:free"],
-      ["perplexity/pplx-decider-flash-v1.3:free", "perplexity/pplx-decider-flash-v1.3-20261112:free"],
     ]],
     typesafe: ["TYPESAFE_API_KEY", "https://api.typesafe.ai/v1/systemone", [["jev-1.13.0", "jev-1.13.0"], ["jev-1.14.0", "jev-1.14.0"]]],
   };

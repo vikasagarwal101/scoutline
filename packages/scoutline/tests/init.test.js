@@ -1761,7 +1761,7 @@ describe("init re-config: change-fallback persists the new preference", () => {
 describe("init judge setup: fresh flow, re-config and cancel", () => {
 
   it("judge setup lists scoped SystemOne profiles and preserves inactive TypeSafe settings", async () => {
-    const models = ["liquid/d1.1","liquid/d1.2","baseten/elephant-1","nace-ai/drex-max","perplexity/pplx-decider-v1.2"];
+    const models = ["liquid/d1-ultra","liquid/d1.2","baseten/elephant-1","nace-ai/drex-max","perplexity/pplx-decider-v1.2"];
     for (const model of models) {
       const inactive = { model: "jev-1.13.0", apiKey: "inactive-synthetic-key", transmitConsent: false };
       const store = createFakeConfigStore({ initial: {
@@ -1772,18 +1772,26 @@ describe("init judge setup: fresh flow, re-config and cancel", () => {
       script.queueSelect("setup-judge"); script.queueSelect("openrouter"); script.queueSelect(model);
       script.queuePassword("selected-synthetic-key"); script.queueConfirm(false); script.queueSelect("cancel");
       let choices;
+      let labels;
       const select = script.prompts.select;
       script.prompts.select = async (message, items) => {
-        if (message.startsWith("Which model should")) choices = items.map(item => item.value);
+        if (message.includes("judge profile should investigations use")) {
+          choices = items.map(item => item.value);
+          labels = items.map(item => item.name);
+        }
         return select(message, items);
       };
       const { deps, stdoutChunks, stderrChunks } = createInitDeps({
         descriptors: [], prompts: script.prompts, configStore: store,
       });
       assert.equal(await handleInitWithHelp([], deps), 0);
-      assert.equal(choices.length, 17);
+      assert.equal(choices.length, 13);
       for (const expected of models) assert.ok(choices.includes(expected));
       assert.equal(choices[0], "typesafe/jev-1.14", "shipped default stays first");
+      assert.match(labels[0], /\(default\)/, "route default is labeled");
+      for (const label of labels.slice(1)) {
+        assert.match(label, /\(experimental\)/, "non-default profiles are labeled experimental");
+      }
       const saved = store.getConfig().judge;
       assert.equal(saved.openrouter.model, model);
       assert.equal(saved.openrouter.transmitConsent, false);
@@ -1843,7 +1851,7 @@ describe("init judge setup: fresh flow, re-config and cancel", () => {
     script.queueSelect("setup-judge");
     const select = script.prompts.select;
     script.prompts.select = async (message, choices) => {
-      if (message.startsWith("Which judge access route") || message.startsWith("Which model should")) {
+      if (message.startsWith("Which judge access route") || message.includes("judge profile should investigations use")) {
         script.queueSelect(choices[0].value);
       }
       return select(message, choices);

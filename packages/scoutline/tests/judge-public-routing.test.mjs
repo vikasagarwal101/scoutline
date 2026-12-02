@@ -28,7 +28,7 @@ const TAVILY_EXTRACT = "https://api.tavily.com/extract";
 const RESOLVED_MODELS = {
   "typesafe/jev-1.14": "typesafe/jev-1.14-20261014",
   "typesafe/jev-1.13": "typesafe/jev-1.13-20260917",
-  "liquid/d1.1": "liquid/d1.1-20261027",
+  "liquid/d1.2": "liquid/d1.2-20261116",
   "baseten/elephant-1": "baseten/elephant-1-20261021",
   "nace-ai/drex-max": "nace-ai/drex-max-20261016",
   "perplexity/pplx-decider-v1.2": "perplexity/pplx-decider-v1.2-20261016",
@@ -1186,8 +1186,8 @@ test("F5 real disk unreadable config refuses before deleting a record", async ()
 
 const SCOPED_PUBLIC_MODELS = [
   [
-    "liquid/d1.1",
-    "liquid/d1.1-20261027"
+    "liquid/d1.2",
+    "liquid/d1.2-20261116"
   ],
   [
     "baseten/elephant-1",
@@ -1261,6 +1261,6 @@ test("scoped cross-family selection rejudges while same-profile continuation reu
       assert.equal(reused.result.data.physical.stages.judge, 0);
       header = reused.result.data;
     }
-    assert.deepEqual(dispatchedModels, ["liquid/d1.1", "baseten/elephant-1", "nace-ai/drex-max", "perplexity/pplx-decider-v1.2"]);
+    assert.deepEqual(dispatchedModels, ["liquid/d1.2", "baseten/elephant-1", "nace-ai/drex-max", "perplexity/pplx-decider-v1.2"]);
   } finally { await rm(storeRoot, { recursive: true, force: true }); }
 });

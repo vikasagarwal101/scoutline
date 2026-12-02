@@ -25,8 +25,6 @@ const ROUTES = Object.freeze({
     models: Object.freeze({
       "typesafe/jev-1.14": "typesafe/jev-1.14-20261014",
       "typesafe/jev-1.13": "typesafe/jev-1.13-20260917",
-      "liquid/d1": "liquid/d1-20260930",
-      "liquid/d1.1": "liquid/d1.1-20261027",
       "liquid/d1.2": "liquid/d1.2-20261116",
       "liquid/d1-ultra": "liquid/d1-ultra-20261015",
       "baseten/joey-1": "baseten/joey-1-20261029",
@@ -38,8 +36,6 @@ const ROUTES = Object.freeze({
       "nace-ai/drex-max-finance": "nace-ai/drex-max-finance-20261110",
       "perplexity/pplx-decider-v1.2": "perplexity/pplx-decider-v1.2-20261016",
       "perplexity/pplx-decider-flash-v1.2": "perplexity/pplx-decider-flash-v1.2-20261016",
-      "perplexity/pplx-decider-v1.3:free": "perplexity/pplx-decider-v1.3-20261112:free",
-      "perplexity/pplx-decider-flash-v1.3:free": "perplexity/pplx-decider-flash-v1.3-20261112:free",
     }),
   }),
   typesafe: Object.freeze({
@@ -57,7 +53,11 @@ export function judgeDescriptor(route: JudgeRoute, model?: string): JudgeDescrip
   if (route !== "openrouter" && route !== "typesafe") throw new ValidationError("Unsupported judge route.");
   const policy = ROUTES[route];
   const requestedModel = model ?? JUDGE_ROUTE_MODELS[route][0]!;
-  if (!Object.hasOwn(policy.models, requestedModel)) throw new ValidationError("Unsupported judge model.");
+  if (!Object.hasOwn(policy.models, requestedModel)) {
+    throw new ValidationError(
+      `Unsupported judge model "${requestedModel}". Select a current profile with "scoutline init" or "scoutline config set judge.${route}.model <profile>".`,
+    );
+  }
   return Object.freeze({
     route,
     endpoint: policy.endpoint,
@@ -118,7 +118,9 @@ export function parseJudgeSettings(value: unknown): JudgeSettings {
     const out: NonNullable<JudgeSettings[typeof route]> = {};
     if (profile.model !== undefined) {
       if (typeof profile.model !== "string" || !profile.model) throw new ValidationError(`Invalid judge ${route} model.`);
-      judgeDescriptor(route, profile.model);
+      // Shape-only here: a stored profile may name a model retired after it
+      // was saved. Unrelated commands must keep working; the registry check
+      // happens when an investigation actually resolves the judge.
       out.model = profile.model;
     }
     if (profile.transmitConsent !== undefined) {

@@ -316,14 +316,6 @@ test("unknown and missing answer keys cannot authorize a judgment", async () => 
 // from the production profile registry. Only HTTP is faked.
 const SCOPED_SYSTEMONE_MODELS = [
   [
-    "liquid/d1",
-    "liquid/d1-20260930"
-  ],
-  [
-    "liquid/d1.1",
-    "liquid/d1.1-20261027"
-  ],
-  [
     "liquid/d1.2",
     "liquid/d1.2-20261116"
   ],
@@ -366,14 +358,6 @@ const SCOPED_SYSTEMONE_MODELS = [
   [
     "perplexity/pplx-decider-flash-v1.2",
     "perplexity/pplx-decider-flash-v1.2-20261016"
-  ],
-  [
-    "perplexity/pplx-decider-v1.3:free",
-    "perplexity/pplx-decider-v1.3-20261112:free"
-  ],
-  [
-    "perplexity/pplx-decider-flash-v1.3:free",
-    "perplexity/pplx-decider-flash-v1.3-20261112:free"
   ]
 ];
 

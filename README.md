@@ -419,6 +419,13 @@ eligible vision providers (`--concurrency` default 1).
 
 Every `search`, `read`, `research`, and `science` call — batch-driven ops included — appends a thin **journal entry** to the same artifact store as `--save`: query, provider, timestamp, a content hash, and the **skeleton** of the result (search: url+title list; read: url+title; research: citations). Bodies are never recorded — they live in the 24h response cache or in an explicit `--save` artifact — and a warm repeat (cache hit) appends only a tiny **repeat marker** — unless the journal holds no prior full entry under that cache key (journal-cold, e.g. after `history clear`), in which case the hit records a full entry instead. Entries are self-contained forever: `cache clear` never touches them, and nothing is ever re-fetched. Journaling changes no provider-call volume; the savings come from using `history recall` instead of re-running searches.
 
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
+
 ```bash
 scoutline history recall "rust async"              # offline re-find over recorded skeletons
 scoutline history recall "rust" --capability search --limit 5
@@ -434,7 +441,7 @@ scoutline history clear --all                       # also wipes --save artifact
 
 `history note` also accepts repeatable evidence pairs (`--url <url> [--title <title>]`) and `--tags a,b` to attach provenance and tags to the explicit entry.
 
-**Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science`/`investigate` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as search: live runs record full skeleton entries, cache-warm re-asks record the tiny repeat markers.
+**Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science`/`investigate` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as web search.
 
 ### Process Isolation (`--isolated`)
 

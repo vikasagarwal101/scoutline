@@ -378,6 +378,13 @@ touches them and nothing is ever re-fetched. Journaling changes no
 provider-call volume; savings come from using `history recall` instead of
 re-running searches.
 
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
+
 ```bash
 scoutline history recall "rust async"              # offline re-find over skeletons
 scoutline history recall "rust" --capability search --limit 5

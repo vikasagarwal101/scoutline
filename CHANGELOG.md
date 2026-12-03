@@ -5,6 +5,7 @@
 ### Fixed
 
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
+- **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
 
 ## [0.25.0] - 2026-12-03
 

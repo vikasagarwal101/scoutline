@@ -26,7 +26,7 @@
   staging directory that does not block later acquisitions.
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
-- **Impossible calendar dates in history cutoffs (#463):** `scoutline history recall --as-of` and `scoutline history export --since` now exit 1 with `VALIDATION_ERROR` for a date that does not exist, such as `2026-02-30` or `2026-02-29` outside a leap year. `Date.parse` rolled such a day into the next month and silently moved the boundary to March 2 or March 1. Valid ISO dates and timestamps, epoch milliseconds and the inclusive boundary rules are unchanged.
+- **Impossible calendar dates in history cutoffs (#463):** `scoutline history recall --as-of` and `scoutline history export --since` now exit 1 with `VALIDATION_ERROR` for a year-first numeric date whose day does not exist, such as `2026-02-30`, `2026-02-29` outside a leap year, or the unpadded `2026-2-30`. `Date.parse` rolled such a day into the next month and silently moved the boundary to March 2 or March 1. Valid ISO dates and timestamps, epoch milliseconds and the inclusive boundary rules are unchanged. Other legacy spellings such as `2026/02/30`, `02/30/2026` and `Feb 30 2026` still go through V8's legacy parser unchecked.
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

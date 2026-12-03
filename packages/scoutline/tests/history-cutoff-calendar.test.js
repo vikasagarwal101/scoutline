@@ -15,7 +15,14 @@
  *     leap day, and the unpadded spelling;
  *   - impossible days are rejected: Feb 30, Feb 29 outside a leap year,
  *     Apr 31, the century non-leap 1900-02-29, and the timestamp and
- *     unpadded spellings of Feb 30.
+ *     unpadded spellings of Feb 30;
+ *   - a digit component is read whole: `2026-2-001` is Feb 1 (kept) and
+ *     `2026-02-029` is Feb 29 (rejected outside a leap year);
+ *   - a signed expanded year is a date too: `+002026-03-02` is kept,
+ *     `+002026-02-30` is rejected;
+ *   - outside the ISO spelling a year below 32 is left to `Date.parse`:
+ *     V8's fallback parser reads `0012-2-30` as 2 Dec 2030, so rejecting
+ *     it would be wrong.
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -37,9 +44,12 @@ const JOURNAL = [
 ];
 
 const MAR_2 = Date.UTC(2026, 2, 2);
-// `[value, expected cutoff]`. `null` pins acceptance only: the unpadded
-// spelling is host-local time under V8's legacy parser, a timezone policy
-// this check stays out of.
+// Local midnight in the host zone. V8's fallback parser reads an unpadded
+// or zero-padded-wide component as host-local time while the ISO spelling
+// is UTC midnight. That timezone policy is left alone here; the child
+// process inherits this process's zone.
+const localMidnight = (year, month, day) => new Date(year, month - 1, day).getTime();
+// `[value, expected cutoff instant]`.
 const ACCEPTED = [
   ["2026-02-28", Date.UTC(2026, 1, 28)],
   ["2026-03-02", MAR_2],
@@ -48,7 +58,13 @@ const ACCEPTED = [
   [String(MAR_2), MAR_2],
   ["2024-02-29", Date.UTC(2024, 1, 29)],
   ["2000-02-29", Date.UTC(2000, 1, 29)],
-  ["2026-2-28", null],
+  ["2026-2-28", localMidnight(2026, 2, 28)],
+  ["2026-2-001", localMidnight(2026, 2, 1)],
+  ["2026-002-28", localMidnight(2026, 2, 28)],
+  ["2024-02-029", localMidnight(2024, 2, 29)],
+  ["+002026-03-02", MAR_2],
+  ["+002024-02-29", Date.UTC(2024, 1, 29)],
+  ["0012-2-30", localMidnight(2030, 12, 2)],
 ];
 const REJECTED = [
   "2026-02-30",
@@ -57,6 +73,9 @@ const REJECTED = [
   "1900-02-29",
   "2026-02-30T00:00:00Z",
   "2026-2-30",
+  "2026-02-029",
+  "2026-002-30",
+  "+002026-02-30",
 ];
 
 const COMMANDS = [
@@ -103,7 +122,6 @@ for (const { flag, argv, ids, keeps } of COMMANDS) {
       it(`${flag} ${value}`, async () => {
         const result = await cutoff(value);
         assert.equal(result.code, 0, result.stderr);
-        if (expected === null) return;
         const envelope = JSON.parse(result.stdout);
         assert.deepEqual(
           ids(envelope).sort(),

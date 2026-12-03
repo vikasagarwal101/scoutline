@@ -16,13 +16,23 @@
  * Values that do not open with a numeric year-month-day (epoch-ms, other
  * legacy spellings) are not this check's business: `false`.
  */
+// The ISO 8601 date, date-time and expanded-year spellings. V8 reads these
+// as written and sends anything else to its fallback parser.
+const ISO_DATE_TIME =
+  /^(\d{4}|[+-]\d{6})-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
 export function isCalendarOverflow(value: string): boolean {
   // Year-first numeric dates as both V8's ISO parser and its legacy
-  // fallback read them: a 4-6 digit year, a padded or unpadded month
-  // and day.
-  const m = /^(\d{4,6})-(\d{1,2})-(\d{1,2})/.exec(value.trim());
+  // fallback read them: a 4-6 digit year with an optional sign (the ISO
+  // expanded form, `+002026-02-30`), then the WHOLE month and day digit
+  // components, so `2026-02-029` is day 29 and `2026-2-001` is day 1.
+  const m = /^([+-]?\d{4,6})-(\d+)-(\d+)/.exec(value.trim());
   if (!m) return false;
-  const year = Number(m[1]);
+  const year = Math.abs(Number(m[1]));
+  // Outside the ISO spelling, V8's fallback parser can read a leading
+  // number below 32 as a month or a day and reorder the date (`0012-2-30`
+  // is 2 Dec 2030). Such a year is judged only when written in ISO form.
+  if (year < 32 && !ISO_DATE_TIME.test(value)) return false;
   const month = Number(m[2]);
   const day = Number(m[3]);
   if (month < 1 || month > 12) return true;

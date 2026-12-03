@@ -6,7 +6,7 @@
 
 import pkg from "../../../package.json" with { type: "json" };
 import { ApiError, AuthError, NetworkError, QuotaError, TimeoutError } from "../../lib/errors.js";
-import { clampTimeoutMs } from "../../lib/timeout.js";
+import { clampTimeoutMs, TIMEOUT_MS_MAX } from "../../lib/timeout.js";
 import {
   parseRetryAfterHintMs,
   retryHintOptions,
@@ -262,9 +262,10 @@ export async function fetchJinaReader(
 
   // If the caller specified a server-side timeout, ensure the client-side
   // AbortController waits at least that long (plus a 5s network buffer)
-  // so we don't abort before the server can deliver its response.
+  // so we don't abort before the server can deliver its response. Clamp the
+  // buffered deadline to Node's timer ceiling; the wire cap stays separate.
   const clientTimeoutMs = options?.timeout !== undefined
-    ? Math.max(timeoutMs, options.timeout * 1000 + 5000)
+    ? Math.min(TIMEOUT_MS_MAX, Math.max(timeoutMs, options.timeout * 1000 + 5000))
     : timeoutMs;
 
   const controller = new AbortController();

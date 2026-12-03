@@ -441,8 +441,8 @@ describe("scoutline archive command", () => {
       // CDX accepts truncated timestamps ("2023", "202301", ...); forms
       // of 6-12 digits parse as NaN and the capture is silently
       // excluded from selection. "202301" must win as 20230101000000
-      // (CDX's own from/to padding semantics) — not be skipped in favor
-      // of the later plain 20230101000000 row.
+      // (CDX's own from/to padding semantics). Observe the replay request
+      // to distinguish the tied rows, then report the full served timestamp.
       const rows = [
         CDX_ROWS[0], // header: ["timestamp", "statuscode", ...]
         ["202301", "200", "100", "DSHORT", "https://example.com/docs"],
@@ -450,6 +450,7 @@ describe("scoutline archive command", () => {
         CDX_ROWS[1],
         CDX_ROWS[2],
       ];
+      let requestedSelector;
       const shortServer = http.createServer((req, res) => {
         const u = new URL(req.url, `http://${req.headers.host}`);
         // ponytail: short keepAliveTimeout — undici holds the pooled
@@ -460,10 +461,11 @@ describe("scoutline archive command", () => {
         if (u.pathname === "/cdx") {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify(rows));
-        } else if (
-          u.pathname.startsWith("/replay/20230101000000id_") ||
-          u.pathname.startsWith("/replay/202301id_")
-        ) {
+        } else if (u.pathname.startsWith("/replay/202301id_/")) {
+          requestedSelector = "202301";
+          res.writeHead(302, { Location: u.pathname.replace("/202301id_/", "/20230101000000id_/") });
+          res.end();
+        } else if (u.pathname.startsWith("/replay/20230101000000id_/")) {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end(OLD_HTML);
         } else if (u.pathname === "/live") {
@@ -477,14 +479,14 @@ describe("scoutline archive command", () => {
       try {
         const shortBase = `http://127.0.0.1:${shortServer.address().port}`;
         // T = 2023-01-15: "202301" must count as 20230101000000 (padded)
-        // and win as the first-seen newest ≤ T. Unpadded it is NaN-excluded
-        // and the plain 20230101000000 row wins instead — snapshotTimestamp
-        // distinguishes the two rows.
+        // and win as the first-seen newest ≤ T. The 302 records which
+        // selector was sent and returns a full capture URL.
         const r = await executeArchiveDiff(`${shortBase}/live`, { since: "2023-01-15" }, {
           cdxEndpoint: `${shortBase}/cdx`,
           replayBaseUrl: `${shortBase}/replay`,
         });
-        assert.equal(r.snapshotTimestamp, "202301");
+        assert.equal(requestedSelector, "202301");
+        assert.equal(r.snapshotTimestamp, "20230101000000");
       } finally {
         await new Promise((resolve) => shortServer.close(resolve));
       }
@@ -511,10 +513,10 @@ describe("scoutline archive command", () => {
         if (u.pathname === "/cdx") {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify(rows));
-        } else if (
-          u.pathname.startsWith("/replay/20230115id_") ||
-          u.pathname.startsWith("/replay/20230101id_")
-        ) {
+        } else if (u.pathname.startsWith("/replay/20230115id_/")) {
+          res.writeHead(302, { Location: u.pathname.replace("/20230115id_/", "/20230115000000id_/") });
+          res.end();
+        } else if (u.pathname.startsWith("/replay/20230115000000id_/")) {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end(OLD_HTML);
         } else if (u.pathname === "/live") {
@@ -532,7 +534,7 @@ describe("scoutline archive command", () => {
           cdxEndpoint: `${short8Base}/cdx`,
           replayBaseUrl: `${short8Base}/replay`,
         });
-        assert.equal(r.snapshotTimestamp, "20230115");
+        assert.equal(r.snapshotTimestamp, "20230115000000");
       } finally {
         await new Promise((resolve) => short8Server.close(resolve));
       }
@@ -1399,10 +1401,12 @@ describe("archive diff live-leg transport failures (#173)", () => {
         });
       }
       if (target.includes("id_")) {
-        return new Response("<h1>Old</h1>", {
+        const response = new Response("<h1>Old</h1>", {
           status: 200,
           headers: { "Content-Type": "text/html; charset=utf-8" },
         });
+        Object.defineProperty(response, "url", { value: target });
+        return response;
       }
       throw new TypeError("fetch failed", {
         cause: new Error("getaddrinfo ENOTFOUND no.such.host"),

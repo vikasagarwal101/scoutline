@@ -20,12 +20,11 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { LockTimeoutError, DEFAULT_LOCK_TIMEOUT_MS } from "./async-file-lock.js";
+import { LockTimeoutError, DEFAULT_LOCK_TIMEOUT_MS, TICK_LOCK_DIR_PREFIX } from "./async-file-lock.js";
 import { ValidationError } from "./errors.js";
 import { assertTestSafeWrite } from "./test-isolation.js";
 
-/** The legacy lockfile name, claimed permanently as a real directory. */
-export const TICK_LOCK_DIR_PREFIX = "fact-monitor-";
+export { TICK_LOCK_DIR_PREFIX };
 /** The permanent SQLite lock database inside the claimed directory. */
 export const TICK_LOCK_DB_FILENAME = "lock.db";
 

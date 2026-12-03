@@ -23,8 +23,8 @@
  * job while it is still running and echoes its create body as `options`,
  * as the live API does. Any other value lists nothing.
  *
- * Wait witness: the create lock is an exclusive `open(path, "wx")` on
- * `<cache>/crawl/<hash>.lock`. A refused one is logged as `lock-contended`
+ * Wait witness: the create lock publishes a nonempty directory by rename
+ * to `<cache>/crawl/<hash>.lock`. A refused rename is logged as `lock-contended`
  * and a granted one as `lock-acquired`.
  *
  * The after-command quota probe (`/v2/team/credit-usage`) is answered and
@@ -44,19 +44,16 @@ const log = (event, id) => {
   appendFileSync(process.env.SCOUTLINE_TEST_LEDGER, `${ROLE} ${event}${id ? ` ${id}` : ""}\n`);
 };
 
-// The compiled lock code reads `open` off the module namespace, which is a
-// snapshot of this object.
 const lockDir = path.join(process.env.SCOUTLINE_CACHE_DIR, "crawl") + path.sep;
-const isCreateLock = (target) => String(target).startsWith(lockDir) && String(target).endsWith(".lock");
-const open = fsp.open;
-fsp.open = async (target, flags, ...rest) => {
-  if (!isCreateLock(target)) return open.call(fsp, target, flags, ...rest);
+const lockName = /^[0-9a-f]{64}\.lock$/;
+const rename = fsp.rename;
+fsp.rename = async (from, to) => {
+  if (!String(to).startsWith(lockDir) || !lockName.test(path.basename(to))) return rename(from, to);
   try {
-    const handle = await open.call(fsp, target, flags, ...rest);
+    await rename(from, to);
     log("lock-acquired");
-    return handle;
   } catch (error) {
-    if (error.code !== "EEXIST") throw error;
+    if (!["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM"].includes(error.code)) throw error;
     log("lock-contended");
     throw error;
   }
@@ -104,7 +101,7 @@ globalThis.fetch = async (raw, init) => {
     writeFileSync(file("created"), JSON.stringify({ id, body: JSON.parse(init.body) }));
     if (ROLE === "actor" && existsSync(file("race-owner"))) {
       const dir = path.join(process.env.SCOUTLINE_CACHE_DIR, "crawl");
-      const lock = readdirSync(dir).find((name) => name.endsWith(".lock"));
+      const lock = readdirSync(dir).find((name) => lockName.test(name));
       const hash = lock.slice(0, -5);
       writeFileSync(path.join(dir, `${hash}.json`), JSON.stringify({ requestId: "job-other-owner", identityHash: hash, createdAt: new Date().toISOString(), status: "pending" }), { flag: "wx" });
       log("race-owner", "job-other-owner");

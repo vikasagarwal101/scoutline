@@ -27,7 +27,7 @@
 import pkg from "../../../package.json" with { type: "json" };
 
 import { ApiError, AuthError, NetworkError, TimeoutError } from "../../lib/errors.js";
-import { clampTimeoutMs } from "../../lib/timeout.js";
+import { clampTimeoutMs, TIMEOUT_MS_MAX } from "../../lib/timeout.js";
 import type { ProviderQuotaFetch } from "../types.js";
 import { getGlobalFetch } from "../types.js";
 
@@ -378,9 +378,9 @@ export async function fetchTavilyExtract(
   // an explicit extract timeout is not aborted client-side first (mirrors
   // the crawl/map pattern).
   const serverCeilingSeconds = params?.timeout ?? 30;
-  const clientTimeoutMs = Math.max(
-    resolveTimeoutMs(deps.env ?? process.env),
-    serverCeilingSeconds * 1000 + 5000,
+  const clientTimeoutMs = Math.min(
+    TIMEOUT_MS_MAX,
+    Math.max(resolveTimeoutMs(deps.env ?? process.env), serverCeilingSeconds * 1000 + 5000),
   );
   return postTavilyJson(apiKey, EXTRACT_PATH, body, deps, "extract", clientTimeoutMs);
 }

@@ -54,11 +54,13 @@ Options for 'archive get':
   --at <timestamp|best>    Target timestamp or 'best' for nearest (default: best)
   --raw                    Emit raw body content directly
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
+  Reports the capture served after redirects. Unidentified replays fail.
 
 Options for 'archive diff':
   --since <date|duration>  Snapshot boundary: ISO date (2026-08-01), ISO datetime
                            (2026-08-01T12:00:00Z), or duration (30d, 12h, 1w, 2y)
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
+  The replay must identify a capture at or before the boundary.
 
 Global Options:
   --output-format, -O      Output format: data, json, pretty, compact, markdown, refs, tty
@@ -384,33 +386,25 @@ export async function executeArchiveGet(
     );
   }
 
-  let snapshotTimestamp: string;
-  let archiveUrl: string;
-
-  if (options.at && options.at !== "best") {
-    snapshotTimestamp = options.at;
-    archiveUrl = `https://web.archive.org/web/${snapshotTimestamp}/${url}`;
-  } else {
-    const resolved = await resolveAvailableSnapshot(url, options.at, {
+  const requestedTimestamp = options.at && options.at !== "best"
+    ? options.at
+    : (await resolveAvailableSnapshot(url, options.at, {
       ...dependencies,
-      // The availability check honors the caller timeout like the replay
-      // request does (default only when the caller did not set one).
+      // The availability check honors the caller timeout like the replay request.
       ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
-    });
-    snapshotTimestamp = resolved.timestamp;
-    archiveUrl = resolved.archiveUrl;
-  }
+    })).timestamp;
 
   // Notice the `id_` flag right after the timestamp: tells Wayback to return raw original bytes
   const replayBase = dependencies.replayBaseUrl ?? "https://web.archive.org/web";
-  const verbatimFetchUrl = `${replayBase}/${snapshotTimestamp}id_/${url}`;
-  const { statusCode, contentType, buffer } = await fetchWithArchiveBackoff(
+  const verbatimFetchUrl = `${replayBase}/${requestedTimestamp}id_/${url}`;
+  const { snapshotTimestamp, archiveUrl, statusCode, contentType, buffer } = await fetchWithArchiveBackoff(
     verbatimFetchUrl,
     {
       timeout: options.timeout,
       sleep: dependencies.sleep,
     },
     async (res) => {
+      const identity = await identifyServedCapture(res, replayBase);
       const contentLength = res.headers.get("content-length");
       if (contentLength && Number(contentLength) > MAX_BUFFERED_RESPONSE_BYTES) {
         throw new ValidationError(
@@ -423,6 +417,7 @@ export async function executeArchiveGet(
         "Archive capture size",
       );
       return {
+        ...identity,
         statusCode: res.status,
         contentType: res.headers.get("content-type") || undefined,
         buffer,
@@ -767,20 +762,62 @@ async function selectSnapshotAtOrBefore(
 }
 
 /**
+ * A replay selector can be partial or redirect. Only a full timestamp on
+ * the final verbatim replay route identifies the bytes delivered by Fetch.
+ */
+async function identifyServedCapture(
+  response: Response,
+  replayBase: string,
+  cutoff?: { atMs: number; since: string },
+): Promise<{ snapshotTimestamp: string; archiveUrl: string }> {
+  const base = new URL(replayBase);
+  const finalUrl = URL.parse(response.url);
+  const prefix = `${base.pathname.replace(/\/$/, "")}/`;
+  const replayPath = finalUrl?.origin === base.origin && finalUrl.pathname.startsWith(prefix)
+    ? finalUrl.pathname.slice(prefix.length)
+    : "";
+  const [, timestamp = "", target = ""] = /^(\d{14})id_\/(.+)$/.exec(replayPath) ?? [];
+  const original = URL.parse(target);
+  const ms = cdxTimestampMs(timestamp);
+  // Date.parse normalizes some invalid calendar dates. Round-trip to
+  // avoid treating a malformed replay timestamp as a valid capture.
+  if (!finalUrl || !original || !["http:", "https:"].includes(original.protocol) ||
+      !Number.isFinite(ms) ||
+      new Date(ms).toISOString().replace(/\D/g, "").slice(0, 14) !== timestamp) {
+    await response.body?.cancel().catch(() => {});
+    throw new NetworkError("Could not identify the Wayback capture served by the replay.");
+  }
+  if (cutoff && ms > cutoff.atMs) {
+    await response.body?.cancel().catch(() => {});
+    throw new ValidationError(
+      `Wayback replay served capture ${timestamp} after --since ${cutoff.since}.`,
+      "Use 'scoutline archive cdx <url>' to inspect capture coverage.",
+    );
+  }
+  // Keep the final embedded target (including its query), with the
+  // public archive URL form used by Get reports.
+  return {
+    snapshotTimestamp: timestamp,
+    archiveUrl: `${base.origin}${prefix}${timestamp}/${target}${finalUrl.search}`,
+  };
+}
+
+/**
  * Replay a snapshot's RAW original bytes (Wayback `id_` mode) for
  * diff-side consumption. Same bounded-read discipline as archive get.
  */
 async function fetchSnapshotRaw(
   url: string,
-  snapshotTimestamp: string,
+  requestedTimestamp: string,
+  cutoff: { atMs: number; since: string },
   dependencies: {
     sleep?: (ms: number) => Promise<void>;
     replayBaseUrl?: string;
     timeout?: number;
   },
-): Promise<{ raw: Buffer; contentType?: string; statusCode: number }> {
+): Promise<{ snapshotTimestamp: string; raw: Buffer; contentType?: string; statusCode: number }> {
   const replayBase = dependencies.replayBaseUrl ?? "https://web.archive.org/web";
-  const verbatimFetchUrl = `${replayBase}/${snapshotTimestamp}id_/${url}`;
+  const verbatimFetchUrl = `${replayBase}/${requestedTimestamp}id_/${url}`;
   return fetchWithArchiveBackoff(
     verbatimFetchUrl,
     {
@@ -793,6 +830,7 @@ async function fetchSnapshotRaw(
       if (res.status >= 400) {
         throw new NetworkError(`Snapshot replay failed with HTTP ${res.status}.`);
       }
+      const { snapshotTimestamp } = await identifyServedCapture(res, replayBase, cutoff);
       // Declared-length preflight (review): an oversized Content-Length
       // is rejected and cancelled BEFORE the bounded read — a stalled
       // oversized body would otherwise hold the request open for the
@@ -811,6 +849,7 @@ async function fetchSnapshotRaw(
         "Archive capture size",
       );
       return {
+        snapshotTimestamp,
         raw: buffer,
         contentType: res.headers.get("content-type") || undefined,
         statusCode: res.status,
@@ -945,14 +984,14 @@ export async function executeArchiveDiff(
   }
 
   const { atMs, asOf } = resolveSinceInstant(options.since, dependencies.now);
-  const snapshotTimestamp = await selectSnapshotAtOrBefore(url, atMs, options.since, {
+  const requestedTimestamp = await selectSnapshotAtOrBefore(url, atMs, options.since, {
     sleep: dependencies.sleep,
     cdxEndpoint: dependencies.cdxEndpoint,
     metadataMaxBytes: dependencies.metadataMaxBytes,
     ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
   });
   const [snapshot, live] = await Promise.all([
-    fetchSnapshotRaw(url, snapshotTimestamp, {
+    fetchSnapshotRaw(url, requestedTimestamp, { atMs, since: options.since }, {
       sleep: dependencies.sleep,
       replayBaseUrl: dependencies.replayBaseUrl,
       ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
@@ -986,7 +1025,7 @@ export async function executeArchiveDiff(
     schemaVersion: 1,
     url,
     asOf,
-    snapshotTimestamp,
+    snapshotTimestamp: snapshot.snapshotTimestamp,
     finalUrl: live.finalUrl,
     added: diff.added,
     removed: diff.removed,

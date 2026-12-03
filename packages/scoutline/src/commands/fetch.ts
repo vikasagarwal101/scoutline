@@ -46,6 +46,17 @@ const CROSS_ORIGIN_ALLOWED_HEADERS = new Set([
   "content-type",
 ]);
 
+/**
+ * Fetch Standard "request-body-header name": a redirect that discards the
+ * request body discards these with it (HTTP-redirect fetch, step 13).
+ */
+const REQUEST_BODY_HEADERS = new Set([
+  "content-encoding",
+  "content-language",
+  "content-location",
+  "content-type",
+]);
+
 export const FETCH_HELP = `
 scoutline fetch <url> [options] - Direct, binary-safe HTTP client
 
@@ -309,7 +320,12 @@ export async function executeFetch(
       if (colonIdx > 0) {
         const k = h.slice(0, colonIdx).trim();
         const v = h.slice(colonIdx + 1).trim();
-        reqHeaders[k] = v;
+        // Issue #462: field names are case-insensitive (RFC 9110 §5.1), so
+        // an override replaces the default it names whatever its spelling.
+        // Two spellings in one record are one field to fetch, which would
+        // send the default and the override as a single joined value.
+        const existing = Object.keys(reqHeaders).find((key) => key.toLowerCase() === k.toLowerCase());
+        reqHeaders[existing ?? k] = v;
       }
     }
   }
@@ -419,6 +435,11 @@ export async function executeFetch(
         currentMethod = "GET";
         dataFilePath = undefined;
         inlineData = undefined;
+        // Issue #461: the body is gone, and so are the headers that
+        // describe it (Fetch Standard, HTTP-redirect fetch step 13).
+        hopHeaders = Object.fromEntries(
+          Object.entries(hopHeaders).filter(([key]) => !REQUEST_BODY_HEADERS.has(key.toLowerCase())),
+        );
       }
     }
 

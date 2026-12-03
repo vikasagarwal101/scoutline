@@ -1,6 +1,6 @@
 /**
- * Release preflight, postcondition binding, and manual checklist tests
- * for issues #339 and #351.
+ * Release preflight, postcondition binding, release-notes selection, and
+ * manual checklist tests for issues #339, #351, #445, and #481.
  *
  * Uses synthetic command recording in isolated temporary workspaces for
  * precondition/postcondition and dry-run verification, plus real local Git
@@ -78,6 +78,7 @@ function buildStubEnv(baseDir, binDir, statePath, logPath, extra = {}) {
     SCOUTLINE_ARTIFACTS_DIR: path.join(baseDir, "scoutline-artifacts"),
     RELEASE_STUB_STATE: statePath,
     RELEASE_STUB_LOG: logPath,
+    RELEASE_NOTES_CAPTURE: path.join(baseDir, "notes-captured.bin"),
     RELEASE_FIXTURE_ROOT: path.join(baseDir, "repo"),
     ...extra,
   };
@@ -325,6 +326,12 @@ fs.appendFileSync(logPath, JSON.stringify({ cmd: ${JSON.stringify(cmdName)}, arg
 if (${JSON.stringify(cmdName)} === "npm" && args[0] === "view") {
   process.stdout.write((state.registryVersion || "0.25.0") + "\\n");
 }
+if (${JSON.stringify(cmdName)} === "gh" && args[0] === "release") {
+  const i = args.indexOf("--notes-file");
+  if (i >= 0 && process.env.RELEASE_NOTES_CAPTURE) {
+    fs.copyFileSync(args[i + 1], process.env.RELEASE_NOTES_CAPTURE);
+  }
+}
 process.exit(0);
 `;
 
@@ -413,6 +420,33 @@ async function readRepoFiles(repoDir) {
   };
 }
 
+// `tag -l` and `tag --points-at` are reads; any other `git tag` creates one.
+function createsTag(call) {
+  return (
+    call.cmd === "git" &&
+    call.args.includes("tag") &&
+    !call.args.includes("-l") &&
+    !call.args.includes("--points-at")
+  );
+}
+
+function assertNoShip(calls) {
+  assert.ok(!calls.some((c) => c.cmd === "gh"), "no GitHub release may run");
+  assert.ok(!calls.some(createsTag), "no release tag may be created");
+  assert.ok(
+    !calls.some((c) => c.cmd === "git" && c.args.some((a) => ["commit", "push"].includes(a))),
+    "no commit or push may run",
+  );
+  assert.ok(
+    !calls.some(
+      (c) =>
+        (c.cmd === "fnm" && c.args.includes("publish")) ||
+        (c.cmd === "npm" && c.args[0] === "publish"),
+    ),
+    "no npm publish may run",
+  );
+}
+
 function assertNoMutationOrSideEffects(before, after, calls) {
   assert.deepEqual(after, before, "CHANGELOG/package files must stay untouched");
   const forbidden = calls.filter(
@@ -421,9 +455,10 @@ function assertNoMutationOrSideEffects(before, after, calls) {
       c.cmd === "gh" ||
       c.cmd === "npm" ||
       (c.cmd === "git" &&
-        c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a))),
+        (c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a)) ||
+          createsTag(c))),
   );
-  assert.deepEqual(forbidden, [], "no mutation, checkout, push, or publish commands may run");
+  assert.deepEqual(forbidden, [], "no mutation, tag, checkout, push, or publish commands may run");
 }
 
 describe("scripts/release.sh synthetic preflight and postcondition binding (#339)", () => {
@@ -1140,6 +1175,507 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
         preBareRefs,
       );
       assert.deepEqual(await readCalls(fx.logPath), []);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("release notes selection and meaningful-content gate (#445, #481)", () => {
+  const RELEASE_SH_NAME = "scripts/release.sh";
+
+  function releaseScript(fx) {
+    return path.join(fx.repoDir, RELEASE_SH_NAME);
+  }
+
+  async function listLeftoverNotesTemps(baseDir) {
+    let names;
+    try {
+      names = await fs.readdir(path.join(baseDir, "tmp"));
+    } catch (err) {
+      // Only a genuinely absent temp dir means "nothing to clean up".
+      if (err && err.code === "ENOENT") return [];
+      throw err;
+    }
+    return names.filter((name) => name.startsWith("scoutline-release-notes."));
+  }
+
+  async function setChangelog(fx, changelog) {
+    // Both the working copy and the clean snapshot: the dry-run restore reads
+    // from the snapshot, and the pre-mutation gate reads the working copy.
+    await fs.writeFile(path.join(fx.repoDir, "CHANGELOG.md"), changelog, "utf8");
+    await fs.writeFile(path.join(fx.baseDir, "clean", "CHANGELOG.md"), changelog, "utf8");
+  }
+
+  const blankNotesCases = [
+    {
+      name: "an ordinary one-blank-line successor",
+      changelog: "# Changelog\n\n## [Unreleased]\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
+    },
+    {
+      name: "a whitespace-only successor",
+      changelog: "# Changelog\n\n## [Unreleased]\n   \n\t\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
+    },
+    {
+      name: "a zero-byte successor",
+      changelog: "# Changelog\n\n## [Unreleased]\n## [0.24.2] - 2026-11-01\n",
+    },
+    {
+      name: "a Unicode-whitespace-only successor",
+      changelog:
+        "# Changelog\n\n## [Unreleased]\n\u00a0\u3000\u2003\n\n## [0.24.2] - 2026-11-01\n",
+    },
+    {
+      name: "a zero-width-format-only successor",
+      changelog:
+        "# Changelog\n\n## [Unreleased]\n\u200b\u200c\u200d\ufeff\u00ad\n\n## [0.24.2] - 2026-11-01\n",
+    },
+  ];
+
+  for (const tc of blankNotesCases) {
+    it(`rejects ${tc.name} before mutating the tree or shipping`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        await setChangelog(fx, tc.changelog);
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--dry-run"], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.error, null);
+        assert.equal(res.signal, null);
+        assert.equal(res.code, 1, `expected abort; stdout=${res.stdout}\nstderr=${res.stderr}`);
+        assert.match(res.stderr, /empty release notes — aborting/);
+        const after = await readRepoFiles(fx.repoDir);
+        assert.deepEqual(after, before, "blank notes must not mutate CHANGELOG or version files");
+        assertNoMutationOrSideEffects(before, after, await readCalls(fx.logPath));
+        assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), [], "driver temp must be removed");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("aborts a real (non-dry-run) release on a blank successor before commit, tag, push, or publish", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      await setChangelog(
+        fx,
+        "# Changelog\n\n## [Unreleased]\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
+      );
+      const before = await readRepoFiles(fx.repoDir);
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0"], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 1);
+      assert.match(res.stderr, /empty release notes — aborting/);
+      const after = await readRepoFiles(fx.repoDir);
+      assert.deepEqual(after, before);
+      assertNoMutationOrSideEffects(before, after, await readCalls(fx.logPath));
+      assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), []);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the extracted CHANGELOG section as release notes, byte for byte", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0"], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+
+      const expectedNotes = "\n### Fixed\n\n- Fix release preflight checks.\n\n";
+      const calls = await readCalls(fx.logPath);
+      const ghCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "release");
+      assert.ok(ghCall, "gh release create must run");
+      const notesIdx = ghCall.args.indexOf("--notes-file");
+      assert.notEqual(notesIdx, -1, "gh release create must receive --notes-file");
+      const captured = await fs.readFile(
+        path.join(fx.baseDir, "notes-captured.bin"),
+        "utf8",
+      );
+      assert.equal(captured, expectedNotes, "extracted CHANGELOG section must be passed unchanged");
+      assert.equal(
+        Buffer.byteLength(expectedNotes),
+        Buffer.byteLength(captured),
+        "no byte may be added or dropped",
+      );
+      assert.match(res.stdout, new RegExp(`notes: ${Buffer.byteLength(expectedNotes)} bytes \\(CHANGELOG section\\)`));
+      assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), [], "driver temp must be removed");
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ships --notes-file bytes unchanged and never deletes the caller's file", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      const notesPath = path.join(fx.baseDir, "curated notes.md");
+      // Exact bytes on purpose: internal double spaces, trailing spaces, no
+      // final newline, and multibyte UTF-8. Any copy/re-encode/trim would
+      // change the buffer.
+      const curated = Buffer.from(
+        "## What's new\n\n- Curated  note — 日本語  \n- No final newline",
+        "utf8",
+      );
+      await fs.writeFile(notesPath, curated);
+
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+
+      const calls = await readCalls(fx.logPath);
+      const ghCall = calls.find((c) => c.cmd === "gh" && c.args[0] === "release");
+      assert.ok(ghCall, "gh release create must run");
+      const notesIdx = ghCall.args.indexOf("--notes-file");
+      assert.notEqual(notesIdx, -1);
+      const shippedPath = ghCall.args[notesIdx + 1];
+      assert.notEqual(shippedPath, notesPath, "gh must read the frozen snapshot, not the caller path");
+      assert.match(
+        path.basename(shippedPath),
+        /^scoutline-release-notes\./,
+        "the frozen snapshot must be a driver-owned temporary file",
+      );
+
+      const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"));
+      assert.deepEqual(captured, curated, "curated bytes must reach gh unchanged");
+      assert.deepEqual(await fs.readFile(notesPath), curated, "caller file must survive the run");
+      assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), []);
+
+      // The curated path replaces the CHANGELOG body; the retitle still ran.
+      const files = await readRepoFiles(fx.repoDir);
+      assert.match(files.changelog, /^# Changelog\n\n## \[Unreleased\]\n\n## \[0\.25\.0\] - /);
+      assert.ok(
+        calls.some((c) => c.cmd === "git" && c.args.includes("commit")),
+        "curated notes must not block the release commit",
+      );
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("curated notes override a blank CHANGELOG successor", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      await setChangelog(
+        fx,
+        "# Changelog\n\n## [Unreleased]\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
+      );
+      const notesPath = path.join(fx.baseDir, "curated.md");
+      const curated = "## What's new\n\n- Curated notes for an empty section.\n";
+      await fs.writeFile(notesPath, curated, "utf8");
+
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+      const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
+      assert.equal(captured, curated);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the caller's notes file untouched when a gate fails after validation", async () => {
+    const fx = await createSyntheticFixture({ failOn: "test:offline" });
+    try {
+      const notesPath = path.join(fx.baseDir, "curated-notes.md");
+      const curated = Buffer.from("## What's new\n\n- Never shipped — gate fails.\n", "utf8");
+      await fs.writeFile(notesPath, curated);
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.notEqual(res.code, 0, "a failing gate must abort the release");
+      assert.match(
+        res.stdout,
+        /== gates \(offline \+ glob\) ==/,
+        "the run must reach the gate step, not abort earlier",
+      );
+      assert.doesNotMatch(
+        res.stdout,
+        /resolve release notes/,
+        "the abort must land at the gate, after the notes snapshot",
+      );
+      assert.deepEqual(
+        await fs.readFile(notesPath),
+        curated,
+        "the caller-owned notes file must survive a failed release",
+      );
+      assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), [], "snapshot must be removed");
+      assertNoShip(await readCalls(fx.logPath));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("anchors a relative TMPDIR so the snapshot survives the repo-root cd", async () => {
+    for (const args of [
+      ["0.25.0", "--notes-file", "notes.md", "--dry-run"],
+      ["0.25.0", "--dry-run"],
+    ]) {
+      const fx = await createSyntheticFixture();
+      try {
+        await fs.mkdir(path.join(fx.baseDir, "reltmp"), { recursive: true });
+        await fs.writeFile(
+          path.join(fx.baseDir, "notes.md"),
+          "## What's new\n\n- Relative TMPDIR note.\n",
+          "utf8",
+        );
+        const env = { ...fx.env, TMPDIR: "reltmp" };
+        const res = await runCmd("bash", [releaseScript(fx), ...args], {
+          cwd: fx.baseDir,
+          env,
+        });
+        assert.equal(
+          res.code,
+          0,
+          `expected success for ${args.join(" ")}; stderr=${res.stderr}\nstdout=${res.stdout}`,
+        );
+        const leftovers = (await fs.readdir(path.join(fx.baseDir, "reltmp"))).filter((name) =>
+          name.startsWith("scoutline-release-notes."),
+        );
+        assert.deepEqual(leftovers, [], "the snapshot must be cleaned up under a relative TMPDIR");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("accepts Unicode spaces around text and emoji-only notes", async () => {
+    for (const content of [
+      "\u00a0\n## What's new\n\u3000\n- Real note.\n",
+      "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\n",
+    ]) {
+      const fx = await createSyntheticFixture();
+      try {
+        const notesPath = path.join(fx.baseDir, "unicode-notes.md");
+        await fs.writeFile(notesPath, content, "utf8");
+        const res = await runCmd(
+          "bash",
+          [releaseScript(fx), "0.25.0", "--notes-file", notesPath, "--dry-run"],
+          { cwd: fx.repoDir, env: fx.env },
+        );
+        assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+        const calls = await readCalls(fx.logPath);
+        assert.ok(!calls.some((c) => c.cmd === "gh"), "dry-run must not create a GitHub release");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  const aliasCases = [
+    {
+      name: "direct CHANGELOG.md path",
+      alias: (fx) => path.join(fx.repoDir, "CHANGELOG.md"),
+    },
+    {
+      name: "symlink to CHANGELOG.md",
+      alias: async (fx, target) => {
+        const aliasPath = path.join(fx.baseDir, "notes-symlink.md");
+        await fs.symlink(target, aliasPath);
+        return aliasPath;
+      },
+    },
+    {
+      name: "hard link to CHANGELOG.md",
+      alias: async (fx, target) => {
+        const aliasPath = path.join(fx.baseDir, "notes-hard.md");
+        await fs.link(target, aliasPath);
+        return aliasPath;
+      },
+    },
+  ];
+
+  for (const tc of aliasCases) {
+    it(`freezes curated bytes when --notes-file aliases a release-rewritten file (${tc.name})`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        const changelogPath = path.join(fx.repoDir, "CHANGELOG.md");
+        const original = await fs.readFile(changelogPath, "utf8");
+        const notesPath = await tc.alias(fx, changelogPath);
+        const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+        const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
+        assert.equal(captured, original, "gh must receive the bytes validated before the retitle");
+        const files = await readRepoFiles(fx.repoDir);
+        assert.notEqual(files.changelog, original, "the release must still retitle the CHANGELOG");
+        assert.match(files.changelog, /^# Changelog\n\n## \[Unreleased\]\n\n## \[0\.25\.0\] - /);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  const curatedRejectCases = [
+    {
+      name: "a missing notes file",
+      prepare: async () => ({ path: null, content: null }),
+      expectedErr: /release notes file not found/,
+    },
+    {
+      name: "a whitespace-only notes file",
+      prepare: async () => ({ content: "  \n\t\n\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "an empty notes file",
+      prepare: async () => ({ content: "" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a Unicode-whitespace-only notes file",
+      prepare: async () => ({ content: "\u00a0\u3000\u2003\n\u00a0\u202f\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a BOM-and-zero-width-only notes file",
+      prepare: async () => ({ content: "\ufeff\u200b\u2060\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a zero-width-joiner-and-soft-hyphen-only notes file",
+      prepare: async () => ({ content: "\u200d\u200c\u00ad\u180e\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a directory instead of a file",
+      prepare: async () => ({ directory: true }),
+      expectedErr: /not a regular file/,
+    },
+  ];
+
+  for (const tc of curatedRejectCases) {
+    it(`rejects ${tc.name} before any mutation or side effect`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        const spec = await tc.prepare();
+        const notesPath = path.join(fx.baseDir, "notes.md");
+        if (spec.directory) {
+          await fs.mkdir(notesPath);
+        } else if (spec.content !== null) {
+          await fs.writeFile(notesPath, spec.content, "utf8");
+        }
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.error, null);
+        assert.equal(res.signal, null);
+        assert.equal(res.code, 1, `expected abort; stdout=${res.stdout}\nstderr=${res.stderr}`);
+        assert.match(res.stderr, tc.expectedErr);
+        const after = await readRepoFiles(fx.repoDir);
+        assert.deepEqual(after, before, "rejected notes must not mutate CHANGELOG or version files");
+        assertNoMutationOrSideEffects(before, after, await readCalls(fx.logPath));
+        assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), []);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("rejects unknown or malformed arguments with a loud usage error", async () => {
+    const cases = [
+      { args: ["0.25.0", "--nope"], expectedErr: /unknown argument: --nope/ },
+      { args: ["0.25.0", "--notes-file"], expectedErr: /--notes-file requires a path/ },
+      { args: ["0.25.0", "--notes-file", "--dry-run"], expectedErr: /--notes-file requires a path, got option: --dry-run/ },
+      {
+        args: ["0.25.0", "--notes-file", "notes.md", "--notes-file", "other.md"],
+        expectedErr: /--notes-file may only be given once/,
+      },
+      { args: ["0.25.0", "--dry-run", "--dry-run"], expectedErr: /--dry-run may only be given once/ },
+    ];
+    for (const tc of cases) {
+      const fx = await createSyntheticFixture();
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [releaseScript(fx), ...tc.args], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.code, 1, `expected usage rejection for ${tc.args.join(" ")}`);
+        assert.match(res.stderr, tc.expectedErr);
+        assert.match(res.stderr, /usage: scripts\/release\.sh <X\.Y\.Z> \[--dry-run\] \[--notes-file <path>\]/);
+        const after = await readRepoFiles(fx.repoDir);
+        assert.deepEqual(after, before);
+        assertNoMutationOrSideEffects(before, after, await readCalls(fx.logPath));
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("accepts either flag order, resolves a caller-relative notes path, and leaves it intact on dry-run", async () => {
+    for (const args of [
+      ["0.25.0", "--dry-run", "--notes-file", "relative-notes.md"],
+      ["0.25.0", "--notes-file", "relative-notes.md", "--dry-run"],
+    ]) {
+      const fx = await createSyntheticFixture();
+      try {
+        const relativePath = path.join(fx.baseDir, "relative-notes.md");
+        const curated = "## What's new\n\n- Relative path notes.\n";
+        await fs.writeFile(relativePath, curated, "utf8");
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [releaseScript(fx), ...args], {
+          cwd: fx.baseDir,
+          env: fx.env,
+        });
+        assert.equal(
+          res.code,
+          0,
+          `expected dry-run success for ${args.join(" ")}; stderr=${res.stderr}\nstdout=${res.stdout}`,
+        );
+        assert.deepEqual(await readRepoFiles(fx.repoDir), before, "dry-run must restore the tree");
+        assert.equal(
+          await fs.readFile(relativePath, "utf8"),
+          curated,
+          "dry-run must never delete the caller's notes file",
+        );
+        const calls = await readCalls(fx.logPath);
+        assert.ok(!calls.some((c) => c.cmd === "gh"), "dry-run must not create a GitHub release");
+        assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), []);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("removes the driver-owned notes temp when a gate fails after extraction", async () => {
+    const fx = await createSyntheticFixture({ failOn: "test:offline" });
+    try {
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0"], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.notEqual(res.code, 0, "a failing gate must abort the release");
+      assert.match(
+        res.stdout,
+        /== gates \(offline \+ glob\) ==/,
+        "the run must reach the gate step, not abort earlier",
+      );
+      assert.doesNotMatch(
+        res.stdout,
+        /resolve release notes/,
+        "the abort must land at the gate, after extraction",
+      );
+      assert.deepEqual(
+        await listLeftoverNotesTemps(fx.baseDir),
+        [],
+        "the driver's mktemp file must be removed even when a gate fails",
+      );
+      assertNoShip(await readCalls(fx.logPath));
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }

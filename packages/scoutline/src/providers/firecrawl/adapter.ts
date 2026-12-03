@@ -74,7 +74,9 @@ import {
   withAsyncFileLock,
   DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_LOCK_STALE_MS,
+  LockTimeoutError,
 } from "../../lib/async-file-lock.js";
+import { isTestIsolationViolation } from "../../lib/test-isolation.js";
 import {
   ApiError,
   AuthError,
@@ -1126,6 +1128,27 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
       const sleep = makeCrawlSleep(transport, signal);
 
       try {
+        // Never wait behind a live creator after earning a terminal outcome.
+        // A later create/recovery can break a stale lock through the normal path.
+        const removeOwnedState = async (jobId: string): Promise<void> => {
+          let entered = false;
+          try {
+            await withAsyncFileLock(stateDir, identityHash, async () => {
+              entered = true;
+              const state = await stateFile.read(identityHash);
+              if (state?.requestId === jobId) await stateFile.remove(identityHash);
+            }, {
+              timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+              staleMs: DEFAULT_LOCK_STALE_MS,
+              setTimeout: transport?.setTimeout,
+              timeoutLabel: "Firecrawl crawl",
+              noWait: true,
+            });
+          } catch (error) {
+            if (!entered && error instanceof LockTimeoutError) return;
+            throw error;
+          }
+        };
         // 1. Resume: an in-flight job for this request was already persisted
         //    (Ctrl-C / crash mid-poll). Poll it instead of creating a second
         //    one (double-charge prevention).
@@ -1164,18 +1187,18 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
             // stays so a re-run re-polls this already-completed (and paid-
             // for) job instead of POSTing a second, doubly-charging one.
             const result = await collectCrawlResult(poll, apiKey, request, transport);
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             return result;
           }
           if (poll.status === "failed") {
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             throw new ApiError("Firecrawl crawl job failed", 500);
           }
           if (poll.status === "cancelled") {
             // F-3: "cancelled" is a documented terminal poll status. Drop
             // state and throw a typed terminal — 499 is the standard
             // client-closed-request code, keeping the retry classifier clean.
-            await stateFile.remove(identityHash);
+            await removeOwnedState(id);
             throw new ApiError("Firecrawl crawl job cancelled", 499);
           }
           if (poll.status === "not_found") {
@@ -1212,6 +1235,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
           await sleep(pollIntervalMs);
         }
       } catch (error) {
+        if (isTestIsolationViolation(error)) throw error;
         throw normalizeFirecrawlError(error);
       }
     },

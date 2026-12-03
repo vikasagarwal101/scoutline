@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. If its lock is held, cleanup is skipped without delaying the completed result or terminal error; later creation or recovery can reclaim a stale lock. (#455)
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

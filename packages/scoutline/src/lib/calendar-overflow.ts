@@ -1,3 +1,9 @@
+// The ISO 8601 date, date-time and expanded-year spellings, with t and z
+// in either case. V8 reads these as written and sends anything else to its
+// fallback parser, including a value with surrounding whitespace.
+const ISO_DATE_TIME =
+  /^(\d{4}|[+-]\d{6})-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+
 /**
  * Calendar-overflow check shared by every cutoff that accepts an ISO date
  * (`archive --since`, `history recall --as-of`, `history export --since`).
@@ -16,12 +22,6 @@
  * Values that do not open with a numeric year-month-day (epoch-ms, other
  * legacy spellings) are not this check's business: `false`.
  */
-// The ISO 8601 date, date-time and expanded-year spellings, with t and z
-// in either case. V8 reads these as written and sends anything else to its
-// fallback parser, including a value with surrounding whitespace.
-const ISO_DATE_TIME =
-  /^(\d{4}|[+-]\d{6})-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
-
 export function isCalendarOverflow(value: string): boolean {
   // Year-first numeric dates as both V8's ISO parser and its legacy
   // fallback read them: a 4-6 digit year with an optional sign (the ISO

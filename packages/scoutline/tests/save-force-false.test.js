@@ -27,6 +27,12 @@ globalThis.fetch = async (url) => {
         ["space-False", ["--save-force", "False"], "VALIDATION_ERROR"],
         ["equals-FALSE", ["--save-force=FALSE"], "VALIDATION_ERROR"],
         ["space-FALSE", ["--save-force", "FALSE"], "VALIDATION_ERROR"],
+        ["equals-0", ["--save-force=0"], "VALIDATION_ERROR"],
+        ["equals-no", ["--save-force=no"], "VALIDATION_ERROR"],
+        ["equals-NO", ["--save-force=NO"], "VALIDATION_ERROR"],
+        ["equals-off", ["--save-force=off"], "VALIDATION_ERROR"],
+        ["equals-Off", ["--save-force=Off"], "VALIDATION_ERROR"],
+        ["after-other-equals", ["--output-format=data", "--save-force=off"], "VALIDATION_ERROR"],
         ["no-force", [], "FILE_ERROR"],
         ["bare", ["--save-force"], "success"],
         ["empty-equals", ["--save-force="], "success"],
@@ -60,17 +66,20 @@ globalThis.fetch = async (url) => {
         }
       }
     }
-    // A bare global switch can precede the command's query; "off" is a
-    // legitimate positional, not an attached boolean value.
-    const dir = join(root, "positional-off");
-    await mkdir(dir);
-    const target = join(dir, "export.json");
-    const calls = join(dir, "calls");
-    await writeFile(target, "original bytes");
-    const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, SCOUTLINE_CONFIG_DIR: join(dir, "config"), SCOUTLINE_ARTIFACTS_DIR: join(dir, "artifacts"), MOCK_CALLS: calls, NODE_OPTIONS: `--import=${mock}`, JINA_API_KEY: "synthetic-key" };
-    const result = await exec(process.execPath, [cli, "search", "--save-force", "off", "--provider", "jina", "--no-fallback", "--save", target], { env });
-    assert.match(await readFile(calls, "utf8"), /https:\/\/s\.jina\.ai\/off/);
-    assert.notEqual(await readFile(target, "utf8"), "original bytes", result.stderr);
+    // A bare global switch can precede a legitimate command query.
+    for (const strict of ["0", "1"]) {
+      for (const query of ["0", "no", "off"]) {
+        const dir = join(root, `positional-${strict}-${query}`);
+        await mkdir(dir);
+        const target = join(dir, "export.json");
+        const calls = join(dir, "calls");
+        await writeFile(target, "original bytes");
+        const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, SCOUTLINE_CONFIG_DIR: join(dir, "config"), SCOUTLINE_ARTIFACTS_DIR: join(dir, "artifacts"), SCOUTLINE_STRICT_FLAGS: strict, MOCK_CALLS: calls, NODE_OPTIONS: `--import=${mock}`, JINA_API_KEY: "synthetic-key" };
+        const result = await exec(process.execPath, [cli, "search", "--save-force", query, "--provider", "jina", "--no-fallback", "--save", target], { env });
+        assert.ok((await readFile(calls, "utf8")).trim().split("\n").includes(`https://s.jina.ai/${query}`));
+        assert.notEqual(await readFile(target, "utf8"), "original bytes", result.stderr);
+      }
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

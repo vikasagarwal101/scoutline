@@ -125,6 +125,12 @@ test("raw call validates dry-run before invoking the synthetic client", async (t
       assert.deepEqual(JSON.parse(embedded.stdout).args, { text: "--dry-run=false" });
       assert.deepEqual(embedded.resolved, ["synthetic.tool"]);
       assert.deepEqual(embedded.invoked, []);
+      const saveForceValue = await run(["call", "synthetic.tool", "--json=--save-force=off"], strict);
+      assert.doesNotMatch(saveForceValue.stderr, /--save-force does not accept/);
+      const saveForceFlag = await run(["call", "synthetic.tool", "--dry-run", "--save-force=off"], strict);
+      assert.equal(JSON.parse(saveForceFlag.stderr).code, "VALIDATION_ERROR");
+      assert.match(saveForceFlag.stderr, /--save-force does not accept/);
+      assert.deepEqual(saveForceFlag.invoked, []);
       const otherEquals = await run(["call", "synthetic.tool", "--json=--dry-run=false"], strict);
       assert.doesNotMatch(otherEquals.stderr, /boolean flag and takes no value/);
       const otherValue = await run(["call", "synthetic.tool", "--json=--dry-run", "false"], strict);

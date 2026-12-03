@@ -360,7 +360,7 @@ Global Options:
   -O <mode>                                                     Alias for --output-format
   --save [<path>]      Save the result as a clean report (content + requestId) after a successful shared-capability run (search/read/crawl/map/research/repo/vision). Master copy in the artifact store; <path> also receives an export copy. A valueless --save (trailing, or followed by another option, e.g. --save --save-format markdown) writes the master only. Refuses an existing export target without --save-force.
   --save-format <json|markdown>  Report format (default: json)
-  --save-force         Overwrite an existing export target (bare switch; explicit false is rejected)
+  --save-force         Overwrite an existing export target (rejects false and attached =0/=no/=off)
   --isolated           Run in process-isolated state: unique artifacts namespace and per-process caches; stateful commands refuse
 
 Help:
@@ -983,7 +983,11 @@ export const IF_ARMS = new Set(
   ),
 );
 
-function extractGlobalOptions(args: string[], separatedFormatOptions: ReadonlySet<number>): {
+function extractGlobalOptions(
+  args: string[],
+  separatedFormatOptions: ReadonlySet<number>,
+  attachedSaveForceOptions: ReadonlySet<number>,
+): {
   outputFormat?: string;
   forcePretty?: boolean;
   forceRaw?: boolean;
@@ -1110,9 +1114,10 @@ function extractGlobalOptions(args: string[], separatedFormatOptions: ReadonlySe
     if (arg === "--save-force") {
       // A literal false is not consent to overwrite. Equals normalization
       // makes both --save-force=false and --save-force false reach here.
-      if (/^false$/i.test(args[i + 1] ?? "")) {
+      const value = args[i + 1] ?? "";
+      if (/^false$/i.test(value) || (attachedSaveForceOptions.has(i) && /^(?:0|no|off)$/i.test(value))) {
         throw new ValidationError(
-          "--save-force does not accept false.",
+          "--save-force does not accept false or an attached 0, no, or off value.",
           "Omit --save-force to preserve an existing export, or use the bare switch to overwrite it.",
         );
       }
@@ -6961,8 +6966,10 @@ export async function main(
   const normalizeWithOrigins = (preserveUnregister: boolean, preserveRawCall = false) => {
     const tokens: string[] = [];
     const separatedFormatOptions = new Set<number>();
+    const attachedSaveForceOptions = new Set<number>();
     for (const [index, arg] of args.entries()) {
       if (arg === "--output-format" || arg === "-O") separatedFormatOptions.add(tokens.length);
+      if (arg.startsWith("--save-force=")) attachedSaveForceOptions.add(tokens.length);
       tokens.push(...(preserveRawCall && arg === "--dry-run"
         ? [args[index + 1] !== undefined && !args[index + 1]!.startsWith("-") ? rawCallMarker : rawCallBareMarker]
         : preserveRawCall && arg.startsWith("--dry-run=")
@@ -6971,7 +6978,7 @@ export async function main(
         ? [arg]
         : normalizeEqualsFormFlags([arg])));
     }
-    return { tokens, separatedFormatOptions };
+    return { tokens, separatedFormatOptions, attachedSaveForceOptions };
   };
   const normalized = normalizeWithOrigins(false);
   const normalizedArgs = normalized.tokens;
@@ -6986,13 +6993,13 @@ export async function main(
     if (args.some((arg) => arg === "--dry-run" || arg.startsWith("--dry-run="))) {
       const aligned = normalizeWithOrigins(false, true);
       try {
-        const candidate = extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions);
+        const candidate = extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions, aligned.attachedSaveForceOptions);
         if (candidate.rest[0] === "call") rawCallExtracted = candidate;
       } catch {
         // Preserve ordinary global extraction errors below.
       }
     }
-    extracted = rawCallExtracted ?? extractGlobalOptions(normalizedArgs, normalized.separatedFormatOptions);
+    extracted = rawCallExtracted ?? extractGlobalOptions(normalizedArgs, normalized.separatedFormatOptions, normalized.attachedSaveForceOptions);
     // #358: Preserve raw `--unregister=<nonempty>` tokens unsplit when
     // deriving `init` command admission, help precedence, validation, and
     // reversal so:
@@ -7011,7 +7018,7 @@ export async function main(
     const firstRest = extracted.rest[0];
     const extractForInit = () => {
       const aligned = normalizeWithOrigins(true);
-      return extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions).rest;
+      return extractGlobalOptions(aligned.tokens, aligned.separatedFormatOptions, aligned.attachedSaveForceOptions).rest;
     };
     if (hasValuedEqualsUnregisterInArgs && firstRest === "init") {
       initAlignedRest = extractForInit();

@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Reject explicit false values for `--save-force` before dispatch so they cannot overwrite an existing export.
+- Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
 
 ## [0.25.0] - 2026-12-03
 

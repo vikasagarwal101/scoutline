@@ -48,6 +48,13 @@
   skill into every documented agent home, then requires every relative path
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
+- **Early investigation interrupts (#467):** When a user interrupt cancels
+  the input read in `scoutline investigate --workflow` or `--requirements`
+  mode, the error envelope now reports `code: "USER_CANCELLED"` with exit 130
+  and no `statusCode` or `help`, the contract every other user cancellation
+  uses. It reported `VALIDATION_ERROR` with `statusCode: 400`. Stdout stays
+  empty, nothing is dispatched, and a malformed document still reports
+  `VALIDATION_ERROR`.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
 
 ### Release notes selection and blank-note gate (#445, #481)

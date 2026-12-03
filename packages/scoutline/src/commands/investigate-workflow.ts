@@ -37,6 +37,7 @@ import {
   composeLeanRuntime,
   countingSeam,
   beginOwnedInterruption,
+  inputInterruption,
   raceWithInterrupt,
   type OwnedInterruption,
   physicalAttemptCeiling,
@@ -406,15 +407,16 @@ export async function handleInvestigateWorkflow(
   // envelope validation, runtime composition and delivery all sit inside
   // the signal window; an interrupt settles 130.
   const owned = beginOwnedInterruption(deps);
+  const inputOwned = inputInterruption(owned, "investigate workflow");
   try {
-    owned.settle();
+    inputOwned.settle();
     const text = await raceWithInterrupt(
       args.source.kind === "stdin"
         ? deps.readStdin(owned.controller.signal)
         : deps.readFile(args.source.path),
-      owned,
+      inputOwned,
     );
-    owned.settle();
+    inputOwned.settle();
     if (Buffer.byteLength(text, "utf8") > MAX_REQUIREMENTS_BYTES) {
       throw new ValidationError(`workflow document exceeds the ${MAX_REQUIREMENTS_BYTES}-byte input ceiling.`);
     }

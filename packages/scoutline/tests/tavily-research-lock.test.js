@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -42,10 +42,17 @@ async function fixture(t) {
     }
   });
 
-  function tavily(actor, replies, timer) {
+  function tavily(actor, replies, { timer, beforeReadReturns } = {}) {
     const settled = gate();
     const descriptor = createTavilyDescriptor({
-      researchStateFile: state,
+      researchStateFile: beforeReadReturns === undefined ? state : {
+        ...state,
+        async read(key) {
+          const saved = await state.read(key);
+          await beforeReadReturns();
+          return saved;
+        },
+      },
       researchStateDir: dir,
       transport: {
         setTimeout: timer,
@@ -208,10 +215,10 @@ test('Tavily terminal cleanup reclaims a stale owner without waiting', { timeout
       const expired = new Date(Date.now() - 11 * 60 * 1000);
       await utimes(marker, expired, expired);
     }),
-  ], (fn, ms) => {
+  ], { timer(fn, ms) {
     if (ms <= 500) waits.push(ms);
     return setTimeout(fn, ms);
-  }));
+  } }));
   assertTerminal(result, 'completed', 'earned report');
   assert.deepEqual(f.ledger, [['terminal', 'POST', 'old'], ['terminal', 'GET', 'old']]);
   assert.equal(await f.read(), null);
@@ -229,10 +236,10 @@ for (const mode of ['expired', 'create', 'adopt']) {
     const primary = f.tavily('primary', [
       ...(mode === 'adopt' ? [] : [post('initial')]),
       get('initial', completed('primary'), async () => assert.equal((await f.read())?.requestId, 'initial')),
-    ], (fn, ms) => {
+    ], { timer(fn, ms) {
       if (ms <= 500) waiting.resolve();
       return setTimeout(fn, ms);
-    });
+    } });
     const fallback = createExaDescriptor({
       researchStateFile: createProductionAsyncJobStateFile(join(f.dir, 'exa')),
       researchStateDir: join(f.dir, 'exa'),
@@ -262,6 +269,47 @@ for (const mode of ['expired', 'create', 'adopt']) {
         : [...(mode === 'adopt' ? [] : [['primary', 'POST', 'initial']]), ['primary', 'GET', 'initial']],
       state: undefined,
     });
+  });
+}
+
+for (const savedId of ['existing', null]) {
+  test(`Tavily expiry during ${savedId ? 'resume read' : 'locked initial re-read'}`, { timeout: 15000 }, async t => {
+    const f = await fixture(t);
+    if (savedId !== null) {
+      const holder = f.holdLock(savedId);
+      await holder.held;
+      holder.release();
+      await holder.done;
+    }
+    const saved = await f.read();
+    assert.equal(saved?.requestId ?? null, savedId);
+    const reading = f.gate(), returnRead = f.gate();
+    const delayedRead = savedId === null ? 2 : 1;
+    let reads = 0;
+    const primary = f.tavily('primary', [savedId === null
+      ? post('expired')
+      : get(savedId, completed('expired'))], {
+      async beforeReadReturns() {
+        if (++reads === delayedRead) {
+          reading.resolve();
+          await returnRead.promise;
+        }
+      },
+    });
+    const lock = join(f.dir, `${f.hash}.lock`);
+    const run = f.dispatch(primary, { seconds: 1 });
+    await reading.promise;
+    if (savedId === null) assert.ok((await stat(lock)).isDirectory());
+    const result = await run;
+    assert.equal(result.code, 1);
+    assert.equal(JSON.parse(result.stderr.trim().split('\n').at(-1)).code, 'TIMEOUT_ERROR');
+    assert.equal(result.stdout, '');
+
+    returnRead.resolve();
+    await primary.settled;
+    assert.deepEqual(f.ledger, []);
+    assert.deepEqual(await f.read(), saved);
+    await assert.rejects(stat(lock), { code: 'ENOENT' });
   });
 }
 

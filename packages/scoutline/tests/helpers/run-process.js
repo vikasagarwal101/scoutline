@@ -2,8 +2,8 @@
  * Test helper: run the scoutline CLI as a subprocess with deterministic
  * environment, captured stdout/stderr, and a numeric exit code.
  *
- * On timeout, the helper aborts and surfaces an Error rather than returning
- * ambiguous output.
+ * On timeout, and when the child is terminated by a signal (#456), the
+ * helper surfaces an Error rather than returning ambiguous output.
  *
  * T3b: the helper isolates the subprocess from the developer's real
  * ~/.scoutline/config.json by pointing SCOUTLINE_CONFIG_DIR at a temp
@@ -204,7 +204,7 @@ export async function runProcess(args, options = {}) {
       spawnError = err;
     });
 
-    proc.on("close", async (code) => {
+    proc.on("close", async (code, signal) => {
       clearTimeout(timer);
       // #167 per-call cleanup: remove ONLY the dirs this call mkdtemp'd.
       // allSettled keeps an rm failure from failing a green subprocess
@@ -226,7 +226,20 @@ export async function runProcess(args, options = {}) {
         );
         return;
       }
-      resolve({ stdout, stderr, code: code ?? 0, createdTempDirs: created });
+      // #456: Node reports a null code when the child was terminated by a
+      // signal: it has no exit status, so this is never a successful run.
+      if (code === null) {
+        reject(
+          new Error(
+            `scoutline process terminated by ${signal ? `signal ${signal}` : "an unknown signal"}. ` +
+              `argv=${JSON.stringify(args)} ` +
+              `stdout=${JSON.stringify(stdout.slice(0, 500))} ` +
+              `stderr=${JSON.stringify(stderr.slice(0, 500))}`,
+          ),
+        );
+        return;
+      }
+      resolve({ stdout, stderr, code, createdTempDirs: created });
     });
   });
 }

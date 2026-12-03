@@ -52,7 +52,7 @@ Options for 'archive cdx':
 
 Options for 'archive get':
   --at <timestamp|best>    Target timestamp or 'best' for nearest (default: best)
-  --raw                    Emit raw body content directly
+  --raw                    Replay the body directly, byte-exact (explicit -O wins)
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
   Reports the capture served after redirects. Unidentified replays fail.
 
@@ -537,6 +537,12 @@ export async function archiveGetCommand(
     kind: "data",
     data,
     presentations,
+    // #444: a raw text replay is a content surface, not a formatted line.
+    // Only `--raw` with a decoded body is byte-exact; the binary/status
+    // fallback and every JSON mode keep the ordinary presentation contract.
+    ...(options.raw === true && data.content !== undefined
+      ? { verbatimPresentation: true }
+      : {}),
     exitCode: data.statusCode >= 400 ? 1 : 0,
   };
 }

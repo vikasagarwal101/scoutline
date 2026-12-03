@@ -572,7 +572,9 @@ scoutline archive diff https://example.com/docs --since 30d   # snapshot vs live
 ```
 
 `archive get` reports the timestamp and archive URL of the capture Wayback
-serves after redirects. `--at` selects the requested replay. `archive diff`
+serves after redirects. `--at` selects the requested replay. `--raw` replays
+the decoded body on stdout byte-for-byte — the capture's own trailing-newline
+state is preserved and an explicit `-O` still wins. `archive diff`
 requires the served capture to be at or before `--since`, including the exact
 boundary. Both commands fail when the final replay cannot identify the capture.
 

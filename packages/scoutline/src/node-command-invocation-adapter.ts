@@ -123,6 +123,15 @@ export function createNodeCommandInvocationAdapter(): CommandInvocationAdapter {
       process.stdout.write(value + "\n");
     },
 
+    /**
+     * Exact-bytes sibling of `writeStdout` for content surfaces that must
+     * round-trip (#444): no terminator is added, so a replayed body keeps
+     * its own trailing-newline state, including none at all.
+     */
+    writeStdoutVerbatim(value: string): void {
+      process.stdout.write(value);
+    },
+
     writeStderr(value: string): void {
       // The adapter is the sole authority for trailing newlines on stderr.
       // Strip ALL trailing newlines from the caller's value so that call

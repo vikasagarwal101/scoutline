@@ -25,6 +25,13 @@ export interface DataCommandResult<T = unknown> {
   readonly presentations?: CommandPresentations;
   readonly exitCode?: number;
   /**
+   * Mark the selected text-mode presentation as a verbatim stdout payload:
+   * the adapter writes those exact bytes with no added terminator (#444).
+   * Honored only when the presentation override for the resolved text mode
+   * is what gets selected; `data`/`json`/`pretty` output is never verbatim.
+   */
+  readonly verbatimPresentation?: boolean;
+  /**
    * Pre-projection (pre-`--fields`) rows for capabilities whose journal
    * skeleton must preserve url+title identities even when the user
    * projects away those fields in the command output.
@@ -55,6 +62,14 @@ export interface CommandInvocationAdapter {
   readonly environmentOutputMode?: string;
   readStdin(maxBytes?: number, signal?: AbortSignal): Promise<string>;
   writeStdout(value: string): void;
+  /**
+   * Write an already-selected stdout value with no terminator. Optional so
+   * existing adapters stay source-compatible: without it the seam falls
+   * back to `writeStdout`. The production Node Adapter implements it so a
+   * content surface that must round-trip (`archive get --raw` text replay)
+   * preserves the capture's own trailing-newline state (#444).
+   */
+  writeStdoutVerbatim?(value: string): void;
   writeStderr(value: string): void;
   runQuietly<T>(operation: () => Promise<T>): Promise<T>;
   setExitCode(value: number): void;
@@ -92,6 +107,24 @@ const TEXT_OUTPUT_MODES: readonly TextOutputMode[] = ["compact", "markdown", "re
 
 function isTextOutputMode(mode: OutputMode): mode is TextOutputMode {
   return (TEXT_OUTPUT_MODES as readonly string[]).includes(mode);
+}
+
+/**
+ * Whether the selected output must be written byte-exactly instead of
+ * through the adapter's line writer (#444). True only when the command
+ * marked its presentation verbatim, the resolved mode is text-oriented,
+ * and that mode has a presentation override to select. JSON envelopes, a
+ * formatted fallback, and a text mode without an override all keep the
+ * ordinary terminator.
+ */
+function selectsVerbatimPresentation(
+  result: CommandResult,
+  outputMode: OutputMode,
+): boolean {
+  if (result.kind !== "data" || result.verbatimPresentation !== true) {
+    return false;
+  }
+  return isTextOutputMode(outputMode) && typeof result.presentations?.[outputMode] === "string";
 }
 
 /**
@@ -254,7 +287,12 @@ export async function invokeCommand(
     adapter.writeStderr(notice);
   }
 
-  adapter.writeStdout(selectOutput(result, outputMode, now, resolvedSecrets, deliveredData));
+  const output = selectOutput(result, outputMode, now, resolvedSecrets, deliveredData);
+  if (selectsVerbatimPresentation(result, outputMode) && adapter.writeStdoutVerbatim !== undefined) {
+    adapter.writeStdoutVerbatim(output);
+  } else {
+    adapter.writeStdout(output);
+  }
 
   return result.exitCode ?? 0;
 }

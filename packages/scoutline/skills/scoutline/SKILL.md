@@ -1002,7 +1002,9 @@ do not conflate with the tick contract.
   streams the change log verbatim; rss renders change/moved entries
   with guid `{targetId}:{gen}`
 - `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
-  URL of the capture served after redirects. Both archive replay commands
+  URL of the capture served after redirects. `--raw` replays the decoded body
+  on stdout byte-for-byte, preserving its trailing-newline state (an explicit
+  `-O` still wins). Both archive replay commands
   return `NETWORK_ERROR` if the final replay cannot identify the served capture.
 - `archive diff <url> --since <date|duration>` selects the newest CDX capture
   at or before the instant and reports the served timestamp. Diff returns

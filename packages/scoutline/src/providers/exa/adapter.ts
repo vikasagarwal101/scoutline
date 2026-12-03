@@ -75,6 +75,7 @@ import {
   DEFAULT_LOCK_TIMEOUT_MS,
   LockTimeoutError,
   withAsyncFileLock,
+  type AsyncFileLockOptions,
 } from "../../lib/async-file-lock.js";
 import { asyncJobStateDir } from "../../lib/cache.js";
 import type { CacheIdentity } from "../../lib/execution.js";
@@ -990,12 +991,15 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
       const sleep = makeSleep(transport, signal);
 
       try {
-        const withStateLock = <T>(fn: () => Promise<T>, noWait = false): Promise<T> =>
+        const withStateLock = <T>(
+          fn: () => Promise<T>,
+          options: Pick<AsyncFileLockOptions, "noWait" | "signal"> = {},
+        ): Promise<T> =>
           withAsyncFileLock(researchStateDir, identityHash, fn, {
             timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
             staleMs: DEFAULT_LOCK_STALE_MS,
             timeoutLabel: "Exa research",
-            noWait,
+            ...options,
           });
         const readState = () => researchStateFile.read(identityHash);
         const removeOwnedState = async (id: string): Promise<void> => {
@@ -1004,7 +1008,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
               if ((await readState())?.requestId === id) {
                 await researchStateFile.remove(identityHash);
               }
-            }, true);
+            }, { noWait: true });
           } catch (error) {
             // If another invocation holds the lock, leave the record for a
             // later poll and return the earned terminal outcome.
@@ -1013,7 +1017,12 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
         };
 
         const getOrCreate = async (staleId?: string): Promise<string> => {
-          const current = await withStateLock(readState);
+          const current = await withStateLock(readState, { signal }).catch((error: unknown) => {
+            if (error instanceof LockTimeoutError && signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
+            throw error;
+          });
           if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
           if (current && current.requestId !== staleId) return current.requestId;
 
@@ -1023,6 +1032,8 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           // Keep the request outside the state lock. Concurrent callers can
           // still POST, but only the first publication replaces the stale ID.
           const created = await createResearchTask(apiKey, normalized, identityHash, transport);
+          // Once Exa has accepted the paid POST, publication can outlive
+          // attempt cancellation and must use its own lock deadline.
           return withStateLock(async () => {
             const latest = await readState();
             if (latest && latest.requestId !== staleId) return latest.requestId;

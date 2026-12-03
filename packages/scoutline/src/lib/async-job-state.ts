@@ -186,7 +186,7 @@ export function assertAsyncJobStateKnobPair(
 // ---------------------------------------------------------------------------
 
 /**
- * Build a production {@link AsyncJobStateFile} backed by files under the
+ * Build a production {@link ReplaceableAsyncJobStateFile} backed by files under the
  * caller-supplied `dir` (one JSON file per in-flight job, named
  * `<state-hash>.json`). The caller — typically the Provider Descriptor —
  * resolves `dir` via `asyncJobStateDir(capability)`; this module performs
@@ -197,6 +197,9 @@ export function assertAsyncJobStateKnobPair(
  *   catches that and polls the existing job.
  * - `read()` catches JSON parse errors, deletes the corrupt file, and
  *   returns `null`.
+ * - `replace()` stages a sibling file with `wx` and renames it over the
+ *   saved record. If staging or renaming fails, the previous record is
+ *   preserved and cleanup of the staging file is attempted.
  * - `remove()` deletes the file and ignores ENOENT.
  */
 export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsyncJobStateFile {

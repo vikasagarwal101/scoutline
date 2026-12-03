@@ -459,3 +459,46 @@ it('Exa retains the old ID when accepted replacement publication fails', async (
     assert.deepEqual(readdirSync(dir), [`${hash}.json`]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('Exa settles after deadline while the pre-admission 404 lock is still held', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exa-admission-lock-'));
+  const backing = createProductionAsyncJobStateFile(dir);
+  const locked = deferred(), unlock = deferred(), settled = deferred();
+  const ledger = [], errors = [];
+  let hash, holder;
+  const state = {
+    ...backing,
+    async write(key, value) {
+      hash = key;
+      return backing.write(key, value);
+    },
+  };
+  const descriptor = createDeadlineExaDescriptor({ state, dir, settled, async fetch(_url, { method }) {
+    if (method === 'POST') {
+      ledger.push('create');
+      return response({ id: 'old', status: 'queued' }, 201);
+    }
+    holder = withAsyncFileLock(dir, hash, async () => {
+      locked.resolve();
+      await unlock.promise;
+    }, { timeoutMs: 5000, staleMs: 600000, timeoutLabel: 'admission test' });
+    await locked.promise;
+    ledger.push('404');
+    return response({}, 404);
+  } });
+  const run = dispatchExaRecovery(descriptor, errors, 1);
+  try {
+    await bounded(locked.promise, 'pre-admission lock');
+    assert.equal(await bounded(run, 'command deadline'), 1);
+    assert.match(errors.join(''), /TIMEOUT_ERROR/);
+    await bounded(settled.promise, 'adapter settlement while lock is held');
+    assert.deepEqual(ledger, ['create', '404']);
+    assert.equal((await backing.read(hash))?.requestId, 'old');
+  } finally {
+    unlock.resolve();
+    try {
+      await bounded(holder, 'pre-admission lock release');
+      await bounded(settled.promise, 'adapter cleanup');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

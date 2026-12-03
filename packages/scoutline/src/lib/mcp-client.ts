@@ -11,7 +11,9 @@
 import { UtcpClient, type Tool } from "@utcp/sdk";
 import "@utcp/mcp";
 import {
-  buildMcpCallTemplate,
+  buildMcpRegistration,
+  buildToolCacheConfig,
+  resolveVisionMcpConfig,
   getMcpToolName,
   projectInternalToolName,
   MCP_MANUAL_NAME,
@@ -167,6 +169,7 @@ export class ZaiMcpClient {
   private client: McpUtcpClient | null = null;
   private initPromise: Promise<void> | null = null;
   private isInitialized = false;
+  private registeredToolCacheConfig: ToolCacheConfig | null = null;
   private options: ZaiMcpClientOptions;
   // 1.7: resolved from invocation-local env at construction time.
   private readonly timeoutMs: number;
@@ -202,10 +205,14 @@ export class ZaiMcpClient {
       const factory = this.options.utcpFactory || (() => UtcpClient.create());
       this.client = await factory();
       // T2b: pass the captured env (if any) so the registration template
-      // authorises with the resolved credential rather than ambient state.
-      const result = await this.client.registerManual(
-        buildMcpCallTemplate({ enableVision: this.options.enableVision, env: this.options.env }),
-      );
+      // authorises with the resolved credential rather than ambient state,
+      // and capture the exact ToolCacheConfig registered so later cache
+      // writes stay bound to the live client's profile.
+      const { template, toolCacheConfig } = buildMcpRegistration({
+        enableVision: this.options.enableVision,
+        env: this.options.env,
+      });
+      const result = await this.client.registerManual(template);
 
       if (!result.success) {
         // Registration errors may carry raw Provider response bodies.
@@ -215,6 +222,7 @@ export class ZaiMcpClient {
         throw newRegistrationFailureError();
       }
 
+      this.registeredToolCacheConfig = toolCacheConfig;
       this.isInitialized = true;
     } catch (error) {
       // #143 / PR #142 round 2 twin (code-mode 8b3a824): the single-flight
@@ -512,13 +520,6 @@ export class ZaiMcpClient {
     );
   }
 
-  private resolveEnableVision(): boolean {
-    const envVision = !["0", "false"].includes(
-      (this.options.env?.Z_AI_VISION_MCP ?? process.env.Z_AI_VISION_MCP ?? "").toLowerCase(),
-    );
-    return this.options.enableVision ?? envVision;
-  }
-
   /**
    * Build the tool-cache config (D4 — adapter encapsulates the
    * config + endpoints + vision-resolution inputs that the extracted
@@ -526,17 +527,18 @@ export class ZaiMcpClient {
    * the inputs come from this class's options and the shared config
    * module; the extracted module stays pure of `loadConfig` / `getMcpEndpoints`.
    *
-   * T2b: `loadConfig` consults the captured env so tool-cache identity
-   * follows the same invocation credential view as registration.
+   * T2b: `loadConfig` and `resolveVisionMcpConfig` consult the captured env
+   * so tool-cache identity follows the exact same invocation env,
+   * `enableVision` precedence, and effective vision server profile as
+   * registration.
    */
   private getToolCacheConfig(): ToolCacheConfig {
     const config = loadConfig(this.options.env);
-    return {
-      mode: config.mode,
-      baseUrl: config.baseUrl,
-      endpoints: getMcpEndpoints(),
-      enableVision: this.resolveEnableVision(),
-    };
+    const vision = resolveVisionMcpConfig({
+      enableVision: this.options.enableVision,
+      env: this.options.env,
+    });
+    return buildToolCacheConfig(config, getMcpEndpoints(), vision);
   }
 
   /**
@@ -563,7 +565,10 @@ export class ZaiMcpClient {
    */
   private async discoverTools(refresh: boolean = false): Promise<Tool[]> {
     if (!refresh) {
-      const cached = await readToolCache(this.getToolCacheConfig(), this.options.env);
+      const cached = await readToolCache(
+        this.registeredToolCacheConfig ?? this.getToolCacheConfig(),
+        this.options.env,
+      );
       if (cached) {
         return cached;
       }
@@ -575,7 +580,7 @@ export class ZaiMcpClient {
     }
     const tools = await this.client.getTools();
     await writeToolCache(
-      this.getToolCacheConfig(),
+      this.registeredToolCacheConfig ?? this.getToolCacheConfig(),
       tools,
       configuredSecrets(this.options.env),
       this.options.env,
@@ -977,6 +982,7 @@ export class ZaiMcpClient {
       this.client = null;
       this.isInitialized = false;
       this.initPromise = null;
+      this.registeredToolCacheConfig = null;
     }
   }
 }

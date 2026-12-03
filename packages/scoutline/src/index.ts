@@ -3831,6 +3831,12 @@ async function handleBatch(
   return exitCode;
 }
 
+function resolveVisionFlag(flags: Record<string, string | boolean>): boolean | undefined {
+  if (flags.vision === false) return false;
+  if (flags.vision !== undefined) return true;
+  return undefined;
+}
+
 async function handleTools(
   args: string[],
   outputMode: OutputMode,
@@ -3851,7 +3857,7 @@ async function handleTools(
           filter: flags.filter as string,
           full: flags.full === true,
           typescript: flags.typescript === true || flags.ts === true,
-          enableVision: flags.vision !== false,
+          enableVision: resolveVisionFlag(flags),
           env: deps.env,
         },
         context,
@@ -3879,7 +3885,7 @@ async function handleTool(
     (context) =>
       showTool(
         positional[0] ?? "",
-        { enableVision: flags.vision !== false, env: deps.env },
+        { enableVision: resolveVisionFlag(flags), env: deps.env },
         context,
       ),
     outputMode,
@@ -3911,7 +3917,7 @@ async function handleCall(
           file: flags.file as string,
           stdin: flags.stdin === true,
           dryRun: hasBareDryRun || flags["dry-run"] === true,
-          enableVision: flags.vision !== false,
+          enableVision: resolveVisionFlag(flags),
           env: deps.env,
         },
         context,

@@ -203,12 +203,17 @@ export function assertAsyncJobStateKnobPair(
  * - `remove()` deletes the file and ignores ENOENT.
  * - `atomicWrite` publishes staged bytes using an exclusive link.
  * - Atomic writes and replacement sync the staged file before publication
- *   and the parent directory after publication on POSIX.
+ *   and the parent directory after publication on POSIX. A caller can
+ *   report a directory-sync failure separately with `onDirectorySyncFailure`.
  * - `strictRead` treats unreadable or invalid records as ownership errors.
  */
 export function createProductionAsyncJobStateFile(
   dir: string,
-  options: { atomicWrite?: boolean; strictRead?: boolean } = {},
+  options: {
+    atomicWrite?: boolean;
+    strictRead?: boolean;
+    onDirectorySyncFailure?: () => void;
+  } = {},
 ): ReplaceableAsyncJobStateFile {
   function filePath(identityHash: string): string {
     return path.join(dir, `${identityHash}.json`);
@@ -234,11 +239,20 @@ export function createProductionAsyncJobStateFile(
       await fs.unlink(temporary).catch(() => {});
     }
     if (process.platform !== "win32") {
-      const directory = await fs.open(dir, "r");
       try {
-        await directory.sync();
-      } finally {
-        await directory.close();
+        const directory = await fs.open(dir, "r");
+        try {
+          await directory.sync();
+        } finally {
+          await directory.close();
+        }
+      } catch (error) {
+        if (!options.onDirectorySyncFailure) throw error;
+        try {
+          options.onDirectorySyncFailure();
+        } catch {
+          // A failing diagnostic cannot undo a visible link or rename.
+        }
       }
     }
   }

@@ -940,8 +940,18 @@ async function createResearchTask(
   };
 }
 
+const exaResearchStateOptions = {
+  atomicWrite: true,
+  strictRead: true,
+  onDirectorySyncFailure() {
+    process.stderr.write(
+      "Warning: Exa research state was published, but directory sync failed. A power loss may lose the saved run ID.\n",
+    );
+  },
+};
+
 function createExaResearchReceipts(stateDir: string, identityHash: string) {
-  const receipts = createProductionAsyncJobStateFile(stateDir, { atomicWrite: true, strictRead: true });
+  const receipts = createProductionAsyncJobStateFile(stateDir, exaResearchStateOptions);
   const prefix = `${identityHash}.exa-accepted.`;
   const ownedName = new RegExp(`^${identityHash}\\.exa-accepted\\.[a-f0-9]{64}\\.json$`);
   const receiptKey = (predecessor: AsyncJobState): string => {
@@ -1217,7 +1227,7 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       const researchStateDir = dependencies?.researchStateDir ?? asyncJobStateDir("research");
       const researchStateFile =
         dependencies?.researchStateFile ??
-        createProductionAsyncJobStateFile(researchStateDir, { atomicWrite: true, strictRead: true });
+        createProductionAsyncJobStateFile(researchStateDir, exaResearchStateOptions);
       const search = createExaSearchCapability({
         env: context.env,
         transport,

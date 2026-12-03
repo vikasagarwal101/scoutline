@@ -410,7 +410,9 @@ Use `--no-fallback` to surface the Exa `API_ERROR` without a request to another
 provider. If the saved state cannot be repaired, keep a backup and use a known
 run ID to retrieve that run from Exa before deciding whether to start fresh.
 Exa's resume-state directory requires a filesystem with hard links and atomic
-rename. Obsolete receipts can remain until a later admission successfully
+rename. If directory sync fails after publication, Exa warns and continues
+with the visible record. A power loss can still lose that record.
+Obsolete receipts can remain until a later admission successfully
 reconciles the same request and credential. Rotating the Exa key changes the
 identity, so runs with the new key leave receipts from the previous key in place.
 

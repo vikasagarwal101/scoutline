@@ -32,6 +32,8 @@
  */
 
 import crypto from "node:crypto";
+import { lstat, mkdir, readdir, rename, rmdir } from "node:fs/promises";
+import { join } from "node:path";
 
 import type {
   ProviderAdapter,
@@ -64,13 +66,21 @@ import type {
   ResearchSource,
 } from "../../capabilities/research.js";
 import { decodeResearchResult } from "../../capabilities/research.js";
-import type { AsyncJobState, AsyncJobStateFile } from "../../lib/async-job-state.js";
+import type { AsyncJobState, ReplaceableAsyncJobStateFile } from "../../lib/async-job-state.js";
 import {
   assertAsyncJobStateKnobPair,
   computeAsyncJobStateHash,
   createProductionAsyncJobStateFile,
 } from "../../lib/async-job-state.js";
+import {
+  DEFAULT_LOCK_STALE_MS,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  LockTimeoutError,
+  withAsyncFileLock,
+  type AsyncFileLockOptions,
+} from "../../lib/async-file-lock.js";
 import { asyncJobStateDir } from "../../lib/cache.js";
+import { assertTestSafeWrite } from "../../lib/test-isolation.js";
 import type { CacheIdentity } from "../../lib/execution.js";
 import type { DiagnosticsCapability } from "../../capabilities/diagnostics.js";
 import {
@@ -106,13 +116,8 @@ export interface ExaAdapterDependencies {
   /** Optional transport injection (fetch, timers, env). */
   readonly transport?: ExaTransportDeps;
   /** Optional Research state-file port (tech-plan §3). */
-  readonly researchStateFile?: AsyncJobStateFile;
-  /**
-   * Optional Research state dir. Exa's research has no create-lock
-   * today, but the seam knob ships (#158) so the file/dir pairing
-   * contract is uniform across the async-job adapters and the dir is
-   * the single source the default state file derives from.
-   */
+  readonly researchStateFile?: ReplaceableAsyncJobStateFile;
+  /** Optional Research state and lock directory. */
   readonly researchStateDir?: string;
 }
 
@@ -914,58 +919,200 @@ function isTransientPollError(err: unknown): boolean {
 interface ExaResearchCapabilityOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly transport?: ExaTransportDeps;
-  readonly researchStateFile: AsyncJobStateFile;
+  readonly researchStateFile?: ReplaceableAsyncJobStateFile;
+  readonly researchStateDir: string;
+  readonly writeStderr?: ProviderContext["writeStderr"];
 }
 
-/**
- * POST /agent/runs to create a task, then persist its run ID in the
- * state file atomically. On EEXIST (a concurrent invocation already
- * created a task for this request), read the existing state file and
- * return its run ID instead — the concurrent task is polled, not
- * duplicated.
- *
- * **OD1 limitation:** the POST happens before the `wx` write, so two
- * callers that both read "absent" can both POST before either writes.
- * This reduces (Ctrl-C+retry) but does NOT eliminate duplicate runs.
- * Same pre-existing Tavily issue Exa inherits.
- */
 async function createResearchTask(
   apiKey: string,
   request: ResearchRequest,
   identityHash: string,
-  stateFile: AsyncJobStateFile,
   transport: ExaTransportDeps | undefined,
-): Promise<string> {
+): Promise<AsyncJobState> {
   const agentParams: ExaAgentRunParams = {
     query: request.query,
     effort: mapModelToEffort(request.model),
   };
   const created = await createExaAgentRun(apiKey, agentParams, transport);
-  const runId = created.id;
-
-  const state: AsyncJobState = {
-    requestId: runId,
+  return {
+    requestId: created.id,
     identityHash,
     createdAt: new Date().toISOString(),
     status: "pending",
   };
-  try {
-    await stateFile.write(identityHash, state);
-  } catch (err) {
-    if (isEexistError(err)) {
-      const existing = await stateFile.read(identityHash);
-      if (existing !== null) {
-        return existing.requestId;
+}
+
+function createExaResearchStateFile(dir: string, onDirectorySyncFailure: () => void) {
+  return createProductionAsyncJobStateFile(dir, {
+    atomicWrite: true,
+    strictRead: true,
+    onDirectorySyncFailure,
+  });
+}
+
+function createExaResearchReceipts(
+  stateDir: string,
+  identityHash: string,
+  onDirectorySyncFailure: () => void,
+) {
+  // Keep flat receipts readable from earlier installations. New writers
+  // publish into an existing intent and never reopen a retired one.
+  const legacy = createExaResearchStateFile(stateDir, onDirectorySyncFailure);
+  const owned = new RegExp(`^${identityHash}\\.exa-(intent|retired)\\.([a-f0-9]{64})$`);
+  const ownedLegacy = new RegExp(`^${identityHash}\\.exa-accepted\\.([a-f0-9]{64})\\.json$`);
+  const generation = (state: AsyncJobState): string =>
+    crypto.createHash("sha256")
+      .update(JSON.stringify([state.requestId, state.createdAt]))
+      .digest("hex");
+  const intentPath = (key: string) => join(stateDir, `${identityHash}.exa-intent.${key}`);
+  const retiredPath = (key: string) => join(stateDir, `${identityHash}.exa-retired.${key}`);
+  const legacyKey = (key: string) => `${identityHash}.exa-accepted.${key}`;
+  const intentFile = (dir: string) => createProductionAsyncJobStateFile(dir, {
+    atomicWrite: { stagingDir: stateDir },
+    strictRead: true,
+    onDirectorySyncFailure,
+  });
+
+  const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
+  async function hasOwnedDirectory(path: string): Promise<boolean> {
+    try {
+      if (!(await lstat(path)).isDirectory()) {
+        throw new Error("Invalid Exa research intent directory");
       }
-    } else {
-      throw err;
+      return true;
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return false;
+      throw error;
     }
   }
-  return runId;
+
+  async function closeEmptyIntent(key: string): Promise<boolean> {
+    try {
+      await rmdir(intentPath(key));
+      return true;
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return true;
+      if (codeOf(error) === "ENOTEMPTY" || codeOf(error) === "EEXIST") return false;
+      throw error;
+    }
+  }
+  async function discardRetired(key: string): Promise<void> {
+    const path = retiredPath(key);
+    if (!(await hasOwnedDirectory(path))) return;
+    await intentFile(path).remove("accepted");
+    await rmdir(path).catch((error: unknown) => {
+      if (codeOf(error) !== "ENOENT") throw error;
+    });
+  }
+  async function retireObsolete(key: string): Promise<void> {
+    // Once renamed, the directory can no longer receive a link from an
+    // admitted writer. Cleanup removes only the known receipt and directory.
+    try {
+      if (await hasOwnedDirectory(intentPath(key))) {
+        await rename(intentPath(key), retiredPath(key));
+      }
+    } catch (error) {
+      if (codeOf(error) !== "ENOENT") throw error;
+    }
+    await discardRetired(key);
+  }
+
+  async function readAccepted(key: string): Promise<AsyncJobState | null> {
+    const prior = await legacy.read(legacyKey(key));
+    const path = intentPath(key);
+    const accepted = (await hasOwnedDirectory(path)) ? await intentFile(path).read("accepted") : null;
+    if ([prior, accepted].some((state) => state && state.identityHash !== identityHash)) {
+      throw new Error("Exa research receipt belongs to a different request");
+    }
+    return prior ?? accepted;
+  }
+  async function promote(
+    key: string,
+    accepted: AsyncJobState,
+    stateFile: ReplaceableAsyncJobStateFile,
+  ): Promise<void> {
+    await stateFile.replace(identityHash, accepted);
+    await legacy.remove(legacyKey(key));
+    await retireObsolete(key);
+  }
+
+  return {
+    async prepare(predecessor: AsyncJobState): Promise<void> {
+      const path = intentPath(generation(predecessor));
+      try {
+        await mkdir(path, { mode: 0o700 });
+      } catch (error) {
+        if (!isEexistError(error) || !(await hasOwnedDirectory(path))) throw error;
+      }
+    },
+
+    async stage(predecessor: AsyncJobState, accepted: AsyncJobState): Promise<void> {
+      const path = intentPath(generation(predecessor));
+      try {
+        await intentFile(path).write("accepted", accepted);
+      } catch (error) {
+        // Another accepted response won the receipt, or terminal cleanup
+        // retired the empty intent before this writer could link into it.
+        if (isEexistError(error)) return;
+        if (codeOf(error) === "ENOENT" && (error as NodeJS.ErrnoException).syscall === "link") {
+          if (!(await hasOwnedDirectory(path))) {
+            await lstat(stateDir);
+            return;
+          }
+        }
+        throw error;
+      }
+    },
+
+    // Both reconciliation and terminal retirement run under the identity lock.
+    async reconcile(
+      current: AsyncJobState | null,
+      stateFile: ReplaceableAsyncJobStateFile,
+    ): Promise<AsyncJobState | null> {
+      assertTestSafeWrite(stateDir, "Exa research receipts");
+      const currentKey = current ? generation(current) : undefined;
+      const accepted = currentKey ? await readAccepted(currentKey) : null;
+
+      for (const name of await readdir(stateDir)) {
+        const obsoleteLegacy = ownedLegacy.exec(name)?.[1];
+        if (obsoleteLegacy && obsoleteLegacy !== currentKey) {
+          await legacy.remove(legacyKey(obsoleteLegacy));
+        }
+        const matching = owned.exec(name);
+        const key = matching?.[2];
+        if (key && matching?.[1] === "retired") await discardRetired(key);
+        if (key && matching?.[1] === "intent" && key !== currentKey) {
+          await retireObsolete(key);
+        }
+      }
+      if (!currentKey || !accepted) return current;
+      await promote(currentKey, accepted, stateFile);
+      return accepted;
+    },
+
+    async finish(predecessor: AsyncJobState, stateFile: ReplaceableAsyncJobStateFile): Promise<void> {
+      assertTestSafeWrite(stateDir, "Exa research terminal cleanup");
+      const key = generation(predecessor);
+      try {
+        await lstat(join(stateDir, `${legacyKey(key)}.json`));
+        return;
+      } catch (error) {
+        if (codeOf(error) !== "ENOENT") throw error;
+      }
+      // rmdir and the writer's exclusive link decide which operation wins.
+      // If a receipt is present, preserve its predecessor so admission can
+      // publish it. Terminal cleanup can still return the earned result.
+      if (await closeEmptyIntent(key)) {
+        await stateFile.remove(identityHash);
+      }
+    },
+  };
 }
 
 function createExaResearchCapability(options: ExaResearchCapabilityOptions): ResearchCapability {
-  const { env, transport, researchStateFile } = options;
+  const { env, transport, researchStateDir } = options;
+  const writeStderr = options.writeStderr ?? ((value: string) => process.stderr.write(value));
 
   const run: ResearchOperation = {
     kind: "research-fetch",
@@ -1014,28 +1161,96 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
 
       const pollIntervalMs = resolvePollIntervalMs(transport?.env);
       const sleep = makeSleep(transport, signal);
+      let warned = false;
+      const onDirectorySyncFailure = () => {
+        if (warned) return;
+        warned = true;
+        writeStderr(
+          "Warning: Exa research state was published, but directory sync could not be confirmed. A power loss may lose the saved run ID.\n",
+        );
+      };
+      const researchStateFile =
+        options.researchStateFile ?? createExaResearchStateFile(researchStateDir, onDirectorySyncFailure);
 
       try {
-        // 1. Check for an in-flight task (resume after Ctrl-C / crash).
-        const existingState = await researchStateFile.read(identityHash);
-        let runId: string;
+        const withStateLock = <T>(
+          fn: () => Promise<T>,
+          options: Pick<AsyncFileLockOptions, "noWait" | "signal"> = {},
+        ): Promise<T> =>
+          withAsyncFileLock(researchStateDir, identityHash, fn, {
+            timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+            staleMs: DEFAULT_LOCK_STALE_MS,
+            timeoutLabel: "Exa research",
+            ...options,
+          });
+        const readState = async () => {
+          const state = await researchStateFile.read(identityHash);
+          if (state && state.identityHash !== identityHash) {
+            throw new Error("Exa research state belongs to a different request");
+          }
+          return state;
+        };
+        const receipts = createExaResearchReceipts(
+          researchStateDir, identityHash, onDirectorySyncFailure,
+        );
+        const reconcile = async () => receipts.reconcile(await readState(), researchStateFile);
+        const removeOwnedState = async (id: string): Promise<void> => {
+          try {
+            await withStateLock(async () => {
+              const current = await readState();
+              if (current?.requestId === id) {
+                await receipts.finish(current, researchStateFile);
+              }
+            }, { noWait: true });
+          } catch (error) {
+            // If another invocation holds the lock, leave the record for a
+            // later poll and return the earned terminal outcome.
+            if (!(error instanceof LockTimeoutError)) throw error;
+          }
+        };
 
-        if (existingState !== null) {
-          runId = existingState.requestId;
-        } else {
-          // 2. No in-flight task: POST to create one. NO retry — a
-          //    transient POST failure is terminal (double-charge
-          //    prevention on a usage-based endpoint).
-          runId = await createResearchTask(
-            apiKey,
-            normalized,
-            identityHash,
-            researchStateFile,
-            transport,
-          );
-        }
+        const withAttemptLock = <T>(fn: () => Promise<T>): Promise<T> =>
+          withStateLock(fn, { signal }).catch((error: unknown) => {
+            if (error instanceof LockTimeoutError && signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
+            throw error;
+          });
+        const getOrCreate = async (staleId?: string): Promise<string> => {
+          const current = await withAttemptLock(async () => {
+            const state = await reconcile();
+            if (state && state.requestId === staleId && !signal?.aborted) {
+              await receipts.prepare(state);
+            }
+            return state;
+          });
+          if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
+          if (current && current.requestId !== staleId) return current.requestId;
 
-        // 3. Poll loop until terminal status.
+          const created = await createResearchTask(apiKey, normalized, identityHash, transport);
+          if (current) {
+            // Stage the accepted ID without waiting for the publication
+            // lock. If that wait expires, a later admission can publish it.
+            await receipts.stage(current, created);
+            const latest = await withAttemptLock(reconcile);
+            return latest?.requestId ?? created.requestId;
+          }
+
+          // A fresh accepted run can publish without a second lock. The
+          // exclusive write leaves a concurrently published run intact.
+          try {
+            await researchStateFile.write(identityHash, created);
+          } catch (error) {
+            if (!isEexistError(error)) throw error;
+            const existing = await readState();
+            if (existing) return existing.requestId;
+          }
+          return created.requestId;
+        };
+
+        let runId = await getOrCreate();
+
+        // Poll until terminal status.
         //    The zero-retry policy wraps the whole invoke() and protects
         //    the POST (create). The GET (poll) is idempotent and safe to
         //    retry — a transient 429/5xx/network error on poll MUST NOT
@@ -1063,18 +1278,18 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           }
 
           if (poll.status === "completed") {
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             return normalizeExaResearchResult(poll, normalized);
           }
 
           if (poll.status === "failed") {
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             throw new ApiError("Exa research task failed", 500);
           }
 
           if (poll.status === "cancelled") {
             // Exa-specific: cancelled is terminal (treated as failure).
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             throw new ApiError("Exa research task was cancelled", 500);
           }
 
@@ -1087,17 +1302,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
               throw new ApiError("Exa research task not found after recreation", 500);
             }
             recreatedAfterNotFound = true;
-            await researchStateFile.remove(identityHash);
-            if (signal?.aborted) {
-              throw new TimeoutError(0, "Research polling aborted");
-            }
-            runId = await createResearchTask(
-              apiKey,
-              request,
-              identityHash,
-              researchStateFile,
-              transport,
-            );
+            runId = await getOrCreate(runId);
             continue;
           }
 
@@ -1148,14 +1353,11 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       return new Set<ProviderCapability>(["search", "reader", "research", "diagnostics"]);
     },
     create(context: ProviderContext): ProviderAdapter {
-      // #159: state-seam defaults resolve at create()-time, not at
-      // descriptor construction — the registry constructs this factory's
-      // result at MODULE IMPORT, so a construction-time string capture
+      // #159: resolve the state directory at create()-time. The registry
+      // constructs this descriptor at module import, so an earlier capture
       // would freeze asyncJobStateDir against the import-time env and
       // never see a SCOUTLINE_CACHE_DIR set later.
       const researchStateDir = dependencies?.researchStateDir ?? asyncJobStateDir("research");
-      const researchStateFile =
-        dependencies?.researchStateFile ?? createProductionAsyncJobStateFile(researchStateDir);
       const search = createExaSearchCapability({
         env: context.env,
         transport,
@@ -1167,7 +1369,9 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       const research = createExaResearchCapability({
         env: context.env,
         transport,
-        researchStateFile,
+        researchStateFile: dependencies?.researchStateFile,
+        researchStateDir,
+        writeStderr: context.writeStderr,
       });
       const diagnostics: DiagnosticsCapability = createExaDiagnosticsCapability({
         env: context.env,

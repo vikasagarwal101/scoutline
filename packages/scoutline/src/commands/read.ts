@@ -638,7 +638,7 @@ Options:
   --with-images-summary  Include images summary
   --no-gfm        Disable GitHub Flavored Markdown
   --keep-img-data-url  Keep image data URLs in output
-  --timeout <s>   Request timeout in seconds (default: 20)
+  --timeout <s>   Positive whole seconds (default: 20)
   --max-chars <n> Fit the whole printed output in ~<n> chars (later
                      paragraphs trim, bottom sections drop; url/title never
                      cut; headings are never cut mid-value but whole

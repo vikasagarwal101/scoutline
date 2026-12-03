@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mechanical release driver for scoutline.
 #
-#   scripts/release.sh <X.Y.Z> [--dry-run]
+#   scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>]
 #
 # Encodes the manual flow from RELEASING.md with fail-loud gates at
 # every step that has historically failed silently:
@@ -9,41 +9,133 @@
 #     tree, and tag absence via successful Git queries before mutation;
 #   - the CHANGELOG retitle is verified (a stranded ## [Unreleased]
 #     shipped as 0.19.6 with empty release notes once);
-#   - release notes are extracted and must be non-empty BEFORE the
-#     GitHub release is created;
+#   - release notes are either the caller's --notes-file or the retitled
+#     CHANGELOG section, and both must hold non-whitespace text BEFORE
+#     the GitHub release is created (a blank successor section is not
+#     release notes);
 #   - the branch and tag must land on the same validated release commit,
 #     be pushed atomically together, and not already exist locally or on
 #     origin.
 #
 # Prerequisites: on main with a clean tree; a `## [Unreleased]` section at
-# the top of CHANGELOG.md; gh authenticated; npm authenticated; node via fnm.
+# the top of CHANGELOG.md (it is always retitled into the release heading;
+# curated notes replace only the release body); gh authenticated; npm
+# authenticated; python3; node via fnm.
 # --dry-run runs everything through the gates and then restores the
 # tree (no commit, no tag, no push, no publish).
 set -euo pipefail
 
 VERSION="${1:-}"
-DRY_RUN="${2:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/packages/scoutline"
 TODAY="$(date +%F)"
 
-[ -n "$VERSION" ] || { echo "usage: scripts/release.sh <X.Y.Z> [--dry-run]" >&2; exit 1; }
+usage() { echo "usage: scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>]" >&2; }
+
+[ -n "$VERSION" ] || { usage; exit 1; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a plain semver: $VERSION" >&2; exit 1; }
-[ -z "$DRY_RUN" ] || [ "$DRY_RUN" = "--dry-run" ] || { echo "second arg must be --dry-run" >&2; exit 1; }
+if [ $# -gt 0 ]; then shift; fi
+
+DRY_RUN=""
+NOTES_SOURCE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      [ -z "$DRY_RUN" ] || { echo "--dry-run may only be given once" >&2; usage; exit 1; }
+      DRY_RUN="--dry-run"
+      ;;
+    --notes-file)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "--notes-file requires a path" >&2; usage; exit 1; }
+      case "$2" in
+        --*) echo "--notes-file requires a path, got option: $2" >&2; usage; exit 1 ;;
+      esac
+      [ -z "$NOTES_SOURCE" ] || { echo "--notes-file may only be given once" >&2; usage; exit 1; }
+      NOTES_SOURCE="$2"
+      shift
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 step() { echo "== $* =="; }
 
+# Shared meaningful-content gate (#445): blank lines and whitespace are not
+# release notes. "Meaningful" means at least one letter, number, punctuation,
+# or symbol (Unicode categories L/N/P/S). That rejects ASCII and Unicode
+# whitespace (NBSP, ideographic space), controls and format characters (ZWJ,
+# ZWNJ, BOM, soft hyphen), and lone combining marks, all of which render as a
+# blank body but are not `isspace()`. Undecodable bytes count as content.
+has_meaningful_text() {
+  command -v python3 >/dev/null 2>&1 || { echo "python3 is required to validate release notes" >&2; return 2; }
+  python3 - "$1" "$2" <<'PYEOF'
+import sys
+import unicodedata
+
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError as error:
+    print(f"Cannot read release notes: {error}", file=sys.stderr)
+    sys.exit(2)
+try:
+    text = data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(0)
+if not any(unicodedata.category(ch)[0] in "LNPS" for ch in text):
+    print(sys.argv[2], file=sys.stderr)
+    sys.exit(1)
+PYEOF
+}
+
+# Anchor TMPDIR to the caller's cwd once. A relative TMPDIR would otherwise be
+# resolved against different directories before and after the `cd`, so the
+# snapshot would be written in one place and validated/unlinked in another.
+NOTES_TMPDIR="${TMPDIR:-/tmp}"
+case "$NOTES_TMPDIR" in
+  /*) ;;
+  *) NOTES_TMPDIR="$PWD/$NOTES_TMPDIR" ;;
+esac
+
 NOTES_FILE=""
+NOTES_TEMP=""
 PRECONDITIONS_PASSED=0
 cleanup() {
   if [ "$DRY_RUN" = "--dry-run" ] && [ "$PRECONDITIONS_PASSED" -eq 1 ]; then
     git -C "$ROOT" checkout -- CHANGELOG.md packages/scoutline/package.json packages/scoutline/package-lock.json
   fi
-  if [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
-    rm -f "$NOTES_FILE" || true
+  # Remove only the driver-owned file. A --notes-file path belongs to the
+  # caller and must survive failure, dry-run, and success (#481).
+  if [ -n "$NOTES_TEMP" ] && [ -f "$NOTES_TEMP" ]; then
+    rm -f "$NOTES_TEMP" || true
   fi
 }
 trap cleanup EXIT
+
+# Resolve a caller-relative --notes-file before any `cd`, then freeze its bytes
+# once into a driver-owned temporary file. The retitle and version bump rewrite
+# CHANGELOG.md and the package files before gh runs; snapshotting here means an
+# aliased path (CHANGELOG.md itself, a symlink, or a hard link) can never change
+# what gh reads. Release-owned paths still undergo the usual retitle or bump.
+if [ -n "$NOTES_SOURCE" ]; then
+  case "$NOTES_SOURCE" in
+    /*) ;;
+    *) NOTES_SOURCE="$PWD/$NOTES_SOURCE" ;;
+  esac
+  [ -e "$NOTES_SOURCE" ] || { echo "release notes file not found: $NOTES_SOURCE" >&2; exit 1; }
+  [ -f "$NOTES_SOURCE" ] || { echo "release notes path is not a regular file: $NOTES_SOURCE" >&2; exit 1; }
+  [ -r "$NOTES_SOURCE" ] || { echo "release notes file is not readable: $NOTES_SOURCE" >&2; exit 1; }
+  NOTES_TEMP="$(mktemp "$NOTES_TMPDIR/scoutline-release-notes.XXXXXX")"
+  NOTES_FILE="$NOTES_TEMP"
+  cp -- "$NOTES_SOURCE" "$NOTES_FILE" || {
+    echo "failed to read release notes file: $NOTES_SOURCE" >&2
+    exit 1
+  }
+  has_meaningful_text "$NOTES_FILE" "release notes file has no meaningful content (whitespace-only): $NOTES_SOURCE"
+fi
 
 cd "$ROOT"
 
@@ -129,6 +221,17 @@ while IFS= read -r PUSH_URL; do
   fi
 done <<< "$PUSH_URLS"
 
+# Refuse a blank CHANGELOG fallback BEFORE the retitle mutates anything. The
+# [Unreleased] body becomes the release section verbatim, so this is the same
+# content the post-retitle gate re-checks (#445). Curated notes skip this:
+# their own path/content is validated at argument parsing.
+if [ -z "$NOTES_SOURCE" ]; then
+  NOTES_FILE="$(mktemp "$NOTES_TMPDIR/scoutline-release-notes.XXXXXX")"
+  NOTES_TEMP="$NOTES_FILE"
+  awk 'index($0, "## [Unreleased]")==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
+  has_meaningful_text "$NOTES_FILE" "empty release notes — aborting (CHANGELOG [Unreleased] has no non-whitespace content)"
+fi
+
 # Dry-run safety net (#170): retitle+bump mutate the tree and the old
 # happy-path-only restore stranded them on any gate failure under set -e.
 # One EXIT trap restores on normal exits, set -e failures, SIGTERM, and
@@ -166,11 +269,19 @@ step "gates (offline + glob)"
 (cd "$PKG" && fnm exec --using 24 npm run test:offline 2>&1 | grep -E "^ℹ (tests|pass|fail)")
 (cd "$PKG" && fnm exec --using 24 node --test tests/*.test.js 2>&1 | grep -E "^ℹ (tests|pass|fail)")
 
-step "extract release notes (must be non-empty)"
-NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/scoutline-release-notes.XXXXXX")"
-awk -v sec="## [$VERSION]" 'index($0, sec)==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
-[ -s "$NOTES_FILE" ] || { echo "empty release notes — aborting" >&2; exit 1; }
-echo "notes: $(wc -c < "$NOTES_FILE") bytes"
+step "resolve release notes (must contain non-whitespace text)"
+if [ -n "$NOTES_SOURCE" ]; then
+  NOTES_ORIGIN="curated --notes-file (frozen at validation)"
+else
+  NOTES_ORIGIN="CHANGELOG section"
+  awk -v sec="## [$VERSION]" 'index($0, sec)==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
+fi
+# Re-check after the retitle/gates: this is the exact file gh will read. The
+# curated path is the byte-for-byte snapshot taken at argument parsing, so a
+# later edit to the caller's file, or an alias of a release-rewritten file,
+# cannot change what ships.
+has_meaningful_text "$NOTES_FILE" "empty release notes — aborting ($NOTES_ORIGIN has no non-whitespace content)"
+echo "notes: $(wc -c < "$NOTES_FILE") bytes ($NOTES_ORIGIN)"
 
 if [ "$DRY_RUN" = "--dry-run" ]; then
   step "dry run — restoring tree"

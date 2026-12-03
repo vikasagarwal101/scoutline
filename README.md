@@ -319,7 +319,7 @@ scoutline investigate "topic" --provider tavily,exa      # fan-out over both arm
 scoutline investigate "topic" --context notes.md --synthesize
 ```
 
-Sub-query planning precedence: explicit pipes (the `--merge` grammar) > `--context <path>` (a local notes file — it never leaves the machine) > deterministic templates of the bare question (original, key terms, overview/evidence/criticism; deduped, capped at 5). Provider selection reuses search's fan-out activation tiers verbatim; the cost notice states the arithmetic before any billable work: **N sub-queries × M arms billable searches + up to K reads**. Warm re-runs replay the response cache (`coverage.cacheHits` reflects it).
+Sub-query planning precedence: explicit pipes (the `--merge` grammar) > `--context <path>` (a local notes file — it never leaves the machine) > deterministic templates of the bare question (original, key terms, overview/evidence/criticism; deduped, capped at 5). Search arm selection reuses search's fan-out activation tiers verbatim; per-source reads walk configured `reader`-capable suppliers in registry order independently of the search `--provider` pin and fall back across them on failure by default. Setting `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or `config.fallbackEnabled: false` keeps only the initial Reader (preserving same-provider retries) and records failed sources in `coverage.unread` (applicable to plain and `--verify` investigations). The cost notice states the arithmetic before any billable work: **N sub-queries × M arms billable searches + up to K sources** (per-source Reader retries and fallback attempts may bill more than one read). Warm re-runs replay the response cache (`coverage.cacheHits` reflects it).
 
 `--verify` turns the positional into a statement: sentence-claims (≤ 8, fail-loud) are searched verbatim and matched to the extracted passages; the pack gains an additive `verify` block — per claim, a verdict (`corroborated` / `contradicted` / `unresolved`), evidence pointers, and a negation-cue count. `contradicted` is a disclosed negation-cue heuristic (hint-grade), not semantic judgment; `--context` + `--verify` is a mode-conflict VALIDATION_ERROR.
 
@@ -332,7 +332,7 @@ scoutline search "rust vs go" --save ~/report.json          # master copy + expo
 scoutline search "rust vs go" --save --save-format markdown # master only, human-readable
 ```
 
-Reports live in the artifact store (`~/.scoutline/artifacts/`, override with `SCOUTLINE_ARTIFACTS_DIR`) and are joined to their run metadata (provider routing, redacted flags, versions) by request id in `index.json`. Saving to an existing path is refused unless `--save-force` is passed (`FILE_ERROR`, detected before any provider call). `cache clear` and cache TTLs never touch saved artifacts.
+Reports live in the artifact store (`~/.scoutline/artifacts/`, override with `SCOUTLINE_ARTIFACTS_DIR`) and are joined to their run metadata (provider routing, redacted flags, versions) by request id in `index.json`. Saving to an existing path is refused unless `--save-force` is passed (`FILE_ERROR`, detected before any provider call). `--save-force` is a bare switch; `false` (in either form) and attached `=0`, `=no`, or `=off` are rejected case-insensitively. Detached `0`, `no`, and `off` remain positional arguments. `cache clear` and cache TTLs never touch saved artifacts.
 
 ```bash
 scoutline history list --limit 5                    # newest saves, from the metadata log
@@ -562,6 +562,14 @@ scoutline archive cdx https://example.com/ --status 200 --limit 5   # filter by 
 scoutline archive get https://example.com/ --at 20210601000000 --raw
 scoutline archive diff https://example.com/docs --since 30d   # snapshot vs live sections
 
+```
+
+`archive get` reports the timestamp and archive URL of the capture Wayback
+serves after redirects. `--at` selects the requested replay. `archive diff`
+requires the served capture to be at or before `--since`, including the exact
+boundary. Both commands fail when the final replay cannot identify the capture.
+
+```bash
 # Page Monitoring (keyless, cron-friendly)
 scoutline watch add https://example.com/changelog --name example-changelog
 scoutline watch run example-changelog     # exit 0/1/2 — see table below

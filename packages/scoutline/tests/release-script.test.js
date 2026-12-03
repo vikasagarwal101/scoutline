@@ -2113,7 +2113,7 @@ describe("CI wait before publishing (#482)", () => {
     ["completion", [ciRun({ status: "in_progress", conclusion: "" })], "60"],
   ]) {
     it(`reports recovery if the ${phase} interval fails or is interrupted`, async () => {
-      for (const failure of [127, "SIGINT", "SIGTERM"]) {
+      for (const failure of [127, "SIGINT", "SIGTERM", "SIGHUP"]) {
         const fx = await createSyntheticFixture({ ciRuns: [answer], ciSleepFailure: failure });
         try {
           const { res, calls } = await runRelease(fx);

@@ -529,9 +529,10 @@ if [ -n "$SKIP_CI_WAIT" ]; then
 else
   trap 'ci_fail "CI wait interrupted by SIGINT."' INT
   trap 'ci_fail "CI wait interrupted by SIGTERM."' TERM
+  trap 'ci_fail "CI wait interrupted by SIGHUP."' HUP
   step "wait for CI on the pushed commit (workflow ci, branch main, event push)"
   wait_for_ci
-  trap - INT TERM
+  trap - INT TERM HUP
 fi
 
 step "github release"

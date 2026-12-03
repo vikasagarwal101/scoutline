@@ -70,13 +70,11 @@
 
 - `scripts/release.sh` waits for the `ci` run of the pushed release commit (a
   push to `main`) and requires it to conclude `success` before `gh release
-  create` and `npm publish`. The wait stops the release with nothing
-  published when no run is registered in time, the runs listed are for
-  another commit, branch, event, or workflow, more than one run matches, the
-  lookup fails or cannot be read, the run concludes anything but success, or
-  it is still running when the wait ends; the message names the pushed commit
-  and tag and the run. `--skip-ci-wait` skips the wait during a GitHub
-  Actions outage, and `--dry-run` stops before it.
+  create` and `npm publish`. If the run disappears or is replaced during
+  polling, the release stops with both publications pending. The recovery
+  message names the pushed commit and tag and includes available run details.
+  `--skip-ci-wait` skips the wait during a GitHub Actions outage, and
+  `--dry-run` stops before it.
 
 ## [0.25.0] - 2026-12-03
 

@@ -73,7 +73,15 @@ Wait for the registry to serve the new version before announcing or starting fol
 
 After the push, the driver queries `ci.yml` in `vikasagarwal101/scoutline` for the captured commit. It checks that the returned run belongs to that repository and workflow and was triggered by a push to `main`. Once one run is registered, both publication steps require that same run to conclude `success`. The driver makes up to 30 registration lookups spaced 10 seconds apart and up to 30 completion lookups spaced 60 seconds apart. Each lookup times out after 10 seconds.
 
-The wait stops the release, with nothing published, when no run is registered in time; the runs listed are for another commit, branch, event, or workflow; more than one run matches; `gh` fails or its answer cannot be read; the run concludes anything but `success` (`failure`, `cancelled`, `timed_out`, `action_required`, …); or it is still running when the wait ends. The message names the pushed commit and tag and the run.
+The wait stops the release before either publication in these cases.
+
+- No matching run is registered in time, or more than one run matches.
+- A later lookup omits the registered run or returns a different run for the same commit.
+- A lookup fails, times out, or returns an unreadable response.
+- The run finishes with a conclusion other than `success` or is still running when the wait ends.
+- A polling delay fails or the wait receives `SIGINT`, `SIGTERM`, or `SIGHUP`.
+
+The recovery message names the pushed commit and tag and includes run details when available.
 
 A newer push to `main` cancels the run in progress (the workflow's concurrency setting), so do not merge other pull requests while a release is waiting on CI.
 

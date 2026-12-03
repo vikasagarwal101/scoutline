@@ -1178,21 +1178,21 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
 
   const blankNotesCases = [
     {
-      name: "ordinary one-blank-line successor",
+      name: "an ordinary one-blank-line successor",
       changelog: "# Changelog\n\n## [Unreleased]\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
     },
     {
-      name: "whitespace-only successor",
+      name: "a whitespace-only successor",
       changelog: "# Changelog\n\n## [Unreleased]\n   \n\t\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n",
     },
     {
-      name: "zero-byte successor",
+      name: "a zero-byte successor",
       changelog: "# Changelog\n\n## [Unreleased]\n## [0.24.2] - 2026-11-01\n",
     },
   ];
 
   for (const tc of blankNotesCases) {
-    it(`rejects a ${tc.name} before mutating the tree or shipping`, async () => {
+    it(`rejects ${tc.name} before mutating the tree or shipping`, async () => {
       const fx = await createSyntheticFixture();
       try {
         await setChangelog(fx, tc.changelog);
@@ -1335,29 +1335,29 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
 
   const curatedRejectCases = [
     {
-      name: "missing notes file",
+      name: "a missing notes file",
       prepare: async () => ({ path: null, content: null }),
       expectedErr: /release notes file not found/,
     },
     {
-      name: "whitespace-only notes file",
+      name: "a whitespace-only notes file",
       prepare: async () => ({ content: "  \n\t\n\n" }),
       expectedErr: /no meaningful content \(whitespace-only\)/,
     },
     {
-      name: "empty notes file",
+      name: "an empty notes file",
       prepare: async () => ({ content: "" }),
       expectedErr: /no meaningful content \(whitespace-only\)/,
     },
     {
-      name: "directory instead of a file",
+      name: "a directory instead of a file",
       prepare: async () => ({ directory: true }),
       expectedErr: /not a regular file/,
     },
   ];
 
   for (const tc of curatedRejectCases) {
-    it(`rejects a ${tc.name} before any mutation or side effect`, async () => {
+    it(`rejects ${tc.name} before any mutation or side effect`, async () => {
       const fx = await createSyntheticFixture();
       try {
         const spec = await tc.prepare();
@@ -1408,8 +1408,9 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         assert.equal(res.code, 1, `expected usage rejection for ${tc.args.join(" ")}`);
         assert.match(res.stderr, tc.expectedErr);
         assert.match(res.stderr, /usage: scripts\/release\.sh <X\.Y\.Z> \[--dry-run\] \[--notes-file <path>\]/);
-        assert.deepEqual(await readRepoFiles(fx.repoDir), before);
-        assertNoMutationOrSideEffects(before, before, await readCalls(fx.logPath));
+        const after = await readRepoFiles(fx.repoDir);
+        assert.deepEqual(after, before);
+        assertNoMutationOrSideEffects(before, after, await readCalls(fx.logPath));
       } finally {
         await fs.rm(fx.baseDir, { recursive: true, force: true });
       }

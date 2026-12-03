@@ -55,8 +55,9 @@ const INLINE_LINK = /\]\(\s*(<[^<>\n]*>|(?:[^()\\\s]|\\[^\s]|\([^()\\\s]*\))+)(?
 // CommonMark: a backslash before ASCII punctuation escapes it; anywhere else it is literal.
 const ESCAPE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const HTML_LINK = /\b(?:href|src)=["']([^"']*)["']/g;
-// A backtick string closed by an equal one on the same line.
-const CODE_SPAN = /(`+)[^\n]*?(?<!`)\1(?!`)/g;
+// A backtick string closed by an equal one on the same line. A backtick behind
+// an odd run of backslashes is escaped: literal text that opens nothing.
+const CODE_SPAN = /(?<!^(?:\\\\)*\\)(?<![^\\](?:\\\\)*\\)(?<ticks>`+)[^\n]*?(?<!`)\k<ticks>(?!`)/g;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm;
 
@@ -307,12 +308,14 @@ describe("shipped skill and README links (#477)", () => {
     await assert.rejects(scan(t, "[guide][id]\n\n[id]: missing.md\n"), /reference-style/);
   });
 
-  it("inline code: link syntax inside a code span is not scanned, and a stray backtick hides only its own line", async (t) => {
+  it("inline code: link syntax inside a code span is not scanned; a stray backtick hides only its own line and an escaped one hides nothing", async (t) => {
     assert.deepEqual(await scan(t, "`[literal](nowhere.md)` and `matrix[provider][capability]`\n"), []);
     assert.deepEqual(
       await scan(t, "## Use `carefully\nSee [first](nowhere.md) and `code`.\n\nStray ` here.\n[next](second.md) then a `span`.\n"),
       ["2: nowhere.md (not in this layout)", "5: second.md (not in this layout)"],
     );
+    // CommonMark: a backslash-escaped backtick is literal text and opens no code span.
+    assert.deepEqual(await scan(t, "Escaped \\` here and [third](third.md) then `code`.\n"), ["1: third.md (not in this layout)"]);
   });
 
   it("footnotes: `[^n]` usages and definitions are not reference links", async (t) => {

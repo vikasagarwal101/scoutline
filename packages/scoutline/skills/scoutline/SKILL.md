@@ -428,7 +428,12 @@ escape a literal pipe with `\|`) > `--context <path>` (local notes file,
 never leaves the machine) > deterministic templates of the question
 (original, key terms, overview/evidence/criticism; deduped, capped 5).
 Cost is pinned before any billable work: N sub-queries × M arms
-billable searches + up to K reads (default `--sources` 5).
+billable searches + up to K reads (default `--sources` 5). `--provider`
+governs search arms only; per-source reads walk configured
+`reader`-capable suppliers in registry order and fall back across them
+on failure by default. `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or
+`config.fallbackEnabled: false` keeps only the initial Reader
+(preserving same-provider retries) in both plain and `--verify` modes.
 
 Sources surfaced but unread land in `coverage.unread` with a reason code
 (`no-reader-supplier`, `reader-failed:<code>`) — never silently dropped.

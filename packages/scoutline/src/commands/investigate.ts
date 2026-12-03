@@ -32,11 +32,12 @@
  * no transport: construction is handler-seam wiring, exactly like every
  * other capability, and the dep is injected.
  *
- * Reader supplier selection mirrors handleRead: the FIRST descriptor
- * in registry order whose injected `readerCapabilityFor` resolves a
- * ReaderCapability serves every read (the same first-configured-capable
- * order read uses; cross-provider fallback per failed read is the
- * index.ts handler seam's business, T6). A supplier that rejects a
+ * Reader supplier selection mirrors registry order over configured,
+ * `reader`-capable descriptors whose injected `readerCapabilityFor`
+ * resolves a ReaderCapability (independent of the search `--provider`
+ * pin). Cross-provider fallback per failed read runs across that list
+ * unless disabled by `fallbackEnabled === false` (`--no-fallback`,
+ * `SCOUTLINE_NO_FALLBACK`, or `config.fallbackEnabled: false`). A supplier that rejects a
  * source terminally classifies as `reader-failed:<code>`; a supplier
  * that cannot serve the capability at all classifies as
  * `no-reader-supplier`. Unread rows carry reason codes only
@@ -153,6 +154,11 @@ Provider selection (precedence: explicit flag, then SCOUTLINE_PROVIDER, then zai
 Cost: the run bills N sub-queries × M arms searches + up to K sources
 (per-source reader supplier attempts can bill more than one read) —
 one stderr notice states the exact arithmetic before any billable work.
+Reader reads use configured reader-capable suppliers in registry order
+(independent of --provider) and fall back across them on failure by
+default; --no-fallback, SCOUTLINE_NO_FALLBACK, or config fallbackEnabled
+false keeps only the initial Reader (same-provider retries still apply)
+and records failures in coverage.unread.
 
 Sub-query planning (precedence: pipes > --context > template):
   Pipes   An unescaped \`|\` in the question splits it into explicit

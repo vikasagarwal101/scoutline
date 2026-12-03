@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Investigation Reader fallback opt-outs (#437):** `scoutline investigate` (including `--verify`) now honors `--no-fallback`, `SCOUTLINE_NO_FALLBACK`, and persisted `config.fallbackEnabled: false` in its per-source Reader loop, and filters Reader suppliers to configured `reader`-capable providers before reading so unconfigured entries do not preempt the initial Reader. When fallback is disabled, a failed initial Reader records the source in `coverage.unread` without calling secondary Readers while preserving initial Reader selection (independent of the search `--provider` pin), default cross-provider Reader fallback, same-provider retries, and readable sources in the EvidencePack.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

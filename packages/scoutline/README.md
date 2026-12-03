@@ -572,17 +572,23 @@ Sub-query planning precedence: explicit pipes (the `--merge` grammar) >
 `--context <path>` (a local notes file — it never leaves the machine,
 only the derived sub-query strings are searched) > deterministic
 templates of the bare question (original, key terms,
-overview/evidence/criticism; deduped, capped at 5). Provider selection
+overview/evidence/criticism; deduped, capped at 5). Search arm selection
 reuses search's fan-out activation tiers verbatim (comma-list/`all`
-fan-out, single pin, `config set fanout true`). Cost is stated in one
-stderr notice before any billable work: N sub-queries × M arms billable
-searches + up to K reads.
+fan-out, single pin, `config set fanout true`). Per-source reads walk
+configured `reader`-capable suppliers in registry order independently of
+the search `--provider` pin and fall back across them on failure by
+default; `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or
+`config.fallbackEnabled: false` restricts each read to the initial
+Reader (preserving same-provider retries) and records failures in
+`coverage.unread` for both plain and `--verify` runs. Cost is stated in
+one stderr notice before any billable work: N sub-queries × M arms
+billable searches + up to K reads.
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
 sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`, `--save`,
-`--isolated`. Sources surfaced but unread land in `coverage.unread` with
-a reason code — never silently dropped. On a fan-out, `coverage.arms`
+`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+`--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
+in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned
 before fusion, or `dropped` with a closed reason code — so a dropped arm
 is visible in stdout and the saved pack while `coverage.armsUsed` stays

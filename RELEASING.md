@@ -1,8 +1,24 @@
 # Releasing Scoutline
 
-This project uses manual releases with Git tags and release notes derived from CHANGELOG.md.
+This project uses manual releases with Git tags and release notes taken from curated notes or derived from CHANGELOG.md.
 
-**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise every gate without shipping). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, non-empty release notes, tag placement, and registry propagation. The manual checklist remains as the reference for what it does.
+**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise every gate without shipping). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, meaningful release notes, tag placement, and registry propagation. The manual checklist remains as the reference for what it does.
+
+## Release notes
+
+The release body is either curated or extracted, and both paths share one gate: **the notes must contain non-whitespace text** before any commit, tag, push, or GitHub release.
+
+- **Curated (preferred):** pass `--notes-file <path>`.
+
+  ```bash
+  scripts/release.sh 0.25.0 --notes-file docs/plans/release-notes/0.25.0.md
+  ```
+
+  The file's bytes are handed to `gh release create` unchanged — no copy, re-encode, or whitespace trimming — and the file belongs to the caller, so the driver never deletes it. A missing path, a directory, an unreadable file, or a whitespace-only/empty body aborts at argument parsing, before the tree is touched. `docs/plans/` is gitignored, so a notes file kept there does not dirty the release worktree.
+
+- **CHANGELOG fallback:** with no `--notes-file`, the retitled `## [X.Y.Z]` section is the body (the pre-`0.25` behavior). The driver writes a blank `## [Unreleased]` successor after every release; that blank successor is **not** release notes. A whitespace-only or zero-byte section aborts before the retitle mutates anything, and the temporary notes file is removed on every exit path.
+
+`--dry-run` restores the working tree on success and on failure, and removes only driver-owned temporary files.
 
 ## Checklist
 
@@ -29,7 +45,7 @@ git tag vX.Y.Z
 git push --atomic origin main refs/tags/vX.Y.Z
 ```
 
-6. Create a GitHub Release and paste the matching CHANGELOG section as release notes:
+6. Create a GitHub Release with the matching release notes — curated notes if you prepared them, otherwise the retitled CHANGELOG section:
 
 ```bash
 gh release create vX.Y.Z --title "X.Y.Z" --notes-file <notes>

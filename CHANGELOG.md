@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Release notes selection and blank-note gate (#445, #481)
+
+- `scripts/release.sh` accepts `--notes-file <path>` to ship curated release
+  notes in one command. The file's bytes reach `gh release create` unchanged
+  (no copy, re-encode, or whitespace trimming) and the caller's file is never
+  deleted; without the flag, the retitled CHANGELOG section remains the
+  fallback body.
+- A missing, unreadable, directory, empty, or whitespace-only notes body now
+  aborts the release. The gate is shared by curated and extracted notes, and
+  covers the blank `## [Unreleased]` successor the driver writes itself: it
+  fires before the CHANGELOG retitle, version bump, commit, tag, push, or
+  GitHub release, and the driver-owned temporary notes file is removed on
+  every exit path.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

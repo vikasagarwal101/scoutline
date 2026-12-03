@@ -5,6 +5,15 @@
 ### Fixed
 
 - **Vision MCP tool-cache profile isolation & env enablement (#465):** Tool-discovery cache entries (`tools/` under the cache root) now key enabled-vision catalogs by the effective vision server command, parsed arguments, and working directory (`Z_AI_VISION_MCP_CWD` or the process working directory, preserving raw symlink/`..` paths and adding `baseCwd` for relative `cwd`s), while binding cache reads and writes on a live `ZaiMcpClient` instance to the profile actually registered until `close()`. Pre-fix un-profiled enabled-vision entries miss cleanly without being reused, legacy `v1` entries found at the active profile key path unlink on miss, and `--no-vision` / `Z_AI_VISION_MCP=0|false` retain warm reuse across vision profile changes. Ordinary (non-TypeScript) `scoutline tools`, `scoutline tool`, and `scoutline call` now leave `--vision`/`--no-vision` unset as `undefined` so `Z_AI_VISION_MCP=0|false` disables the vision server as documented unless `--vision` is passed explicitly (`tools --typescript` keeps its existing behavior).
+- Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
+- **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
+- Warm web and science searches append a repeat marker only for a matching
+  full entry under the same cache key. Fan-out checks the latest such entry for
+  matching capability, recorded query, fan-out mode, supplier set, and ordered
+  merged results. A pinned search checks the recorded query and ordered results
+  of the latest single-provider entry for the same capability and effective
+  supplier. Without a match, the search records a full entry so offline
+  `history recall` can recover the returned results (#458).
 - **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
 - **Save-force value rejection (#436):** Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
 - **Investigation Reader fallback opt-outs (#437):** `scoutline investigate` (including `--verify`) now honors `--no-fallback`, `SCOUTLINE_NO_FALLBACK`, and persisted `config.fallbackEnabled: false` in its per-source Reader loop, and filters Reader suppliers to configured `reader`-capable providers before reading so unconfigured entries do not preempt the initial Reader. When fallback is disabled, a failed initial Reader records the source in `coverage.unread` without calling secondary Readers while preserving initial Reader selection (independent of the search `--provider` pin), default cross-provider Reader fallback, same-provider retries, and readable sources in the EvidencePack.
@@ -27,6 +36,17 @@
   staging directory that does not block later acquisitions.
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
+- **Shipped skill and package README links (#477):** the investigation-judge
+  guide links in `skills/scoutline/SKILL.md`,
+  `skills/scoutline/references/advanced.md` and the package `README.md` were
+  repository-relative, so they resolved only inside a repository checkout and
+  dead-ended in the npm tarball and in every deployed agent home. They now use
+  the absolute repository guide URL, the same form as the existing
+  process-isolation links. A new offline link check
+  (`tests/shipped-links.test.js`) builds the packed layout and deploys the
+  skill into every documented agent home, then requires every relative path
+  to resolve inside that layout, and every fragment and repository URL to
+  name an existing heading or path.
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

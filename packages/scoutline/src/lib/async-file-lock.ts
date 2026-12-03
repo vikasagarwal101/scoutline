@@ -39,6 +39,8 @@ export const TICK_LOCK_DIR_PREFIX = "fact-monitor-";
 export interface AsyncFileLockOptions {
   /** Fail on the first contention without waiting or breaking a stale lock. */
   readonly noWait?: boolean;
+  /** With noWait, inspect and reap at most one stale lock, then retry once. */
+  readonly reapStaleOnNoWait?: boolean;
   /** How long to wait for a contended lock before giving up (ms). */
   readonly timeoutMs: number;
   /** A lock older than this is treated as stale and broken (ms). */
@@ -116,6 +118,7 @@ function isEnoentError(err: unknown): boolean {
 export async function breakStaleLock(
   lockPath: string,
   statted: { readonly ino: number; readonly dev: number; readonly mtimeMs: number },
+  propagateUnlinkError = false,
 ): Promise<void> {
   let current: Awaited<ReturnType<typeof fs.stat>>;
   try {
@@ -126,7 +129,9 @@ export async function breakStaleLock(
   }
   if (current.ino !== statted.ino || current.dev !== statted.dev) return;
   if (current.mtimeMs > statted.mtimeMs) return; // same inode number, newer write — a reused inode holding a successor's lock
-  await fs.unlink(lockPath).catch(() => {});
+  await fs.unlink(lockPath).catch((error: unknown) => {
+    if (propagateUnlinkError && !isEnoentError(error)) throw error;
+  });
 }
 
 const ownerMarkerPattern = /^owner-[a-f0-9-]{36}$/;
@@ -176,14 +181,18 @@ async function publishLock(lockPath: string, owner: string): Promise<boolean> {
   }
 }
 
-async function removeOwner(lockPath: string, owner: string): Promise<void> {
-  await fs.unlink(path.join(lockPath, owner)).catch(() => {});
+async function removeOwner(lockPath: string, owner: string, strict = false): Promise<void> {
+  await fs.unlink(path.join(lockPath, owner)).catch((error: unknown) => {
+    if (strict && !isEnoentError(error)) throw error;
+  });
   // A paused release/breaker can reach this after another owner publishes.
   // Only an empty directory can be removed.
-  await fs.rmdir(lockPath).catch(() => {});
+  await fs.rmdir(lockPath).catch((error: NodeJS.ErrnoException) => {
+    if (strict && !isEnoentError(error) && error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+  });
 }
 
-async function reapContendedLock(lockPath: string, staleMs: number): Promise<boolean> {
+async function reapContendedLock(lockPath: string, staleMs: number, strict = false): Promise<boolean> {
   try {
     const entry = await fs.lstat(lockPath);
     if (!entry.isDirectory()) {
@@ -191,14 +200,16 @@ async function reapContendedLock(lockPath: string, staleMs: number): Promise<boo
       // including symlinks, without following a link to an owner marker.
       const legacy = entry.isSymbolicLink() ? await fs.stat(lockPath) : entry;
       if (Date.now() - legacy.mtimeMs <= staleMs) return false;
-      await breakStaleLock(lockPath, legacy);
+      await breakStaleLock(lockPath, legacy, strict);
       return true;
     }
 
     const entries = await fs.readdir(lockPath);
     if (entries.length === 0) {
       // A process can exit after removing its marker but before rmdir.
-      await fs.rmdir(lockPath).catch(() => {});
+      await fs.rmdir(lockPath).catch((error: NodeJS.ErrnoException) => {
+        if (strict && !isEnoentError(error) && error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+      });
       return true;
     }
     const [owner] = entries;
@@ -207,7 +218,7 @@ async function reapContendedLock(lockPath: string, staleMs: number): Promise<boo
     }
     const marker = await fs.lstat(path.join(lockPath, owner));
     if (!marker.isFile() || Date.now() - marker.mtimeMs <= staleMs) return false;
-    await removeOwner(lockPath, owner);
+    await removeOwner(lockPath, owner, strict);
     return true;
   } catch (error) {
     // Either layout can disappear between the failed publication and its
@@ -297,9 +308,15 @@ export async function withAsyncFileLock<T>(
     });
 
   let attempt = 0;
+  let triedStaleNoWait = false;
   for (;;) {
     if (signal?.aborted) throw lockAborted();
     if (options.noWait && await lockExists(lockPath)) {
+      if (!options.reapStaleOnNoWait || triedStaleNoWait) {
+        throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+      }
+      triedStaleNoWait = true;
+      if (await reapContendedLock(lockPath, options.staleMs, true)) continue;
       throw new LockTimeoutError(options.timeoutLabel, "lock is held");
     }
     const owner = `owner-${randomUUID()}`;
@@ -309,7 +326,14 @@ export async function withAsyncFileLock<T>(
       throw lockAborted();
     }
     if (!acquired) {
-      if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+      if (options.noWait) {
+        if (!options.reapStaleOnNoWait || triedStaleNoWait) {
+          throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+        }
+        triedStaleNoWait = true;
+        if (await reapContendedLock(lockPath, options.staleMs, true)) continue;
+        throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+      }
       if (Date.now() > deadline) {
         throw lockDeadline();
       }

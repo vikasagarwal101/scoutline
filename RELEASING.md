@@ -2,7 +2,7 @@
 
 This project uses manual releases with Git tags and release notes taken from curated notes or derived from CHANGELOG.md.
 
-**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise every gate without shipping). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, meaningful release notes, tag placement, and registry propagation. The manual checklist remains as the reference for what it does.
+**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise the local gates without shipping; a dry run stops before the CI wait, which needs the pushed commit). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, meaningful release notes, tag placement, the CI wait on the pushed commit, and registry propagation. The manual checklist remains as the reference for what it does.
 
 ## Release notes
 
@@ -45,13 +45,22 @@ git tag vX.Y.Z
 git push --atomic origin main refs/tags/vX.Y.Z
 ```
 
-6. Create a GitHub Release with the matching release notes — the curated file, or, when using the CHANGELOG fallback, the retitled `## [X.Y.Z]` section saved to a temporary notes file first:
+6. Wait for the `ci` run of the pushed commit to succeed before publishing anything. The workflow runs for pushes to `main`, and a newer push cancels the run in progress.
 
 ```bash
-gh release create vX.Y.Z --title "X.Y.Z" --notes-file <notes>
+gh run list --commit "$(git rev-parse 'vX.Y.Z^{commit}')" --workflow ci.yml --branch main --event push --repo github.com/vikasagarwal101/scoutline
+gh run watch <run-id> --exit-status --repo github.com/vikasagarwal101/scoutline
 ```
 
-7. Publish to npm (`prepublishOnly` runs the offline gate and ships fresh `dist/`):
+   Watch the run only when exactly one result matches. Stop if you cannot confirm success. The driver performs this wait by default. See [CI wait before publishing](#ci-wait-before-publishing).
+
+7. Create a GitHub Release with the matching release notes — the curated file, or, when using the CHANGELOG fallback, the retitled `## [X.Y.Z]` section saved to a temporary notes file first:
+
+```bash
+gh release create vX.Y.Z --verify-tag --title "X.Y.Z" --notes-file <notes> --repo github.com/vikasagarwal101/scoutline
+```
+
+8. Publish to npm (`prepublishOnly` runs the offline gate and ships fresh `dist/`):
 
 ```bash
 cd packages/scoutline
@@ -59,6 +68,31 @@ npm publish
 ```
 
 Wait for the registry to serve the new version before announcing or starting follow-on work.
+
+## CI wait before publishing
+
+After the push, the driver queries `ci.yml` in `vikasagarwal101/scoutline` for the captured commit. It checks that the returned run belongs to that repository and workflow and was triggered by a push to `main`. Once one run is registered, both publication steps require that same run to conclude `success`. The driver makes up to 30 registration lookups spaced 10 seconds apart and up to 30 completion lookups spaced 60 seconds apart. Each lookup times out after 10 seconds.
+
+The wait stops the release, with nothing published, when no run is registered in time; the runs listed are for another commit, branch, event, or workflow; more than one run matches; `gh` fails or its answer cannot be read; the run concludes anything but `success` (`failure`, `cancelled`, `timed_out`, `action_required`, …); or it is still running when the wait ends. The message names the pushed commit and tag and the run.
+
+A newer push to `main` cancels the run in progress (the workflow's concurrency setting), so do not merge other pull requests while a release is waiting on CI.
+
+`--skip-ci-wait` skips the wait and publishes without a CI result, and says so in its output. Use it only when GitHub Actions cannot deliver a run at all, and only for a commit you have confirmed another way (the driver has already run both local gates on that tree). It is not a way past a failed or cancelled run: re-run or fix the run instead.
+
+## Pushed but not published
+
+When the CI wait stops the release, `main` and `vX.Y.Z` are already on `origin` at the release commit, there is no GitHub release, and npm does not have the version.
+
+1. Inspect the run the message names (`gh run view <id>`), or list what GitHub has for the commit:
+
+```bash
+gh run list --commit "$(git rev-parse 'vX.Y.Z^{commit}')" --workflow ci.yml --branch main --event push --repo github.com/vikasagarwal101/scoutline
+```
+
+2. A failed or cancelled run needs a re-run or a fix before anything is published. A fix that changes code goes out as a new patch version: `main` and the tag already carry `X.Y.Z`, so the tag is not moved or reused.
+3. Once the commit has a successful `ci` run, verify the remote tag still points to that SHA and check GitHub and npm for any publication since the gate stopped. Use a clean checkout of the tagged commit for the remaining checklist steps. Take the notes from that commit's `## [X.Y.Z]` section of `CHANGELOG.md`, or reuse your curated file. The driver deletes its snapshot on exit.
+
+Running the driver again for the same version stops at preflight, because the tag already exists, so a stopped release cannot publish twice.
 
 ## Notes
 

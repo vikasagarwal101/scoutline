@@ -1,6 +1,6 @@
 /**
- * Release preflight, postcondition binding, release-notes selection, and
- * manual checklist tests for issues #339, #351, #445, and #481.
+ * Release preflight, postcondition binding, release-notes selection, CI
+ * wait, and manual checklist tests for issues #339, #351, #445, #481, and #482.
  *
  * Uses synthetic command recording in isolated temporary workspaces for
  * precondition/postcondition and dry-run verification, plus real local Git
@@ -326,7 +326,60 @@ fs.appendFileSync(logPath, JSON.stringify({ cmd: ${JSON.stringify(cmdName)}, arg
 if (${JSON.stringify(cmdName)} === "npm" && args[0] === "view") {
   process.stdout.write((state.registryVersion || "0.25.0") + "\\n");
 }
-if (${JSON.stringify(cmdName)} === "gh" && args[0] === "release") {
+process.exit(0);
+`;
+
+// gh stub. `gh run list` answers from a scripted sequence (state.ciRuns; the
+// last answer repeats). An array is the JSON answer, { raw } is written
+// verbatim (a malformed answer), and { error, exit } fails the lookup.
+// Without state.ciRuns the pushed commit has one green run, the ordinary
+// outcome. Each answer is appended to <log>.ci so a row can read what the
+// driver was told.
+const GH_STUB_SOURCE = `#!/usr/bin/env node
+import * as fs from "node:fs";
+import { execFileSync } from "node:child_process";
+
+const state = JSON.parse(fs.readFileSync(process.env.RELEASE_STUB_STATE, "utf8"));
+const logPath = process.env.RELEASE_STUB_LOG;
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify({ cmd: "gh", args }) + "\\n");
+
+if (args[0] === "run" && args[1] === "list") {
+  const headSha =
+    state.releaseCommitSha ||
+    execFileSync("git", ["--git-dir", state.ciMirror, "rev-parse", "refs/heads/main"], { encoding: "utf8" }).trim();
+  const green = {
+    databaseId: 47172519235,
+    headSha,
+    headBranch: "main",
+    event: "push",
+    status: "completed",
+    conclusion: "success",
+    workflowName: "ci",
+    url: "https://github.com/vikasagarwal101/scoutline/actions/runs/47172519235",
+  };
+  const script = state.ciRuns || [[green]];
+  const counter = logPath + ".gh-polls";
+  let poll = 0;
+  try {
+    poll = Number(fs.readFileSync(counter, "utf8")) || 0;
+  } catch {
+    poll = 0;
+  }
+  fs.writeFileSync(counter, String(poll + 1));
+  const answer = script[Math.min(poll, script.length - 1)];
+  fs.appendFileSync(logPath + ".ci", JSON.stringify(answer) + "\\n");
+  if (answer?.hang) await new Promise((resolve) => setTimeout(resolve, 120_000));
+  if (answer && !Array.isArray(answer) && "error" in answer) {
+    process.stderr.write(answer.error + "\\n");
+    process.exit(answer.exit ?? 1);
+  }
+  const raw = answer && !Array.isArray(answer) && "raw" in answer;
+  process.stdout.write((raw ? answer.raw : JSON.stringify(answer)) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "release") {
   const i = args.indexOf("--notes-file");
   if (i >= 0 && process.env.RELEASE_NOTES_CAPTURE) {
     fs.copyFileSync(args[i + 1], process.env.RELEASE_NOTES_CAPTURE);
@@ -390,7 +443,7 @@ async function createSyntheticFixture(initialState = {}) {
   const nodeShebang = `#!${process.execPath}\n`;
   await writeExecutable("git", GIT_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang));
   await writeExecutable("fnm", FNM_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang));
-  await writeExecutable("gh", GENERIC_STUB_SOURCE("gh").replace("#!/usr/bin/env node\n", nodeShebang));
+  await writeExecutable("gh", GH_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang));
   await writeExecutable("npm", GENERIC_STUB_SOURCE("npm").replace("#!/usr/bin/env node\n", nodeShebang));
   await writeExecutable("sleep", GENERIC_STUB_SOURCE("sleep").replace("#!/usr/bin/env node\n", nodeShebang));
 
@@ -459,6 +512,82 @@ function assertNoMutationOrSideEffects(before, after, calls) {
           createsTag(c))),
   );
   assert.deepEqual(forbidden, [], "no mutation, tag, checkout, push, or publish commands may run");
+}
+
+// ---- CI wait helpers (#482) ----
+
+const RELEASE_SHA = "2222222222222222222222222222222222222222";
+const CI_REPO = "github.com/vikasagarwal101/scoutline";
+const CI_RUN_URL = "https://github.com/vikasagarwal101/scoutline/actions/runs/47172519235";
+
+// The one lookup the driver may trust, and only together with its own check
+// of the answer: the ci workflow, a push to main, the pushed commit.
+const CI_QUERY_ARGS = [
+  "run",
+  "list",
+  "--workflow",
+  "ci.yml",
+  "--branch",
+  "main",
+  "--event",
+  "push",
+  "--commit",
+  RELEASE_SHA,
+  "--limit",
+  "10",
+  "--json",
+  "databaseId,headSha,headBranch,event,status,conclusion,workflowName,url",
+  "--repo",
+  CI_REPO,
+];
+
+// One run as `gh run list --json` reports it, green on the pushed commit
+// unless a row overrides a field.
+function ciRun(overrides = {}) {
+  return {
+    databaseId: 47172519235,
+    headSha: RELEASE_SHA,
+    headBranch: "main",
+    event: "push",
+    status: "completed",
+    conclusion: "success",
+    workflowName: "ci",
+    url: CI_RUN_URL,
+    ...overrides,
+  };
+}
+
+// One answer written verbatim, for shapes the stub cannot build from a run:
+// missing or null fields, non-object records.
+const rawAnswer = (records) => [{ raw: JSON.stringify(records) }];
+
+const isCiQuery = (c) => c.cmd === "gh" && c.args[0] === "run" && c.args[1] === "list";
+const isRelease = (c) => c.cmd === "gh" && c.args[0] === "release";
+const isPublish = (c) => c.cmd === "fnm" && c.args.includes("publish");
+
+function assertNothingPublished(calls) {
+  assert.deepEqual(
+    calls.filter((c) => isRelease(c) || isPublish(c) || (c.cmd === "npm" && c.args[0] === "publish")),
+    [],
+    "neither gh release create nor npm publish may run",
+  );
+}
+
+// The state a failed wait must leave and describe: pushed, not published,
+// with the commit, the tag, the reason, and where to read about recovery.
+function assertPushedNotPublished(res, calls, reason) {
+  assert.equal(res.signal, null, `unexpected signal termination: ${res.signal}`);
+  assert.equal(res.code, 1, `expected exit 1; stdout=${res.stdout}\nstderr=${res.stderr}`);
+  assert.ok(calls.some((c) => c.cmd === "git" && c.args.includes("push")), "the release must already be pushed");
+  assert.match(res.stderr, /CI gate failed — release v0\.25\.0 is pushed but NOT published\./);
+  assert.ok(
+    res.stderr.includes(`commit ${RELEASE_SHA} on refs/heads/main and tag v0.25.0`),
+    `the message must name the pushed commit and tag: ${res.stderr}`,
+  );
+  assert.match(res.stderr, /no GitHub release was created and nothing was published to npm\./);
+  assert.match(res.stderr, /Pushed but not published/);
+  assert.match(res.stderr, reason);
+  assertNothingPublished(calls);
 }
 
 describe("scripts/release.sh synthetic preflight and postcondition binding (#339)", () => {
@@ -808,15 +937,22 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
     }
 
-    await fs.writeFile(statePath, JSON.stringify({ failOn: "" }), "utf8");
+    // ciMirror: the gh stub answers `run list` with whatever commit the bare
+    // target holds on main, so a full release is checked against the SHA that
+    // was really pushed. gh, npm and sleep are stubbed so a full run never
+    // reaches GitHub, the registry, or a real wait.
+    await fs.writeFile(statePath, JSON.stringify({ failOn: "", ciMirror: bareDir }), "utf8");
     await fs.writeFile(logPath, "", "utf8");
     const nodeShebang = `#!${process.execPath}\n`;
-    await fs.writeFile(
-      path.join(binDir, "fnm"),
-      FNM_STUB_SOURCE.replace("#!/usr/bin/env node\n", nodeShebang),
-      "utf8",
-    );
-    await fs.chmod(path.join(binDir, "fnm"), 0o755);
+    for (const [name, source] of [
+      ["fnm", FNM_STUB_SOURCE],
+      ["gh", GH_STUB_SOURCE],
+      ["npm", GENERIC_STUB_SOURCE("npm")],
+      ["sleep", GENERIC_STUB_SOURCE("sleep")],
+    ]) {
+      await fs.writeFile(path.join(binDir, name), source.replace("#!/usr/bin/env node\n", nodeShebang), "utf8");
+      await fs.chmod(path.join(binDir, name), 0o755);
+    }
 
     const env = {
       ...gitEnv,
@@ -828,7 +964,7 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       RELEASE_FIXTURE_ROOT: workDir,
     };
 
-    return { baseDir, bareDir, workDir, logPath, env };
+    return { baseDir, bareDir, workDir, statePath, logPath, env };
   }
 
   it("RELEASING.md documents lightweight tag creation with an explicit branch+tag push (not --follow-tags)", async () => {
@@ -1025,6 +1161,9 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
       );
       assert.equal(okDry.code, 0, `${okDry.stderr}\n${okDry.stdout}`);
       assert.deepEqual(await readRepoFiles(fx.workDir), before);
+      // A dry run stops before the CI wait: gh is never asked, even though
+      // the stub would answer a green run for this repository.
+      assertNoShip(await readCalls(fx.logPath));
 
       // Unreachable origin causes real git ls-remote failure -> must fail before mutating
       assert.equal(
@@ -1175,6 +1314,76 @@ describe("RELEASING.md and real-git bare target validation (#339, #351)", () => 
         preBareRefs,
       );
       assert.deepEqual(await readCalls(fx.logPath), []);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real git: the CI wait checks the commit actually pushed, then the release and the publish follow (#482)", async () => {
+    const fx = await createRealGitFixture();
+    try {
+      const releaseScript = path.join(fx.workDir, "scripts", "release.sh");
+      const res = await runCmd("bash", [releaseScript, "0.25.0"], { cwd: fx.workDir, env: fx.env, timeout: 60_000 });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+
+      const remote = async (ref) =>
+        (await runCmd("git", ["--git-dir", fx.bareDir, "rev-parse", "--verify", ref], { env: fx.env })).stdout.trim();
+      const pushed = await remote("refs/heads/main");
+      assert.match(pushed, /^[0-9a-f]{40}$/);
+      assert.equal(await remote("refs/tags/v0.25.0"), pushed, "the tag must sit on the pushed commit");
+
+      const calls = await readCalls(fx.logPath);
+      const queries = calls.filter(isCiQuery);
+      assert.equal(queries.length, 1);
+      assert.equal(queries[0].args[queries[0].args.indexOf("--commit") + 1], pushed, "the lookup must name the pushed commit");
+      const answers = (await fs.readFile(`${fx.logPath}.ci`, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(answers[0][0].headSha, pushed, "the answer must be for the pushed commit");
+      const queryAt = calls.indexOf(queries[0]);
+      const releaseAt = calls.findIndex(isRelease);
+      assert.ok(queryAt < releaseAt && releaseAt < calls.findIndex(isPublish), "lookup, then release, then publish");
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real git: a green run for another commit leaves the release commit and tag on the remote, unpublished (#482)", async () => {
+    const fx = await createRealGitFixture();
+    try {
+      const releaseScript = path.join(fx.workDir, "scripts", "release.sh");
+      const previous = (await runCmd("git", ["-C", fx.workDir, "rev-parse", "HEAD"], { env: fx.env })).stdout.trim();
+      await fs.writeFile(
+        fx.statePath,
+        JSON.stringify({ ciMirror: fx.bareDir, ciRuns: [[ciRun({ headSha: previous })]] }),
+        "utf8",
+      );
+
+      const res = await runCmd("bash", [releaseScript, "0.25.0"], { cwd: fx.workDir, env: fx.env, timeout: 60_000 });
+      const remote = async (ref) =>
+        (await runCmd("git", ["--git-dir", fx.bareDir, "rev-parse", "--verify", ref], { env: fx.env })).stdout.trim();
+      const pushed = await remote("refs/heads/main");
+      assert.notEqual(pushed, previous, "the release commit must be on the remote before the wait starts");
+      assert.equal(await remote("refs/tags/v0.25.0"), pushed);
+      assert.equal(res.signal, null, `unexpected signal termination: ${res.signal}`);
+      assert.equal(res.code, 1, `expected exit 1; stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assert.match(res.stderr, /CI gate failed — release v0\.25\.0 is pushed but NOT published\./);
+      assert.ok(
+        res.stderr.includes(`commit ${pushed} on refs/heads/main and tag v0.25.0`),
+        `the message must name the pushed commit and tag: ${res.stderr}`,
+      );
+      assert.match(
+        res.stderr,
+        new RegExp(`after 30 polls; 1 other run\\(s\\) ignored: #47172519235 ci on main via push for ${previous.slice(0, 12)}`),
+        "the reason must say which run was refused",
+      );
+      const calls = await readCalls(fx.logPath);
+      assertNothingPublished(calls);
+
+      // The stopped release cannot publish twice: the same version is
+      // refused at preflight, before any stub runs.
+      const rerun = await runCmd("bash", [releaseScript, "0.25.0"], { cwd: fx.workDir, env: fx.env, timeout: 60_000 });
+      assert.equal(rerun.code, 1);
+      assert.match(rerun.stderr, /tag v0\.25\.0 already exists locally/);
+      assert.deepEqual(await readCalls(fx.logPath), calls);
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }
@@ -1679,5 +1888,350 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("CI wait before publishing (#482)", () => {
+  // Hang protection only: with the stubs a bounded wait ends in a few seconds.
+  const HANG_LIMIT_MS = 60_000;
+
+  async function runRelease(fx, args = ["0.25.0"]) {
+    const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), ...args], {
+      cwd: fx.repoDir,
+      env: fx.env,
+      timeout: HANG_LIMIT_MS,
+    });
+    return { res, calls: await readCalls(fx.logPath) };
+  }
+
+  const sleepArgs = (calls) => calls.filter((c) => c.cmd === "sleep").map((c) => c.args[0]);
+
+  it("publishes only after one correctly matched green ci run for the pushed commit", async () => {
+    const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+
+      const queries = calls.filter(isCiQuery);
+      assert.deepEqual(queries.map((c) => c.args), [CI_QUERY_ARGS], "one lookup, with the exact identity");
+      const pushAt = calls.findIndex((c) => c.cmd === "git" && c.args.includes("push"));
+      const queryAt = calls.indexOf(queries[0]);
+      const releaseAt = calls.findIndex(isRelease);
+      const publishAt = calls.findIndex(isPublish);
+      assert.ok(
+        pushAt >= 0 && pushAt < queryAt && queryAt < releaseAt && releaseAt < publishAt,
+        `push < ci lookup < gh release < npm publish; got ${[pushAt, queryAt, releaseAt, publishAt]}`,
+      );
+      assert.match(res.stdout, /run 47172519235 succeeded/);
+      assert.equal(calls[releaseAt].args[calls[releaseAt].args.indexOf("--repo") + 1], CI_REPO);
+      assert.ok(calls[releaseAt].args.includes("--verify-tag"));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for the run to be registered and to finish, and publishes only after the success poll", async () => {
+    const fx = await createSyntheticFixture({
+      releaseCommitSha: RELEASE_SHA,
+      ciRuns: [
+        [],
+        [ciRun({ status: "queued", conclusion: "" })],
+        [ciRun({ status: "in_progress", conclusion: "" })],
+        [ciRun()],
+      ],
+    });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+      const queries = calls.filter(isCiQuery);
+      assert.equal(queries.length, 4, "two registering polls, then queued and in_progress, then success");
+      // 10 s between registering polls, 60 s between outcome polls, and the
+      // registry check's 20 s after both publications.
+      assert.deepEqual(sleepArgs(calls), ["10", "60", "60", "20"]);
+      assert.ok(calls.findIndex(isPublish) > calls.indexOf(queries[3]));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops at the registration bound when no run is ever registered: pushed, not published", async () => {
+    const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[]] });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(
+        res,
+        calls,
+        new RegExp(`no ci run for a push to main was registered for ${RELEASE_SHA} after 30 polls`),
+      );
+      assert.equal(calls.filter(isCiQuery).length, 30);
+      const waits = sleepArgs(calls);
+      assert.equal(waits.length, 29);
+      assert.ok(waits.every((seconds) => seconds === "10"));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops at the outcome bound while the run never finishes: pushed, not published", async () => {
+    const fx = await createSyntheticFixture({
+      releaseCommitSha: RELEASE_SHA,
+      ciRuns: [[ciRun({ status: "in_progress", conclusion: "" })]],
+    });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(res, calls, /run 47172519235 is still in_progress after 30 polls/);
+      assert.equal(calls.filter(isCiQuery).length, 31, "the registering poll and thirty outcome polls");
+      const waits = sleepArgs(calls);
+      assert.equal(waits.length, 30);
+      assert.ok(waits.every((seconds) => seconds === "60"));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a run that concluded anything but success, naming the run and its link", async () => {
+    for (const conclusion of ["failure", "cancelled", "timed_out", "action_required", ""]) {
+      const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[ciRun({ conclusion })]] });
+      try {
+        const { res, calls } = await runRelease(fx);
+        assertPushedNotPublished(
+          res,
+          calls,
+          new RegExp(`run 47172519235 concluded "${conclusion}", not success\\.`),
+        );
+        assert.ok(res.stderr.includes(CI_RUN_URL), `the run link must be named for conclusion "${conclusion}"`);
+        assert.equal(calls.filter(isCiQuery).length, 1);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("refuses a green run that is not a ci push to main for the pushed commit", async () => {
+    const others = [
+      {
+        name: "another commit",
+        run: ciRun({ headSha: "1111111111111111111111111111111111111111" }),
+        reason: /ignored: #47172519235 ci on main via push for 111111111111/,
+      },
+      // Each case differs from the pushed commit's run in one identity field
+      // only, so each check is the one that refuses its case.
+      {
+        name: "a pull request event",
+        run: ciRun({ event: "pull_request" }),
+        reason: /ignored: #47172519235 ci on main via pull_request for 222222222222/,
+      },
+      { name: "another branch", run: ciRun({ headBranch: "release" }), reason: /ignored: #47172519235 ci on release via push/ },
+      { name: "another workflow", run: ciRun({ workflowName: "deploy" }), reason: /ignored: #47172519235 deploy on main via push/ },
+    ];
+    for (const tc of others) {
+      const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[tc.run]] });
+      try {
+        const { res, calls } = await runRelease(fx);
+        assertPushedNotPublished(res, calls, new RegExp(`after 30 polls; 1 other run\\(s\\) ${tc.reason.source}`));
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("refuses to pick between two matching runs", async () => {
+    const fx = await createSyntheticFixture({
+      releaseCommitSha: RELEASE_SHA,
+      ciRuns: [[ciRun(), ciRun({ databaseId: 47172519236, url: CI_RUN_URL.replace(/5$/, "6") })]],
+    });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(
+        res,
+        calls,
+        new RegExp(`2 runs match commit ${RELEASE_SHA} \\(ci, main, push\\): 47172519235, 47172519236; refusing to pick one`),
+      );
+      assert.equal(calls.filter(isCiQuery).length, 1);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an answer it cannot read, without polling", async () => {
+    const cases = [
+      { name: "non-JSON text", answers: [{ raw: "upstream error" }], reason: /gh run list did not return JSON/ },
+      { name: "an empty answer", answers: [{ raw: "" }], reason: /did not return JSON/ },
+      { name: "a JSON object instead of an array", answers: [{ raw: "{}" }], reason: /did not return a JSON array/ },
+      { name: "a non-object record", answers: [{ raw: "[1]" }], reason: /a run record is malformed/ },
+      {
+        name: "a record without headSha",
+        answers: rawAnswer([ciRun({ headSha: undefined })]),
+        reason: /a run record is malformed/,
+      },
+      {
+        name: "a null conclusion",
+        answers: rawAnswer([ciRun({ conclusion: null })]),
+        reason: /a run record is malformed/,
+      },
+      {
+        name: "a boolean run id",
+        answers: rawAnswer([ciRun({ databaseId: true })]),
+        reason: /a run record is malformed/,
+      },
+      {
+        name: "an answer at the --limit, which may be truncated",
+        answers: rawAnswer(Array.from({ length: 10 }, () => ciRun())),
+        reason: /returned 10 runs, the --limit/,
+      },
+      {
+        name: "a run in another repository",
+        answers: rawAnswer([ciRun({ url: CI_RUN_URL.replace("/scoutline/", "/other/") })]),
+        reason: /a run record is malformed/,
+      },
+      {
+        name: "a control character in the status",
+        answers: rawAnswer([ciRun({ status: "completed\x1fsuccess", conclusion: "failure" })]),
+        reason: /a run record is malformed/,
+      },
+    ];
+    for (const tc of cases) {
+      const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: tc.answers });
+      try {
+        const { res, calls } = await runRelease(fx);
+        assertPushedNotPublished(res, calls, tc.reason);
+        assert.equal(calls.filter(isCiQuery).length, 1, `${tc.name}: one lookup, no polling`);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("stops on a failed lookup, before the run is registered or during the wait", async () => {
+    const failure = { error: "HTTP 502: Bad Gateway (https://api.github.example.invalid/repos/o/r/actions/runs)", exit: 1 };
+    for (const ciRuns of [[failure], [[ciRun({ status: "in_progress", conclusion: "" })], failure]]) {
+      const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns });
+      try {
+        const { res, calls } = await runRelease(fx);
+        assertPushedNotPublished(res, calls, /gh run list failed \(exit 1\)/);
+        assert.match(res.stderr, /HTTP 502: Bad Gateway/, "gh's own message must reach the operator");
+        if (ciRuns.length === 2) assert.ok(res.stderr.includes(CI_RUN_URL));
+        assert.equal(calls.filter(isCiQuery).length, ciRuns.length, "a failed lookup is not retried");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("stops when the registered run is no longer listed: pushed, not published", async () => {
+    const fx = await createSyntheticFixture({
+      releaseCommitSha: RELEASE_SHA,
+      ciRuns: [[ciRun({ status: "in_progress", conclusion: "" })], []],
+    });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(res, calls, new RegExp(`run 47172519235 is no longer listed for ${RELEASE_SHA}`));
+      assert.equal(calls.filter(isCiQuery).length, 2);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("times out a stalled lookup and leaves both publications untouched", async () => {
+    const fx = await createSyntheticFixture({ ciRuns: [{ hang: true }] });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(res, calls, /gh run list timed out after 10 seconds/);
+      assert.equal(calls.filter(isCiQuery).length, 1);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a different green run after the first run is registered", async () => {
+    const fx = await createSyntheticFixture({
+      ciRuns: [
+        [ciRun({ status: "in_progress", conclusion: "" })],
+        [ciRun({ databaseId: 47172519236, url: CI_RUN_URL.replace(/5$/, "6") })],
+      ],
+    });
+    try {
+      const { res, calls } = await runRelease(fx);
+      assertPushedNotPublished(res, calls, /registered run 47172519235 was replaced in the lookup by run 47172519236/);
+      assert.ok(res.stderr.includes(CI_RUN_URL));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("--skip-ci-wait publishes without reading CI and says so", async () => {
+    // The scripted answer would stop the release if the opt-out were ignored.
+    const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[]] });
+    try {
+      const { res, calls } = await runRelease(fx, ["0.25.0", "--skip-ci-wait"]);
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+      assert.deepEqual(calls.filter(isCiQuery), [], "the opt-out must not look CI up");
+      assert.ok(calls.some(isRelease) && calls.some(isPublish));
+      assert.match(res.stdout, /== CI wait skipped \(--skip-ci-wait\) ==/);
+      assert.match(res.stdout, new RegExp(`publishing ${RELEASE_SHA} without a successful ci run`));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts --skip-ci-wait once and rejects a second one with the usage", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      const before = await readRepoFiles(fx.repoDir);
+      const res = await runCmd(
+        "bash",
+        [path.join(fx.repoDir, "scripts", "release.sh"), "0.25.0", "--skip-ci-wait", "--skip-ci-wait"],
+        { cwd: fx.repoDir, env: fx.env },
+      );
+      assert.equal(res.code, 1);
+      assert.match(res.stderr, /--skip-ci-wait may only be given once/);
+      assert.match(
+        res.stderr,
+        /usage: scripts\/release\.sh <X\.Y\.Z> \[--dry-run\] \[--notes-file <path>\] \[--skip-ci-wait\]/,
+      );
+      assertNoMutationOrSideEffects(before, await readRepoFiles(fx.repoDir), await readCalls(fx.logPath));
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("dry run never reads CI, with or without --skip-ci-wait (preservation)", async () => {
+    // A lookup here would fail and stop a real release; a dry run must not care.
+    const failing = { error: "HTTP 502: Bad Gateway", exit: 1 };
+    for (const args of [
+      ["0.25.0", "--dry-run"],
+      ["0.25.0", "--dry-run", "--skip-ci-wait"],
+      ["0.25.0", "--skip-ci-wait", "--dry-run"],
+    ]) {
+      const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [failing] });
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), ...args], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.code, 0, `expected dry-run success for ${args.join(" ")}; stderr=${res.stderr}`);
+        assert.deepEqual(await readRepoFiles(fx.repoDir), before, "dry run must restore the tree");
+        assertNoShip(await readCalls(fx.logPath));
+        assert.doesNotMatch(res.stdout, /CI wait skipped/);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("RELEASING.md documents the wait, the outage bypass, and the pushed-but-unpublished recovery", async () => {
+    const doc = await fs.readFile(REAL_RELEASING_MD, "utf8");
+    assert.match(doc, /## CI wait before publishing/);
+    assert.match(doc, /## Pushed but not published/);
+    assert.match(doc, /--skip-ci-wait` skips the wait/);
+    assert.match(doc, /Running the driver again for the same version stops at preflight/);
+    // The checklist waits for the commit's ci run between the push and the release.
+    const pushAt = doc.indexOf("git push --atomic");
+    const waitAt = doc.indexOf("gh run list --commit", pushAt);
+    const releaseAt = doc.indexOf("gh release create vX.Y.Z", pushAt);
+    assert.ok(pushAt !== -1 && waitAt > pushAt && waitAt < releaseAt, "push, then the ci wait, then the release");
+    // A dry run stops before the wait, so it must not claim to exercise it.
+    assert.doesNotMatch(doc, /--dry-run` to exercise every gate/);
   });
 });

@@ -1,8 +1,11 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { main } from '../dist/index.js';
 import { createExaDescriptor } from '../dist/providers/exa/adapter.js';
 import { createTavilyDescriptor } from '../dist/providers/tavily/adapter.js';
@@ -368,6 +371,7 @@ for (const successorFinished of [false, true]) {
       assert.deepEqual(firstLedger, ['create', 'poll:old', 'create']);
       assert.deepEqual(secondLedger, ['poll:old', 'create', 'poll:successor']);
       assert.deepEqual(await backing.read(hash), successorFinished ? null : successor);
+      assert.equal(readdirSync(dir).some(name => name.includes('.exa-accepted.')), false);
       finishSuccessor.resolve();
       assert.equal(await bounded(secondRun, 'second command completion'), 0);
     } finally {
@@ -456,7 +460,11 @@ it('Exa retains the old ID when accepted replacement publication fails', async (
     assert.deepEqual(ledger, ['create', '404', 'create']);
     assert.equal((await backing.read(hash))?.requestId, 'old');
     assert.deepEqual(readFileSync(join(dir, `${hash}.json`)), originalBytes);
-    assert.deepEqual(readdirSync(dir), [`${hash}.json`]);
+    const names = readdirSync(dir);
+    assert.equal(names.length, 2);
+    const receipt = names.find(name => name.startsWith(`${hash}.exa-accepted.`));
+    assert.ok(receipt);
+    assert.equal(JSON.parse(readFileSync(join(dir, receipt), 'utf8')).requestId, 'replacement');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -502,3 +510,149 @@ it('Exa settles after deadline while the pre-admission 404 lock is still held', 
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+it('Exa resumes the accepted replacement after the publication lock expires', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exa-recover-receipt-'));
+  const backing = createProductionAsyncJobStateFile(dir, { atomicWrite: true, strictRead: true });
+  const held = deferred(), release = deferred();
+  const ledger = [];
+  let hash, holder;
+  const state = { ...backing, async write(key, value) {
+    hash = key;
+    return backing.write(key, value);
+  } };
+  const first = createDeadlineExaDescriptor({ state, dir, async fetch(url, { method }) {
+    if (method === 'GET') {
+      ledger.push(`poll:${String(url).split('/').at(-1)}`);
+      return response({}, 404);
+    }
+    if (ledger.length === 0) {
+      ledger.push('create:old');
+      return response({ id: 'old', status: 'queued' }, 201);
+    }
+    holder = withAsyncFileLock(dir, hash, async () => {
+      held.resolve();
+      await release.promise;
+    }, { timeoutMs: 5000, staleMs: 600000, timeoutLabel: 'publication test' });
+    await held.promise;
+    ledger.push('create:accepted');
+    return response({ id: 'accepted', status: 'queued' }, 201);
+  } });
+  const resumed = createDeadlineExaDescriptor({ state: createProductionAsyncJobStateFile(dir, { atomicWrite: true, strictRead: true }), dir, async fetch(url, { method }) {
+    assert.equal(method, 'GET');
+    ledger.push(`poll:${String(url).split('/').at(-1)}`);
+    return response({ status: 'completed', output: { text: 'resumed' } });
+  } });
+  try {
+    const errors = [];
+    assert.equal(await dispatchExaRecovery(first, errors, 45), 1);
+    assert.match(errors.join(''), /API_ERROR/);
+    assert.equal((await backing.read(hash))?.requestId, 'old');
+    const receipt = readdirSync(dir).find(name => name.startsWith(`${hash}.exa-accepted.`));
+    assert.ok(receipt);
+    const receiptPath = join(dir, receipt);
+    const winner = readFileSync(receiptPath);
+    assert.equal(JSON.parse(winner).requestId, 'accepted');
+    release.resolve();
+    await holder;
+
+    const blockedReap = join(dir, `${hash}.exa-accepted.${'0'.repeat(64)}.json`);
+    mkdirSync(blockedReap);
+    const restartErrors = [];
+    assert.equal(await dispatchExaRecovery(resumed, restartErrors, 1), 1);
+    assert.match(restartErrors.join(''), /API_ERROR/);
+    assert.deepEqual(ledger, ['create:old', 'poll:old', 'create:accepted']);
+    assert.deepEqual(readFileSync(receiptPath), winner);
+    assert.equal((await backing.read(hash))?.requestId, 'old');
+
+    rmSync(blockedReap, { recursive: true });
+
+    const statePath = join(dir, `${hash}.json`);
+    const oldBytes = readFileSync(statePath);
+    const wrongIdentity = { ...JSON.parse(oldBytes), identityHash: 'other-request' };
+    writeFileSync(statePath, JSON.stringify(wrongIdentity));
+    assert.equal(await dispatchExaRecovery(resumed, [], 1), 1);
+    assert.deepEqual(readFileSync(receiptPath), winner);
+    assert.deepEqual(JSON.parse(readFileSync(statePath)), wrongIdentity);
+
+    // A directory at the canonical file path causes a real read error.
+    rmSync(statePath);
+    mkdirSync(statePath);
+    assert.equal(await dispatchExaRecovery(resumed, [], 1), 1);
+    assert.deepEqual(readFileSync(receiptPath), winner);
+    assert.deepEqual(ledger, ['create:old', 'poll:old', 'create:accepted']);
+    rmSync(statePath, { recursive: true });
+    writeFileSync(statePath, oldBytes);
+
+    // Validate the current receipt before authorizing any reaping.
+    writeFileSync(blockedReap, '{}');
+    writeFileSync(receiptPath, '{invalid');
+    assert.equal(await dispatchExaRecovery(resumed, [], 1), 1);
+    assert.deepEqual(ledger, ['create:old', 'poll:old', 'create:accepted']);
+    assert.equal(readFileSync(receiptPath, 'utf8'), '{invalid');
+    assert.equal(readFileSync(blockedReap, 'utf8'), '{}');
+    writeFileSync(receiptPath, winner);
+
+    const unowned = [`other.exa-accepted.${'a'.repeat(64)}.json`, `${receipt}.bak`];
+    for (const file of unowned) writeFileSync(join(dir, file), 'keep');
+    const fixture = fileURLToPath(new URL('./helpers/exa-receipt-restart.mjs', import.meta.url));
+    const restart = await promisify(execFile)(process.execPath, [fixture, dir], { timeout: 10000 });
+    const output = JSON.parse(restart.stdout);
+    assert.equal(output.status, 0, output.errors.join(''));
+    assert.deepEqual(output.ledger, ['GET:accepted']);
+    assert.deepEqual(readdirSync(dir).sort(), unowned.sort());
+
+    // Exa leaves a malformed canonical record in place even without a receipt.
+    writeFileSync(statePath, '{invalid');
+    assert.equal(await dispatchExaRecovery(resumed, [], 1), 1);
+    assert.equal(readFileSync(statePath, 'utf8'), '{invalid');
+    assert.deepEqual(ledger, ['create:old', 'poll:old', 'create:accepted']);
+  } finally {
+    release.resolve();
+    await holder;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const competingId of [undefined, 'published-first']) {
+  it(`Exa fresh publication ${competingId ? 'adopts the exclusive winner' : 'saves the accepted ID'} with the lock held`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'exa-fresh-publication-'));
+    const backing = createProductionAsyncJobStateFile(dir, { atomicWrite: true, strictRead: true });
+    const locked = deferred(), release = deferred();
+    const ledger = [];
+    let hash, holder;
+    const state = { ...backing, async read(key) {
+      hash = key;
+      return backing.read(key);
+    } };
+    const descriptor = createDeadlineExaDescriptor({ state, dir, async fetch(url, { method }) {
+      if (method === 'GET') {
+        ledger.push(`poll:${String(url).split('/').at(-1)}`);
+        return response({ status: 'completed', output: { text: 'done' } });
+      }
+      ledger.push('create');
+      holder = withAsyncFileLock(dir, hash, async () => {
+        locked.resolve();
+        await release.promise;
+      }, { timeoutMs: 5000, staleMs: 600000, timeoutLabel: 'fresh publication test' });
+      await locked.promise;
+      if (competingId) {
+        // Model the other fresh POST winning its exclusive publication.
+        await backing.write(hash, {
+          requestId: competingId, identityHash: hash, status: 'pending', createdAt: new Date().toISOString(),
+        });
+      }
+      return response({ id: 'fresh', status: 'queued' }, 201);
+    } });
+    try {
+      assert.equal(await dispatchExaRecovery(descriptor, [], 1), 0);
+      const winner = competingId ?? 'fresh';
+      assert.deepEqual(ledger, ['create', `poll:${winner}`]);
+      assert.equal((await backing.read(hash))?.requestId, winner);
+    } finally {
+      release.resolve();
+      await holder;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

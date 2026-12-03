@@ -4,7 +4,9 @@
 
 - **Exa research resume after timeout (#388):** 404 recovery keeps the saved
   run ID until Exa accepts a replacement and preserves a newer ID that another
-  invocation already saved.
+  invocation already saved. If a replacement is recorded locally but the
+  publication lock expires, rerunning can resume from that receipt. Obsolete
+  receipts are reaped when the same request next runs.
 
 ## [0.25.0] - 2026-12-03
 

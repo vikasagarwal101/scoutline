@@ -32,6 +32,7 @@
  */
 
 import crypto from "node:crypto";
+import { readdir } from "node:fs/promises";
 
 import type {
   ProviderAdapter,
@@ -939,6 +940,54 @@ async function createResearchTask(
   };
 }
 
+function createExaResearchReceipts(stateDir: string, identityHash: string) {
+  const receipts = createProductionAsyncJobStateFile(stateDir, { atomicWrite: true, strictRead: true });
+  const prefix = `${identityHash}.exa-accepted.`;
+  const ownedName = new RegExp(`^${identityHash}\\.exa-accepted\\.[a-f0-9]{64}\\.json$`);
+  const receiptKey = (predecessor: AsyncJobState): string => {
+    const generation = crypto.createHash("sha256")
+      .update(JSON.stringify([predecessor.requestId, predecessor.createdAt]))
+      .digest("hex");
+    return prefix + generation;
+  };
+
+  return {
+    async stage(predecessor: AsyncJobState, accepted: AsyncJobState): Promise<void> {
+      try {
+        await receipts.write(receiptKey(predecessor), accepted);
+      } catch (error) {
+        // The first accepted response recorded for this generation wins.
+        if (!isEexistError(error)) throw error;
+      }
+    },
+
+    // The caller holds the identity lock for both reconciliation and the
+    // canonical read. A late writer may leave an obsolete receipt after
+    // this sweep; the next admission for the identity reaps it.
+    async reconcile(
+      current: AsyncJobState | null,
+      stateFile: ReplaceableAsyncJobStateFile,
+    ): Promise<AsyncJobState | null> {
+      const currentKey = current ? receiptKey(current) : undefined;
+      const accepted = currentKey ? await receipts.read(currentKey) : null;
+      if (accepted && accepted.identityHash !== identityHash) {
+        throw new Error("Exa research receipt belongs to a different request");
+      }
+
+      for (const file of await readdir(stateDir)) {
+        if (!ownedName.test(file)) continue;
+        const key = file.slice(0, -".json".length);
+        if (key !== currentKey) await receipts.remove(key);
+      }
+      if (!currentKey || !accepted) return current;
+
+      await stateFile.replace(identityHash, accepted);
+      await receipts.remove(currentKey);
+      return accepted;
+    },
+  };
+}
+
 function createExaResearchCapability(options: ExaResearchCapabilityOptions): ResearchCapability {
   const { env, transport, researchStateFile, researchStateDir } = options;
 
@@ -1001,7 +1050,15 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             timeoutLabel: "Exa research",
             ...options,
           });
-        const readState = () => researchStateFile.read(identityHash);
+        const readState = async () => {
+          const state = await researchStateFile.read(identityHash);
+          if (state && state.identityHash !== identityHash) {
+            throw new Error("Exa research state belongs to a different request");
+          }
+          return state;
+        };
+        const receipts = createExaResearchReceipts(researchStateDir, identityHash);
+        const reconcile = async () => receipts.reconcile(await readState(), researchStateFile);
         const removeOwnedState = async (id: string): Promise<void> => {
           try {
             await withStateLock(async () => {
@@ -1017,7 +1074,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
         };
 
         const getOrCreate = async (staleId?: string): Promise<string> => {
-          const current = await withStateLock(readState, { signal }).catch((error: unknown) => {
+          const current = await withStateLock(reconcile, { signal }).catch((error: unknown) => {
             if (error instanceof LockTimeoutError && signal?.aborted) {
               throw new TimeoutError(0, "Research polling aborted");
             }
@@ -1026,35 +1083,25 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
           if (current && current.requestId !== staleId) return current.requestId;
 
-          // Keep a stale resume ID on disk until Exa returns a replacement.
-          // The command can exit immediately after a timeout, so restoring
-          // the ID after an interrupted unlink would be too late.
-          // Keep the request outside the state lock. Concurrent callers can
-          // still POST, but only the first publication replaces the stale ID.
           const created = await createResearchTask(apiKey, normalized, identityHash, transport);
-          // Once Exa has accepted the paid POST, publication can outlive
-          // attempt cancellation and must use its own lock deadline.
-          return withStateLock(async () => {
-            const latest = await readState();
-            if (latest && latest.requestId !== staleId) return latest.requestId;
-            if (latest) {
-              await researchStateFile.replace(identityHash, created);
-              return created.requestId;
-            }
-            // The stale record was retired while the POST was in flight.
-            // Its successor may have completed already. Poll our accepted
-            // run without resurrecting the retired record.
-            if (current) return created.requestId;
+          if (current) {
+            // Stage the accepted ID without waiting for the publication
+            // lock. If that wait expires, a later admission can publish it.
+            await receipts.stage(current, created);
+            const latest = await withStateLock(reconcile);
+            return latest?.requestId ?? created.requestId;
+          }
 
-            try {
-              await researchStateFile.write(identityHash, created);
-            } catch (error) {
-              if (!isEexistError(error)) throw error;
-              const existing = await readState();
-              if (existing) return existing.requestId;
-            }
-            return created.requestId;
-          });
+          // A fresh accepted run can publish without a second lock. The
+          // exclusive write leaves a concurrently published run intact.
+          try {
+            await researchStateFile.write(identityHash, created);
+          } catch (error) {
+            if (!isEexistError(error)) throw error;
+            const existing = await readState();
+            if (existing) return existing.requestId;
+          }
+          return created.requestId;
         };
 
         let runId = await getOrCreate();
@@ -1169,7 +1216,8 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       // never see a SCOUTLINE_CACHE_DIR set later.
       const researchStateDir = dependencies?.researchStateDir ?? asyncJobStateDir("research");
       const researchStateFile =
-        dependencies?.researchStateFile ?? createProductionAsyncJobStateFile(researchStateDir);
+        dependencies?.researchStateFile ??
+        createProductionAsyncJobStateFile(researchStateDir, { atomicWrite: true, strictRead: true });
       const search = createExaSearchCapability({
         env: context.env,
         transport,

@@ -201,10 +201,35 @@ export function assertAsyncJobStateKnobPair(
  *   saved record. If staging or renaming fails, the previous record is
  *   preserved and cleanup of the staging file is attempted.
  * - `remove()` deletes the file and ignores ENOENT.
+ * - `atomicWrite` publishes already-written bytes using an exclusive link.
+ * - `strictRead` treats unreadable or invalid records as ownership errors.
  */
-export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsyncJobStateFile {
+export function createProductionAsyncJobStateFile(
+  dir: string,
+  options: { atomicWrite?: boolean; strictRead?: boolean } = {},
+): ReplaceableAsyncJobStateFile {
   function filePath(identityHash: string): string {
     return path.join(dir, `${identityHash}.json`);
+  }
+
+  async function stageAndPublish(
+    file: string,
+    payload: string,
+    exclusive: boolean,
+  ): Promise<void> {
+    const temporary = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
+    const handle = await fs.open(temporary, "wx", 0o600);
+    try {
+      try {
+        await handle.writeFile(payload);
+      } finally {
+        await handle.close();
+      }
+      if (exclusive) await fs.link(temporary, file);
+      else await fs.rename(temporary, file);
+    } finally {
+      await fs.unlink(temporary).catch(() => {});
+    }
   }
 
   return {
@@ -214,12 +239,14 @@ export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsync
       let raw: string;
       try {
         raw = await fs.readFile(file, "utf8");
-      } catch {
+      } catch (error) {
+        if (options.strictRead && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return null;
       }
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          if (options.strictRead) throw new Error("Invalid async-job state");
           assertTestSafeWrite(file, "async-job-state:read-unlink");
           await fs.unlink(file).catch(() => {});
           return null;
@@ -236,13 +263,14 @@ export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsync
           typeof createdAt !== "string" ||
           (status !== "pending" && status !== "in_progress")
         ) {
+          if (options.strictRead) throw new Error("Invalid async-job state");
           assertTestSafeWrite(file, "async-job-state:read-unlink");
           await fs.unlink(file).catch(() => {});
           return null;
         }
         return { requestId, identityHash: storedHash, createdAt, status };
       } catch (error) {
-        if (isTestIsolationViolation(error)) throw error;
+        if (options.strictRead || isTestIsolationViolation(error)) throw error;
         // Corrupt JSON — delete the file so the next run creates a fresh
         // job instead of forever reading garbage.
         assertTestSafeWrite(file, "async-job-state:read-unlink");
@@ -260,25 +288,14 @@ export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsync
       // exist. A concurrent invocation that lost the race gets EEXIST;
       // the caller catches it and polls the existing job instead of
       // creating a second one.
-      await fs.writeFile(file, payload, { flag: "wx" });
+      if (options.atomicWrite) await stageAndPublish(file, payload, true);
+      else await fs.writeFile(file, payload, { flag: "wx" });
     },
 
     async replace(identityHash: string, state: AsyncJobState): Promise<void> {
       const file = filePath(identityHash);
       assertTestSafeWrite(file, "async-job-state:replace");
-      const temporary = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
-      const handle = await fs.open(temporary, "wx", 0o600);
-      try {
-        try {
-          await handle.writeFile(JSON.stringify(state));
-        } finally {
-          await handle.close();
-        }
-        await fs.rename(temporary, file);
-      } catch (error) {
-        await fs.unlink(temporary).catch(() => {});
-        throw error;
-      }
+      await stageAndPublish(file, JSON.stringify(state), false);
     },
 
     async remove(identityHash: string): Promise<void> {

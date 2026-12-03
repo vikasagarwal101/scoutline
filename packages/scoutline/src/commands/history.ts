@@ -806,7 +806,9 @@ Options:
           filters by command name; --kind narrows to save or journal
           entries; --repeats also lists warm-repeat markers (skipped
           by default — markers render as their own row naming the
-          entry they repeat). The table's kind column marks each row.
+          entry they repeat). Warm web and science fan-out searches
+          record full entries when merged results or routing change.
+          The table's kind column marks each row.
   show    One saved run: the metadata record joined with the report
           content by requestId.
   stats   Counts by command, artifact format, and entry kind, plus the

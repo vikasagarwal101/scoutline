@@ -279,7 +279,9 @@ Every `search` / `read` / `research` / `science` call — batch ops included —
 records a thin journal entry (skeleton: query, provider, url+title
 identity, content hash) into the same store, permanently and locally
 (0600, never uploaded, secrets redacted). Warm repeats (cache hits) record
-a tiny repeat marker instead. **Prefer `history recall` over re-running a
+a tiny repeat marker. Warm web and science fan-out write a full entry if
+the merged journal results or supplier routing differ from the prior entry.
+**Prefer `history recall` over re-running a
 similar search**: it scores past queries and skeletons offline — no
 provider call, no network — and `--as-of <date>` answers "what did the
 journal know then". Bodies are never recorded; use `--save` when you need
@@ -359,7 +361,7 @@ scoutline science get 10.1038/nature12373
 Responses cache locally for 24h per supplier and request (`--no-cache`
 bypasses for one invocation); transient failures (timeouts, network
 errors, 5xx) retry once with backoff — supplier 429s surface as terminal
-quota errors. Cache-served runs record journal warm-repeat markers.
+quota errors. Warm fan-out repeats use the journal rules above.
 
 ## Batch (manifest runner)
 

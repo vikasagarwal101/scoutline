@@ -901,7 +901,9 @@ artifact through the save entry (offline recovery of the full result —
 no re-fetch). A cache hit appends a tiny repeat marker
 `{kind, timestamp, capability, provider, repeatOf}` instead; a
 journal-cold-but-cache-warm hit (no prior full entry with that cacheKey)
-writes the full entry once. The log is strictly append-only — no entry
+writes the full entry once. For warm web and science fan-out, the locked
+append requires the candidate to match the merged journal results and
+supplier routing before writing a marker. The log is strictly append-only — no entry
 is ever rewritten (an in-place counter bump was explicitly rejected).
 
 Switches: per-call `--no-journal` (accepted on exactly the journalable

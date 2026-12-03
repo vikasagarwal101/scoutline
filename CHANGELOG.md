@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Warm web and science fan-out searches record a full journal entry when the
+  prior entry differs in merged results or supplier routing, so offline
+  `history recall` can recover the results the search returned (#458).
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

@@ -824,6 +824,12 @@ are keyless by default: `scoutline science search` and
 `scoutline science get` dispatch credential-free, before config load. Two
 optional upgrade tiers exist — neither is ever required.
 
+When `--provider` is absent, `SCOUTLINE_PROVIDER` can pin a science supplier.
+Supplier IDs accept mixed case and surrounding whitespace. The exact value
+`all` uses the default routing for each command. Search fans out across
+eligible suppliers, and get follows the supplier order for the identifier type.
+A whitespace-only environment value is treated as unset.
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `OPENALEX_API_KEY` | (none — keyless) | Optional OpenAlex tier; raises the keyless ~1000 credits/day ceiling. |

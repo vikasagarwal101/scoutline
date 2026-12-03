@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mechanical release driver for scoutline.
 #
-#   scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>]
+#   scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait]
 #
 # Encodes the manual flow from RELEASING.md with fail-loud gates at
 # every step that has historically failed silently:
@@ -15,14 +15,18 @@
 #     release notes);
 #   - the branch and tag must land on the same validated release commit,
 #     be pushed atomically together, and not already exist locally or on
-#     origin.
+#     origin;
+#   - after the push, and before either publication step, one run of the
+#     `ci` workflow registered for the pushed release commit as a push to
+#     `main` must conclude "success" (#482). --skip-ci-wait bypasses the
+#     wait for a GitHub Actions outage.
 #
 # Prerequisites: on main with a clean tree; a `## [Unreleased]` section at
 # the top of CHANGELOG.md (it is always retitled into the release heading;
 # curated notes replace only the release body); gh authenticated; npm
 # authenticated; python3; node via fnm.
-# --dry-run runs everything through the gates and then restores the
-# tree (no commit, no tag, no push, no publish).
+# --dry-run runs the local gates and then restores the tree (no commit, no
+# tag, no push, CI lookup, or publish).
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -30,7 +34,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/packages/scoutline"
 TODAY="$(date +%F)"
 
-usage() { echo "usage: scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>]" >&2; }
+usage() {
+  echo "usage: scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait]" >&2
+}
 
 [ -n "$VERSION" ] || { usage; exit 1; }
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a plain semver: $VERSION" >&2; exit 1; }
@@ -38,6 +44,7 @@ if [ $# -gt 0 ]; then shift; fi
 
 DRY_RUN=""
 NOTES_SOURCE=""
+SKIP_CI_WAIT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)
@@ -52,6 +59,10 @@ while [ $# -gt 0 ]; do
       [ -z "$NOTES_SOURCE" ] || { echo "--notes-file may only be given once" >&2; usage; exit 1; }
       NOTES_SOURCE="$2"
       shift
+      ;;
+    --skip-ci-wait)
+      [ -z "$SKIP_CI_WAIT" ] || { echo "--skip-ci-wait may only be given once" >&2; usage; exit 1; }
+      SKIP_CI_WAIT="--skip-ci-wait"
       ;;
     *)
       echo "unknown argument: $1" >&2
@@ -89,6 +100,180 @@ if not any(unicodedata.category(ch)[0] in "LNPS" for ch in text):
     print(sys.argv[2], file=sys.stderr)
     sys.exit(1)
 PYEOF
+}
+
+# CI wait (#482). After the push and before either publication step, exactly
+# one run of the `ci` workflow must be registered for the captured release
+# commit as a push to main, and it must conclude "success". Every poll asks
+# gh for that identity and then checks the commit, branch, event and workflow
+# in the answer itself, so the filters alone are never trusted. The wait
+# stops the release, with nothing published, when no run is registered in
+# time, the runs listed are for another commit, branch, event or workflow,
+# more than one run matches, gh fails or its answer cannot be read, the run
+# concludes anything but success, or it is still unfinished when the wait
+# ends.
+CI_WORKFLOW="ci"
+CI_REPO="github.com/vikasagarwal101/scoutline"
+CI_BRANCH="main"
+CI_EVENT="push"
+CI_RUN_LIMIT=10
+# Bound the number of polls in each phase and the duration of each lookup.
+CI_LOOKUP_TIMEOUT=10
+CI_REGISTER_POLLS=30
+CI_REGISTER_INTERVAL=10
+CI_OUTCOME_POLLS=30
+CI_OUTCOME_INTERVAL=60
+CI_STATE=""
+CI_RUN_ID=""
+CI_RUN_STATE=""
+CI_RUN_URL=""
+CI_NOTE=""
+
+# Every CI-wait exit goes through here. The commit and the tag are already
+# on origin, so the message says exactly what is and is not published.
+ci_fail() {
+  {
+    echo "CI gate failed — release v$VERSION is pushed but NOT published."
+    echo "  reason:   $1"
+    echo "  pushed:   commit $RELEASE_COMMIT on refs/heads/main and tag v$VERSION (origin)"
+    if [ -n "$CI_RUN_ID" ]; then
+      echo "  ci run:   $CI_RUN_ID${CI_RUN_STATE:+ ($CI_RUN_STATE)}${CI_RUN_URL:+ $CI_RUN_URL}"
+    else
+      echo "  ci run:   none matched"
+    fi
+    echo "  not done: no GitHub release was created and nothing was published to npm."
+    echo "  recover:  RELEASING.md, \"Pushed but not published\"."
+  } >&2
+  exit 1
+}
+
+# Runs one bounded `gh run list --json` lookup and prints one line of
+# fields separated by the unit separator (\x1f): state, run id, status,
+# conclusion, url, detail. The state is `run` when exactly one run has every
+# identity field, `missing` when none does, and otherwise `ambiguous` or
+# `error` with the reason in detail. An answer that cannot be read with
+# certainty is an error. The unit separator is not IFS whitespace, so
+# `read` keeps empty fields such as an unfinished run's conclusion.
+CI_VERDICT_PY="$(cat <<'PYEOF'
+import json
+import subprocess
+import sys
+
+sha, limit, workflow, branch, event, repo, timeout = sys.argv[1:8]
+wanted = {"headSha": sha, "workflowName": workflow, "headBranch": branch, "event": event}
+text_fields = ("headSha", "headBranch", "event", "status", "conclusion", "workflowName", "url")
+
+def report(state, run_id="", status="", conclusion="", url="", detail=""):
+    print("\x1f".join((state, str(run_id), status, conclusion, url, detail)))
+    sys.exit(0)
+
+def describe(run):
+    return f"#{run['databaseId']} {run['workflowName']} on {run['headBranch']} via {run['event']} for {run['headSha'][:12]}"
+
+try:
+    answer = subprocess.run(sys.argv[8:], stdout=subprocess.PIPE, timeout=int(timeout), check=True)
+except subprocess.TimeoutExpired:
+    report("error", detail=f"gh run list timed out after {timeout} seconds.")
+except subprocess.CalledProcessError as error:
+    report("error", detail=f"gh run list failed (exit {error.returncode}); its message is above.")
+except OSError as error:
+    report("error", detail=f"gh run list could not start ({error}).")
+try:
+    runs = json.loads(answer.stdout)
+except ValueError as error:
+    report("error", detail=f"gh run list did not return JSON ({error}).")
+if not isinstance(runs, list):
+    report("error", detail="gh run list did not return a JSON array.")
+if len(runs) >= int(limit):
+    report("error", detail=f"gh run list returned {len(runs)} runs, the --limit {limit}; the answer may be truncated.")
+matching, other = [], []
+for run in runs:
+    readable = (
+        isinstance(run, dict)
+        and all(isinstance(run.get(name), str) and run[name].isprintable() for name in text_fields)
+        and type(run.get("databaseId")) is int
+        and run["databaseId"] > 0
+        and run["url"] == f"https://{repo}/actions/runs/{run['databaseId']}"
+        and run["status"] in {"queued", "in_progress", "requested", "waiting", "pending", "completed"}
+        and (run["status"] == "completed" or not run["conclusion"])
+    )
+    if not readable:
+        report("error", detail=f"a run record is malformed: {json.dumps(run)[:200]}")
+    if all(run[name] == value for name, value in wanted.items()):
+        matching.append(run)
+    else:
+        other.append(run)
+if len(matching) > 1:
+    ids = ", ".join(str(run["databaseId"]) for run in matching)
+    report("ambiguous", ",".join(str(run["databaseId"]) for run in matching),
+           detail=f"{len(matching)} runs match commit {sha} ({workflow}, {branch}, {event}): {ids}; refusing to pick one")
+if matching:
+    report("run", matching[0]["databaseId"], matching[0]["status"], matching[0]["conclusion"], matching[0]["url"])
+detail = ""
+if other:
+    detail = f"{len(other)} other run(s) ignored: " + "; ".join(describe(run) for run in other[:3])
+report("missing", detail=detail)
+PYEOF
+)"
+
+# Keep the last verified run details for diagnostics on lookup failure.
+ci_lookup() {
+  local verdict id status conclusion url
+  verdict="$(python3 -c "$CI_VERDICT_PY" "$RELEASE_COMMIT" "$CI_RUN_LIMIT" \
+      "$CI_WORKFLOW" "$CI_BRANCH" "$CI_EVENT" "$CI_REPO" "$CI_LOOKUP_TIMEOUT" \
+      gh run list --workflow ci.yml --branch "$CI_BRANCH" --event "$CI_EVENT" \
+      --commit "$RELEASE_COMMIT" --limit "$CI_RUN_LIMIT" \
+      --json databaseId,headSha,headBranch,event,status,conclusion,workflowName,url \
+      --repo "$CI_REPO")" \
+    || ci_fail "the ci answer could not be checked (exit $?)."
+  IFS=$'\x1f' read -r CI_STATE id status conclusion url CI_NOTE <<< "$verdict"
+  case "$CI_STATE" in
+    run)
+      if [ -n "$CI_RUN_ID" ] && [ "$id" != "$CI_RUN_ID" ]; then
+        ci_fail "registered run $CI_RUN_ID was replaced in the lookup by run $id ($url)."
+      fi
+      CI_RUN_ID="$id"
+      CI_RUN_STATUS="$status"
+      CI_RUN_CONCLUSION="$conclusion"
+      CI_RUN_URL="$url"
+      CI_RUN_STATE="$status${conclusion:+/$conclusion}"
+      ;;
+    missing) ;;
+    *) ci_fail "${CI_NOTE:-the ci answer could not be read.}" ;;
+  esac
+}
+
+wait_for_ci() {
+  local poll=0 run_id
+  while :; do
+    poll=$((poll + 1))
+    ci_lookup
+    if [ "$CI_STATE" = "run" ]; then
+      echo "ci: run $CI_RUN_ID is registered for $RELEASE_COMMIT ($CI_RUN_URL)"
+      break
+    fi
+    if [ "$poll" -ge "$CI_REGISTER_POLLS" ]; then
+      ci_fail "no $CI_WORKFLOW run for a $CI_EVENT to $CI_BRANCH was registered for $RELEASE_COMMIT after $CI_REGISTER_POLLS polls${CI_NOTE:+; $CI_NOTE}."
+    fi
+    echo "ci: run not registered yet (poll $poll of $CI_REGISTER_POLLS)"
+    sleep "$CI_REGISTER_INTERVAL" || ci_fail "CI registration poll delay failed (exit $?)."
+  done
+  run_id="$CI_RUN_ID"
+  poll=0
+  while [ "$CI_RUN_STATUS" != "completed" ]; do
+    if [ "$poll" -ge "$CI_OUTCOME_POLLS" ]; then
+      ci_fail "run $run_id is still $CI_RUN_STATUS after $CI_OUTCOME_POLLS polls."
+    fi
+    echo "ci: run $run_id $CI_RUN_STATUS (poll $poll of $CI_OUTCOME_POLLS)"
+    sleep "$CI_OUTCOME_INTERVAL" || ci_fail "CI completion poll delay failed (exit $?)."
+    poll=$((poll + 1))
+    ci_lookup
+    if [ "$CI_STATE" != "run" ]; then
+      ci_fail "run $run_id is no longer listed for $RELEASE_COMMIT."
+    fi
+  done
+  [ "$CI_RUN_CONCLUSION" = "success" ] || ci_fail "run $run_id concluded \"$CI_RUN_CONCLUSION\", not success."
+  echo "ci: run $run_id succeeded"
 }
 
 # Anchor TMPDIR to the caller's cwd once. A relative TMPDIR would otherwise be
@@ -286,6 +471,7 @@ echo "notes: $(wc -c < "$NOTES_FILE") bytes ($NOTES_ORIGIN)"
 if [ "$DRY_RUN" = "--dry-run" ]; then
   step "dry run — restoring tree"
   echo "dry run complete — tree restored, nothing committed/shipped"
+  echo "the CI wait is not exercised: it needs the pushed release commit"
   exit 0
 fi
 
@@ -337,8 +523,20 @@ printf '%s\n' "$POINTS_AT_RELEASE" | grep -Fxq "v$VERSION" || {
 step "push branch + tag"
 git -C "$ROOT" push --atomic origin "$RELEASE_COMMIT:refs/heads/main" "$TAG_OBJECT:refs/tags/v$VERSION"
 
+if [ -n "$SKIP_CI_WAIT" ]; then
+  step "CI wait skipped (--skip-ci-wait)"
+  echo "WARNING: --skip-ci-wait given: publishing $RELEASE_COMMIT without a successful ci run."
+else
+  trap 'ci_fail "CI wait interrupted by SIGINT."' INT
+  trap 'ci_fail "CI wait interrupted by SIGTERM."' TERM
+  trap 'ci_fail "CI wait interrupted by SIGHUP."' HUP
+  step "wait for CI on the pushed commit (workflow ci, branch main, event push)"
+  wait_for_ci
+  trap - INT TERM HUP
+fi
+
 step "github release"
-gh release create "v$VERSION" --title "$VERSION" --notes-file "$NOTES_FILE"
+gh release create "v$VERSION" --repo "$CI_REPO" --verify-tag --title "$VERSION" --notes-file "$NOTES_FILE"
 
 step "npm publish"
 (cd "$PKG" && fnm exec --using 24 npm publish)

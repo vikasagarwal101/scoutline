@@ -573,6 +573,10 @@ arXiv, OpenAlex, Crossref, PubMed, and Europe PMC. No API key is required:
 the command dispatches credential-free (optional `OPENALEX_API_KEY` /
 `NCBI_API_KEY` unlock higher rate limits).
 
+Science supplier IDs in `--provider` and `SCOUTLINE_PROVIDER` are
+case-insensitive and ignore surrounding whitespace. An explicit flag takes
+precedence over the environment.
+
 ```bash
 scoutline science search "graph transformers" --year 2020:2024
 scoutline science search "attention" --author Vaswani --provider crossref
@@ -585,6 +589,11 @@ scoutline science get 10.1038/nature12373
 the supplier wire supports them (rejected with `UNSUPPORTED_OPTION`
 elsewhere — never silently dropped). `science get <identifier>` fetches
 one work by bare DOI, numeric PMID, or arXiv id.
+
+`science search` fan-out save entries, including those for full artifacts created by
+`--max-chars` compaction, record `provider.mode: "fanout"` and list the
+contributing suppliers in `provider.arms`. One surviving supplier still counts
+as fan-out.
 
 ### Investigation (`investigate`)
 

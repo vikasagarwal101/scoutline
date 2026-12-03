@@ -4,9 +4,18 @@
 
 ### Fixed
 
+- **Science fan-out saved and compacted attribution (#459):** `scoutline science search` fan-out `--save` artifacts and `--max-chars` full compaction masters now record `{ mode: "fanout", arms }` using the deterministic settled surviving suppliers in D5 arm order regardless of completion order, including one-survivor fan-out runs and `--no-journal` runs, while preserving pinned single-provider save metadata, saved report bodies, and the journal `saveRef` cross-link.
+- **Archive raw replay newline fidelity (#444):** `scoutline archive get --raw` no longer appends a line feed to replayed text when `--raw` selects the output mode itself (no explicit `-O`), so the decoded text keeps its trailing-newline state: a body without one keeps none, a body that already ends in one is not doubled, and an empty text capture writes zero bytes. Output is still redacted, so redacted output can differ from the served body; a binary capture still reports its newline-terminated status line; JSON/data envelopes and explicit `-O` text presentations keep their ordinary terminators and envelopes. Legacy charset decoding (invalid UTF-8 is replaced during decode, and a leading BOM is consumed) and byte-faithful binary export remain out of scope.
+- **Repository tree depth suffix (#446):** `scoutline repo tree --depth` rejects a value with a trailing nonnumeric suffix, such as `2x`, with `VALIDATION_ERROR` before any directory request, instead of traversing at the numeric prefix's depth. Valid depths, the default and the fractional floor (`1.5` → 1) are unchanged.
 - **Vision MCP tool-cache profile isolation & env enablement (#465):** Tool-discovery cache entries (`tools/` under the cache root) now key enabled-vision catalogs by the effective vision server command, parsed arguments, and working directory (`Z_AI_VISION_MCP_CWD` or the process working directory, preserving raw symlink/`..` paths and adding `baseCwd` for relative `cwd`s), while binding cache reads and writes on a live `ZaiMcpClient` instance to the profile actually registered until `close()`. Pre-fix un-profiled enabled-vision entries miss cleanly without being reused, legacy `v1` entries found at the active profile key path unlink on miss, and `--no-vision` / `Z_AI_VISION_MCP=0|false` retain warm reuse across vision profile changes. Ordinary (non-TypeScript) `scoutline tools`, `scoutline tool`, and `scoutline call` now leave `--vision`/`--no-vision` unset as `undefined` so `Z_AI_VISION_MCP=0|false` disables the vision server as documented unless `--vision` is passed explicitly (`tools --typescript` keeps its existing behavior).
+- **Tavily research resume (#439, #440, #442):** Deliver completed reports and
+  terminal errors even when another invocation holds the resume lock. An
+  expired attempt cannot start a queued initial create. A create sent before
+  expiry can still save its returned ID, and adopting another invocation's
+  replacement leaves the caller's own one-recreation allowance available.
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
+- Science search and get accept mixed-case and whitespace-padded supplier IDs in `--provider` and `SCOUTLINE_PROVIDER`. (#464)
 - Warm web and science searches append a repeat marker only for a matching
   full entry under the same cache key. Fan-out checks the latest such entry for
   matching capability, recorded query, fan-out mode, supplier set, and ordered
@@ -48,7 +57,30 @@
   skill into every documented agent home, then requires every relative path
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
+- **Early investigation interrupts (#467):** When a user interrupt cancels
+  the input read in `scoutline investigate --workflow` or `--requirements`
+  mode, the error envelope now reports `code: "USER_CANCELLED"` with exit 130
+  and no `statusCode` or `help`, matching the existing `CancellationError`
+  contract. It reported `VALIDATION_ERROR` with `statusCode: 400`. Stdout stays
+  empty, nothing is dispatched, and a malformed document still reports
+  `VALIDATION_ERROR`.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+- **Impossible calendar dates in history cutoffs (#463):** `scoutline history recall --as-of` and `scoutline history export --since` now exit 1 with `VALIDATION_ERROR` for a year-first numeric date whose day does not exist, such as `2026-02-30`, `2026-02-29` outside a leap year, or the unpadded `2026-2-30`. `Date.parse` rolled such a day into the next month and silently moved the boundary to March 2 or March 1. Valid ISO dates and timestamps, epoch milliseconds and the inclusive boundary rules are unchanged. Other legacy spellings such as `2026/02/30`, `02/30/2026` and `Feb 30 2026`, and year-first dates with a year below 32 that are not in ISO form, such as `0012-2-30`, still go through V8's legacy parser unchecked.
+- **Strict flags on an unknown command (#431):** with `SCOUTLINE_STRICT_FLAGS` set, an unrecognized command whose name is an inherited object property (`constructor`, `toString`, `__proto__`, …) followed by a flag exited 1 with `LOAD_ERROR` and `allowed.has is not a function`, with a rebuild hint. It now exits 1 with the standard `VALIDATION_ERROR` and `Unknown command` message. Dispatched commands keep their own flag validation.
+- **Batch fallback documentation (#447):** `scoutline batch --help`, the README
+  batch section, and the shipped skill's batch section said each operation
+  runs on exactly its assigned provider, which read as a pin turning provider
+  fallback off. They now state that every operation is assigned exactly one
+  provider and never fans out, that provider fallback stays on by default with
+  the assignment as its first candidate (a pin does not disable it), and that
+  `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or a persisted
+  `config.fallbackEnabled: false` restricts operations to their assigned
+  provider. Fallback applies to eligible errors, not validation or unexpected
+  errors. They also
+  define `resolvedProvider` as the initial assignment, unchanged when another
+  provider serves the operation, and point to the per-record `stderr` notice
+  that names the provider that served it. Output shape and behavior are
+  unchanged; `scoutline vision batch` follows the same rules.
 
 ### Release notes selection and blank-note gate (#445, #481)
 
@@ -65,6 +97,16 @@
   retitling it (the blank successor written afterwards is never release
   notes), so the abort lands before the version bump, commit, tag, push, or
   GitHub release. The driver-owned snapshot is removed on every exit path.
+
+### CI wait before publishing (#482)
+
+- `scripts/release.sh` waits for the `ci` run of the pushed release commit (a
+  push to `main`) and requires it to conclude `success` before `gh release
+  create` and `npm publish`. If the run disappears or is replaced during
+  polling, the release stops with both publications pending. The recovery
+  message names the pushed commit and tag and includes available run details.
+  `--skip-ci-wait` skips the wait during a GitHub Actions outage, and
+  `--dry-run` stops before it.
 
 ### Documentation
 

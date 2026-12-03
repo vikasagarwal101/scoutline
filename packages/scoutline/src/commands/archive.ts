@@ -22,6 +22,7 @@ import type { OutputMode } from "../lib/output.js";
 import { ValidationError, TimeoutError, NetworkError } from "../lib/errors.js";
 import { rejectSmuggledMaxChars } from "../lib/output-budget.js";
 import { normalizeEqualsFormFlags } from "../lib/equals-form.js";
+import { isCalendarOverflow } from "../lib/calendar-overflow.js";
 import { MAX_BUFFERED_RESPONSE_BYTES, readBoundedResponseBody } from "../lib/bounded-body.js";
 import type { HandlerDependencies } from "../index.js";
 import { DEFAULT_USER_AGENT, DEFAULT_FETCH_TIMEOUT_MS } from "./fetch.js";
@@ -52,7 +53,8 @@ Options for 'archive cdx':
 
 Options for 'archive get':
   --at <timestamp|best>    Target timestamp or 'best' for nearest (default: best)
-  --raw                    Emit raw body content directly
+  --raw                    Replay decoded text, keeping its trailing-newline state
+                           (redaction still applies; an explicit -O wins)
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
   Reports the capture served after redirects. Unidentified replays fail.
 
@@ -144,6 +146,13 @@ export interface ArchiveGetOptions {
   readonly at?: string;
   readonly raw?: boolean;
   readonly timeout?: number;
+  /**
+   * Presentation routing from the dispatcher: when `--raw` itself selected
+   * the text output (no explicit `-O`), the decoded replay keeps the
+   * capture's trailing-newline state exactly. An explicit `-O` keeps the
+   * ordinary text/envelope presentation, terminator included (#444).
+   */
+  readonly rawTextReplay?: boolean;
 }
 
 /**
@@ -537,6 +546,13 @@ export async function archiveGetCommand(
     kind: "data",
     data,
     presentations,
+    // #444: only the text mode that `--raw` itself selects is the exact
+    // replay surface. An explicit `-O` (text or JSON) keeps the ordinary
+    // presentation contract, and the binary/status fallback keeps its
+    // newline-terminated line.
+    ...(options.rawTextReplay === true && data.content !== undefined
+      ? { verbatimPresentation: true }
+      : {}),
     exitCode: data.statusCode >= 400 ? 1 : 0,
   };
 }
@@ -557,35 +573,6 @@ const SINCE_DURATION_UNITS: Record<string, number> = {
  * instant for durations). Rejects bare numbers, unknown units, negative
  * durations, and invalid dates — never falls back to a guess.
  */
-/**
- * Strict calendar validation for an ISO date or datetime prefix: every
- * field must be in range (`2023-13-45` rolls over in the constructor
- * rather than throwing). The local calendar fields of the parsed date
- * are compared against the input digits — NOT its UTC projection, so
- * a valid `2023-01-01T00:00:00+05:00` (UTC 2022-12-31) is not an
- * overflow (review fix: offset datetimes crossing UTC midnight were
- * wrongly rejected).
- */
-function isCalendarOverflow(since: string): boolean {
-  // Validate the calendar fields from the INPUT digits alone — no Date
-  // projection (review): both host-local getters AND UTC projection are
-  // wrong for some input class (local: UTC-negative zones reject valid
-  // plain dates; UTC: offset datetimes shift the day). Pure field checks
-  // are timezone-independent and offset-correct by construction.
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(since.trim());
-  if (!m) return false;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (month < 1 || month > 12) return true;
-  const daysInMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return day < 1 || day > (daysInMonth[month - 1] ?? 30);
-}
-
-function isLeapYear(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
-
 export function resolveSinceInstant(
   since: string,
   now: () => number = Date.now,
@@ -1250,6 +1237,12 @@ export async function handleArchive(
   outputMode: OutputMode,
   deps: HandlerDependencies,
   forceRaw = false,
+  /**
+   * True only when `--raw` selected the output mode itself (no explicit
+   * `-O`): the decoded text replay is then written with its own trailing
+   * newline state. An explicit `-O` keeps ordinary presentation (#444).
+   */
+  rawTextReplay = false,
 ): Promise<number> {
   // Single-application: main() normalized argv before dispatch; raw
   // argv callers use parseArchiveArgs (the normalizing wrapper).
@@ -1351,6 +1344,11 @@ export async function handleArchive(
       ...(typeof flags.at === "string" ? { at: flags.at } : {}),
       ...(flags.raw === true || forceRaw ? { raw: true } : {}),
       ...(timeout !== undefined ? { timeout } : {}),
+      // Dispatcher routing, or a direct caller that left `--raw` in the
+      // normalized token stream: both are raw-selected text. An explicit
+      // `-O` never survives into normalized tokens, and the seam guard
+      // still refuses JSON/data modes, so those keep ordinary output.
+      ...(rawTextReplay || flags.raw === true ? { rawTextReplay: true } : {}),
     };
 
     return invokeCommand(

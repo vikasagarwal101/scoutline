@@ -412,7 +412,9 @@ for (const [mode, strict] of [["default", false], ["strict", true]]) {
   test(title("(#410) `--raw` stays a global option of `get`, before or after the subcommand"), async () => {
     for (const argv of [["--raw", "get", PAGE], ["get", PAGE, "--raw"]]) {
       const { stdout, requests } = await run(argv, { strict, exit: 0 });
-      assert.equal(stdout, "<html><body>archived</body></html>\n", spell(argv));
+      // #444: the raw replay is byte-exact, so the row's flag-handling
+      // assertion observes the served body with no adapter terminator.
+      assert.equal(stdout, "<html><body>archived</body></html>", spell(argv));
       assert.deepEqual(requests, [AVAILABLE, replay(CAPTURE)]);
     }
   });

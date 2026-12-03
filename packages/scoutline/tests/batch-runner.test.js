@@ -26,7 +26,7 @@ import { assignBatchProviders } from "../dist/lib/batch-assign.js";
  * drain + "not run" backfills, exactly one summary stdout write, ops
  * forced to data mode, the pre-`invokeCommand` throw safety net, fan-out
  * suppression under `fanout=true` (single mode per op), and consumption
- * inheritance through the spread. Tests import dist/ per AGENTS.md
+ * inheritance through the spread. Tests import dist/ per CONTRIBUTING.md
  * (build before test); `tests/search-fanout.test.js` itself is untouched
  * (its descriptor doubles pattern is reused here).
  */

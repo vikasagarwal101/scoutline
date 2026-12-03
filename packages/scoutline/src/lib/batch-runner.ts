@@ -133,7 +133,11 @@ export interface BatchRunRecord {
   readonly command: AllowedBatchCommand;
   readonly ok: boolean;
   readonly exitCode: number;
-  /** The assignment made visible (D6): pin or round-robin distribution. */
+  /**
+   * The operation's initial Provider assignment, from a pin or round-robin
+   * distribution. When fallback is enabled, another Provider may serve the
+   * operation while this field keeps the original assignment.
+   */
   readonly resolvedProvider: ProviderId;
   readonly stdout?: string;
   readonly stderr?: string;

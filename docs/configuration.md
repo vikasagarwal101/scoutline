@@ -37,13 +37,14 @@ acquisition Provider):
 
 Each profile pins an exact expected response snapshot in `judge-config.ts`;
 model drift refuses rather than following a moving alias. The new families
-are experimental, metadata-pinned and offline-tested; this is not live
-compatibility or calibrated-quality evidence. Perplexity V1.1 has no serving
-endpoint in the checked metadata and is not included. `:free` variants are
-explicit choices, never automatic fallbacks. Chat models, Sonar, moving aliases
-and other authors are unsupported. Only text-based Noul classification and
-candidate judgments are integrated; extraction/locate and multimodal operations
-are not enabled. The unchanged trial thresholds are not calibrated per model.
+are experimental, metadata-pinned and offline-tested; the
+[dated run below](#observed-judge-operation-compatibility-2026-12-03) is an
+observation on what was tested, not live-compatibility or calibrated-quality
+evidence. Perplexity V1.1 has no serving endpoint in the checked metadata and
+is not included. Chat models, Sonar, moving aliases and other authors are
+unsupported. Only text-based Noul classification and candidate judgments are
+integrated; extraction/locate and multimodal operations are not enabled. The
+unchanged trial thresholds are not calibrated per model.
 
 All these model authors are reached through the OpenRouter route and key;
 selecting a different model changes the underlying model provider. Route consent
@@ -97,6 +98,60 @@ digests may differ. A changed redaction basis can invalidate cursors independent
 of semantic reuse. Route/model/policy changes invalidate eligible reuse; key
 identity is not semantic identity. Live access, billing, privacy and semantic
 quality are not verified.
+
+### Observed judge operation compatibility (2026-12-03)
+
+Both judge operations were run against the live endpoints (OpenRouter and
+direct TypeSafe, with explicit transmission consent) on `main` at `72be367`.
+The [dated receipt](https://github.com/vikasagarwal101/scoutline/issues/307#issuecomment-7360595166)
+in #307 is the record; this table restates it. The receipt names the route for
+its two Jev 1.14 rows; the other request IDs exist only in the OpenRouter
+catalog. An observation belongs to the pinned snapshot in its row and to what
+was tested that day, under the trial band every profile shares (true at or
+above 0.9, false at or below 0.1, unknown between). It is not a guarantee for
+other inputs, later dates or other operations.
+
+| Route | Request model | Pinned response snapshot | Claim judgments (Noul classification, `investigate --requirements`) | Candidate judgments (`investigate --workflow`, `extraction`) |
+| --- | --- | --- | --- | --- |
+| `openrouter` | `typesafe/jev-1.14` | `typesafe/jev-1.14-20261014` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
+| `typesafe` | `jev-1.14.0` | `jev-1.14.0` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
+| `openrouter` | `liquid/d1.2` | `liquid/d1.2-20261116` | 3 judgments, `supportsClaim: true` | Fail-closed: `support_unknown`, `rawSupport` 0.811 |
+| `openrouter` | `nace-ai/drex-v1.5` | `nace-ai/drex-v1.5-20261009` | 3 judgments, all true | Complete, values accepted |
+| `openrouter` | `perplexity/pplx-decider-v1.2` | `perplexity/pplx-decider-v1.2-20261016` | 3 judgments, all true | Complete, values accepted |
+| `openrouter` | `baseten/joey-1` | `baseten/joey-1-20261029` | 3 judgments, all classifications `null` | Fail-closed: `support_unknown`, `rawSupport` 0.402 |
+
+Five outcomes are easy to confuse. Only the second is an answer the engine
+could not use.
+
+- **Accepted:** the judgment counted and its values were used.
+- **Indeterminate:** the profile answered, and its answer fell inside the
+  band, so the engine took no side from it. A `null` classification supports
+  neither side of the claim, and a candidate that is not accepted leaves its
+  field unresolved. The engine fails closed and never accepts an answer it does
+  not trust, and nothing falls back to another route or model. The receipt
+  reports both `support_unknown` results as reproduced across two runs each and
+  calls Baseten's all-`null` result a larger gap than a scale mismatch.
+- **Rejected response identity:** the response names a model other than the
+  pinned snapshot. The whole response is refused and nothing in it is judged.
+- **Out of catalog:** a request ID outside the tables above is refused before
+  transmission as an unsupported judge model. A stored setting that still names
+  a retired profile gets the same refusal when an investigation resolves the
+  judge.
+- **Unavailable operation:** extraction/locate and multimodal operations are
+  not enabled, so that run has no observation for them.
+
+Retired profiles are history, not options. `liquid/d1` and `liquid/d1.1` were
+removed after OpenRouter stopped serving them (404), and
+`perplexity/pplx-decider-v1.3:free` and `perplexity/pplx-decider-flash-v1.3:free`
+after they returned a model identity the pinned profile rejected (changelog:
+Dead judge profiles removed). That record does not say which judge operation
+was exercised, and the dated run above does not report them.
+
+Not exercised by that run, so this table has no observation for them:
+`typesafe/jev-1.13`, `liquid/d1-ultra`, `baseten/elephant-1`,
+`baseten/mammoth-1`, `nace-ai/drex-v2.0`, `nace-ai/drex-max`,
+`nace-ai/drex-max-finance` and `perplexity/pplx-decider-flash-v1.2` on
+OpenRouter, and `jev-1.13.0` on direct TypeSafe.
 
 ## On-Disk Config Foundation
 

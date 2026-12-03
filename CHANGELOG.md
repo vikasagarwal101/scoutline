@@ -66,6 +66,17 @@
   notes), so the abort lands before the version bump, commit, tag, push, or
   GitHub release. The driver-owned snapshot is removed on every exit path.
 
+### Documentation
+
+- **Judge profile operation observations (#479):** the investigation-judge
+  guide records a dated table of claim and candidate judgment outcomes per
+  route and profile from the 2026-12-03 live run reported in #307, names the
+  profiles that run did not exercise, keeps retired profiles as history, and
+  separates an indeterminate answer from a rejected response identity, an
+  out-of-catalog request and an operation that is not integrated. The shipped
+  `skills/scoutline/references/advanced.md` points to the table. No judge
+  behavior, threshold or selectable profile changed.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

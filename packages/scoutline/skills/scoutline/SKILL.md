@@ -988,12 +988,13 @@ do not conflate with the tick contract.
   streams the change log verbatim; rss renders change/moved entries
   with guid `{targetId}:{gen}`
 - `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
-  URL of the capture served after redirects. Both archive replay commands fail
-  if the final replay cannot identify the served capture.
+  URL of the capture served after redirects. Both archive replay commands
+  return `NETWORK_ERROR` if the final replay cannot identify the served capture.
 - `archive diff <url> --since <date|duration>` selects the newest CDX capture
   at or before the instant. Diff reports the served timestamp and rejects
-  replay redirects beyond the inclusive boundary. Use `archive cdx` to inspect
-  coverage when no eligible capture exists. Non-HTML comparisons use hashes,
+  replay redirects beyond the inclusive boundary. If no eligible CDX capture
+  exists, Diff returns `VALIDATION_ERROR` and points to `archive cdx` for
+  coverage. Non-HTML comparisons use hashes,
   and a permanent live URL move sets `moved`.
 
 ## Output

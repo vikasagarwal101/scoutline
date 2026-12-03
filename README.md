@@ -562,6 +562,14 @@ scoutline archive cdx https://example.com/ --status 200 --limit 5   # filter by 
 scoutline archive get https://example.com/ --at 20210601000000 --raw
 scoutline archive diff https://example.com/docs --since 30d   # snapshot vs live sections
 
+```
+
+`archive get` reports the timestamp and archive URL of the capture Wayback
+serves after redirects. `--at` selects the requested replay. `archive diff`
+requires the served capture to be at or before `--since`, including the exact
+boundary. Both commands fail when the final replay cannot identify the capture.
+
+```bash
 # Page Monitoring (keyless, cron-friendly)
 scoutline watch add https://example.com/changelog --name example-changelog
 scoutline watch run example-changelog     # exit 0/1/2 — see table below
@@ -570,11 +578,6 @@ scoutline watch run --all                 # worst result wins (2 > 1 > 0)
 scoutline watch feed example-changelog --format rss
 scoutline watch remove example-changelog --purge
 ```
-
-`archive get` reports the timestamp and archive URL of the capture Wayback
-serves after redirects. `--at` selects the requested replay. `archive diff`
-requires the served capture to be at or before `--since`, including the exact
-boundary. Both commands fail when the final replay cannot identify the capture.
 
 ### `watch run` exit codes (cron contract)
 

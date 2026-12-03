@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,12 +26,28 @@ const cases = [
   { name: "best get reports the served capture", redirect: later, at: "best", timestamp: later },
   { name: "partial --at remains a replay selector", redirect: later, at: "2024", timestamp: later },
   { name: "get refuses a final URL without capture identity", redirect: "unknown", at: "best", error: /identify.*capture/i },
+  { name: "fixture blocks redirects to another origin", redirect: "escape", at: selected, error: /Archive request failed/ },
 ];
 
 for (const { name, at, redirect, timestamp, error } of cases) {
   test(name, async (t) => {
-    const home = await mkdtemp(join(tmpdir(), "scoutline-replay-identity-"));
-    t.after(() => rm(home, { recursive: true, force: true }));
+    const scratch = await mkdtemp(join(tmpdir(), "scoutline-replay-identity-"));
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    const home = join(scratch, "home");
+    const temp = join(scratch, "tmp");
+    await Promise.all([mkdir(home), mkdir(temp)]);
+
+    let escapeHits = 0;
+    let escapeUrl;
+    if (redirect === "escape") {
+      const otherOrigin = createServer((_req, res) => {
+        escapeHits++;
+        res.end(livePage);
+      });
+      await new Promise((resolve) => otherOrigin.listen(0, "127.0.0.1", resolve));
+      t.after(() => new Promise((resolve) => otherOrigin.close(resolve)));
+      escapeUrl = `http://127.0.0.1:${otherOrigin.address().port}/escape`;
+    }
 
     const page = "https://example.com/original";
     const served = "https://example.com/served?view=release";
@@ -50,7 +66,8 @@ for (const { name, at, redirect, timestamp, error } of cases) {
           archived_snapshots: { closest: { available: true, timestamp: selected } },
         }));
       } else if (redirect && req.url === replay(at && at !== "best" ? at : selected)) {
-        res.writeHead(302, { Location: redirect === "unknown" ? "/unknown" : replay(redirect, served) });
+        const location = escapeUrl ?? (redirect === "unknown" ? "/unknown" : replay(redirect, served));
+        res.writeHead(302, { Location: location });
         res.end();
       } else if ([replay(selected), replay(cutoff, served), replay(later, served), "/unknown", "/original"].includes(req.url)) {
         res.writeHead(200, { "Content-Type": "text/html" });
@@ -66,13 +83,16 @@ for (const { name, at, redirect, timestamp, error } of cases) {
     const result = await exec(process.execPath, ["--import", transport, bin, "archive", ...args], {
       env: {
         HOME: home,
-        TMPDIR: tmpdir(),
+        TMPDIR: temp,
         SCOUTLINE_TEST_REPLAY_ORIGIN: `http://127.0.0.1:${server.address().port}`,
       },
       timeout: 10_000,
     }).catch((failure) => failure);
 
-    if (redirect) {
+    if (escapeUrl) {
+      assert.ok(traffic.includes(replay(at)), "the fixture served the redirect");
+      assert.equal(escapeHits, 0, "no request reached the redirect target");
+    } else if (redirect) {
       assert.ok(traffic.includes(redirect === "unknown" ? "/unknown" : replay(redirect, served)));
     }
     assert.equal(result.code ?? 0, error ? 1 : 0, result.stdout + result.stderr);

@@ -1,12 +1,13 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../dist/index.js';
 import { createExaDescriptor } from '../dist/providers/exa/adapter.js';
 import { createTavilyDescriptor } from '../dist/providers/tavily/adapter.js';
-import { createInMemoryAsyncJobStateFile } from '../dist/lib/async-job-state.js';
+import { createInMemoryAsyncJobStateFile, createProductionAsyncJobStateFile } from '../dist/lib/async-job-state.js';
+import { withAsyncFileLock } from '../dist/lib/async-file-lock.js';
 import { hermeticMainDeps } from './helpers/hermetic-main.js';
 const response = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -88,7 +89,6 @@ for (const provider of ['exa', 'tavily']) {
 }
 
 it('Tavily abort while waiting for recreation lock retains the old job', async () => {
-  const { withAsyncFileLock } = await import('../dist/lib/async-file-lock.js');
   const dir = mkdtempSync(join(tmpdir(), 'research-lock-'));
   const backing = createInMemoryAsyncJobStateFile(); let hash;
   const state = { ...backing, write: async (key, value) => { hash = key; return backing.write(key, value); } };
@@ -208,4 +208,254 @@ it('Tavily repeated 404 restores the retained job if cleanup crosses abort', asy
     await bounded(rejected, 'terminal abort');
     assert.equal(creates, 2); assert.deepEqual(await backing.read(hash), before);
   } finally { release.resolve(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+function createDeadlineExaDescriptor({ fetch, state, dir, settled }) {
+  const exa = createExaDescriptor({ transport: { fetch }, researchStateFile: state, researchStateDir: dir });
+  if (!settled) return exa;
+  return {
+    ...exa,
+    create(context) {
+      const adapter = exa.create(context);
+      const operation = adapter.research.run;
+      return { ...adapter, research: { ...adapter.research, run: {
+        ...operation,
+        async invoke(...args) {
+          try { return await operation.invoke(...args); }
+          finally { settled.resolve(); }
+        },
+      } } };
+    },
+  };
+}
+
+function dispatchExaRecovery(descriptor, errors, timeout) {
+  return main(
+    ['--provider', 'exa', '--no-fallback', 'research', 'interrupted 404', '--timeout', String(timeout), '--no-cache', '--no-journal'],
+    hermeticMainDeps({
+      env: { EXA_API_KEY: 'fake-exa' },
+      providerDescriptors: [descriptor],
+      invocation: {
+        stdoutIsTTY: false, stdinIsTTY: false, environmentOutputMode: 'data',
+        readStdin: async () => '', writeStdout: () => {}, writeStderr: value => errors.push(value),
+        runQuietly: op => op(), setExitCode: () => {},
+      },
+    }),
+  );
+}
+
+for (const retainedId of ['old', 'successor']) {
+  it(`Exa deadline during 404 recovery preserves ${retainedId}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'exa-recovery-deadline-'));
+    const backing = createProductionAsyncJobStateFile(dir);
+    const recovering = deferred(), release = deferred(), settled = deferred();
+    const ledger = [];
+    let hash, saw404 = false;
+    const holdRecovery = async () => {
+      recovering.resolve();
+      await release.promise;
+    };
+    const state = {
+      ...backing,
+      async write(key, value) {
+        hash = key;
+        return backing.write(key, value);
+      },
+      async read(key) {
+        if (saw404) await holdRecovery();
+        return backing.read(key);
+      },
+      async remove(key) {
+        // Baseline reaches unlink directly after 404. A fixed adapter can
+        // instead reach an ownership check before admitting recreation.
+        if (saw404) await holdRecovery();
+        return backing.remove(key);
+      },
+    };
+    const fetch = async (_url, init) => {
+      if (init.method === 'POST') {
+        ledger.push('create');
+        return response({ id: 'old', status: 'queued' }, 201);
+      }
+      ledger.push('404');
+      if (retainedId === 'successor') {
+        const old = await backing.read(hash);
+        await backing.remove(hash);
+        await backing.write(hash, { ...old, requestId: retainedId });
+      }
+      saw404 = true;
+      return response({}, 404);
+    };
+    const errors = [];
+    const descriptor = createDeadlineExaDescriptor({ fetch, state, dir, settled });
+    const run = dispatchExaRecovery(descriptor, errors, 1);
+    try {
+      await bounded(recovering.promise, '404 recovery');
+      const before = await backing.read(hash);
+      assert.equal(before?.requestId, retainedId);
+      assert.equal(await bounded(run, 'command deadline'), 1);
+      assert.match(errors.join(''), /TIMEOUT_ERROR/);
+      assert.deepEqual(await backing.read(hash), before);
+      release.resolve();
+      await bounded(settled.promise, 'adapter settlement after deadline');
+      assert.deepEqual(ledger, ['create', '404']);
+      assert.deepEqual(await backing.read(hash), before);
+    } finally {
+      release.resolve();
+      try { await bounded(settled.promise, 'adapter cleanup'); }
+      finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+}
+
+for (const successorFinished of [false, true]) {
+  it(`Exa preserves state after the successor is ${successorFinished ? 'completed' : 'published'} when a POST settles after timeout`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'exa-recovery-successor-'));
+    const backing = createProductionAsyncJobStateFile(dir);
+    let hash;
+    const state = {
+      ...backing,
+      async write(key, value) {
+        hash = key;
+        return backing.write(key, value);
+      },
+    };
+    const posted = deferred(), accept = deferred(), settled = deferred();
+    const successorPolling = deferred(), finishSuccessor = deferred();
+    const firstLedger = [], secondLedger = [], errors = [];
+    const first = createDeadlineExaDescriptor({ state, dir, settled, async fetch(url, { method }) {
+      if (method === 'GET') {
+        firstLedger.push(`poll:${String(url).split('/').at(-1)}`);
+        return response({}, 404);
+      }
+      firstLedger.push('create');
+      if (firstLedger.length === 1) return response({ id: 'old', status: 'queued' }, 201);
+      posted.resolve();
+      await accept.promise;
+      return response({ id: 'late', status: 'queued' }, 201);
+    } });
+    const second = createDeadlineExaDescriptor({ state, dir, async fetch(url, { method }) {
+      if (method === 'POST') {
+        secondLedger.push('create');
+        return response({ id: 'successor', status: 'queued' }, 201);
+      }
+      const id = String(url).split('/').at(-1);
+      secondLedger.push(`poll:${id}`);
+      if (id === 'old') return response({}, 404);
+      successorPolling.resolve();
+      await finishSuccessor.promise;
+      return response({ status: 'completed', output: { text: 'done' } });
+    } });
+    const firstRun = dispatchExaRecovery(first, errors, 1);
+    let secondRun;
+    try {
+      await bounded(posted.promise, 'first recreation POST');
+      assert.equal((await backing.read(hash))?.requestId, 'old');
+      secondRun = dispatchExaRecovery(second, [], 10);
+      await bounded(successorPolling.promise, 'independent successor publication');
+      const successor = await backing.read(hash);
+      assert.equal(successor?.requestId, 'successor');
+      assert.equal(await bounded(firstRun, 'first command deadline'), 1);
+      assert.match(errors.join(''), /TIMEOUT_ERROR/);
+      assert.deepEqual(await backing.read(hash), successor);
+      if (successorFinished) {
+        finishSuccessor.resolve();
+        assert.equal(await bounded(secondRun, 'second command completion'), 0);
+        assert.equal(await backing.read(hash), null);
+      }
+      accept.resolve();
+      await bounded(settled.promise, 'first adapter settlement after deadline');
+      assert.deepEqual(firstLedger, ['create', 'poll:old', 'create']);
+      assert.deepEqual(secondLedger, ['poll:old', 'create', 'poll:successor']);
+      assert.deepEqual(await backing.read(hash), successorFinished ? null : successor);
+      finishSuccessor.resolve();
+      assert.equal(await bounded(secondRun, 'second command completion'), 0);
+    } finally {
+      accept.resolve();
+      finishSuccessor.resolve();
+      try {
+        await bounded(settled.promise, 'first adapter cleanup');
+        if (secondRun) await bounded(secondRun, 'second command cleanup');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+}
+
+for (const outcome of ['completed', 'failed']) {
+  it(`Exa returns ${outcome} while terminal cleanup's lock is held`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'exa-terminal-lock-'));
+    const backing = createProductionAsyncJobStateFile(dir);
+    const locked = deferred(), unlock = deferred(), settled = deferred();
+    const errors = [];
+    let hash, holder;
+    const state = {
+      ...backing,
+      async write(key, value) {
+        hash = key;
+        return backing.write(key, value);
+      },
+    };
+    const descriptor = createDeadlineExaDescriptor({ state, dir, settled, async fetch(_url, { method }) {
+      if (method === 'POST') return response({ id: 'terminal', status: 'queued' }, 201);
+      holder = withAsyncFileLock(dir, hash, async () => {
+        locked.resolve();
+        await unlock.promise;
+      }, { timeoutMs: 5000, staleMs: 600000, timeoutLabel: 'terminal test' });
+      await locked.promise;
+      return response({ status: outcome, output: { text: 'done' } });
+    } });
+    const run = dispatchExaRecovery(descriptor, errors, 1);
+    try {
+      await bounded(locked.promise, 'terminal lock acquisition');
+      assert.equal(await bounded(run, 'earned terminal outcome'), outcome === 'completed' ? 0 : 1);
+      if (outcome === 'failed') assert.match(errors.join(''), /API_ERROR/);
+      assert.equal((await backing.read(hash))?.requestId, 'terminal');
+    } finally {
+      unlock.resolve();
+      try {
+        await bounded(holder, 'terminal lock release');
+        await bounded(settled.promise, 'terminal adapter cleanup');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+}
+
+it('Exa retains the old ID when accepted replacement publication fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exa-replacement-error-'));
+  const backing = createProductionAsyncJobStateFile(dir);
+  const ledger = [], errors = [];
+  let hash, originalBytes;
+  const failPublish = () => {
+    throw Object.assign(new Error('publication denied'), { code: 'EACCES' });
+  };
+  const state = {
+    ...backing,
+    async write(key, value) {
+      if (value.requestId === 'replacement') failPublish();
+      hash = key;
+      return backing.write(key, value);
+    },
+    replace(key, value) {
+      // Fail staging after the production writer opens its sibling file.
+      return backing.replace(key, { ...value, toJSON: failPublish });
+    },
+  };
+  const descriptor = createDeadlineExaDescriptor({ state, dir, async fetch(_url, { method }) {
+    if (method === 'GET') {
+      originalBytes = readFileSync(join(dir, `${hash}.json`));
+      ledger.push('404');
+      return response({}, 404);
+    }
+    ledger.push('create');
+    const id = ledger.length === 1 ? 'old' : 'replacement';
+    return response({ id, status: 'queued' }, 201);
+  } });
+  try {
+    assert.equal(await dispatchExaRecovery(descriptor, errors, 1), 1);
+    assert.match(errors.join(''), /API_ERROR/);
+    assert.deepEqual(ledger, ['create', '404', 'create']);
+    assert.equal((await backing.read(hash))?.requestId, 'old');
+    assert.deepEqual(readFileSync(join(dir, `${hash}.json`)), originalBytes);
+    assert.deepEqual(readdirSync(dir), [`${hash}.json`]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

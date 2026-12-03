@@ -64,12 +64,18 @@ import type {
   ResearchSource,
 } from "../../capabilities/research.js";
 import { decodeResearchResult } from "../../capabilities/research.js";
-import type { AsyncJobState, AsyncJobStateFile } from "../../lib/async-job-state.js";
+import type { AsyncJobState, ReplaceableAsyncJobStateFile } from "../../lib/async-job-state.js";
 import {
   assertAsyncJobStateKnobPair,
   computeAsyncJobStateHash,
   createProductionAsyncJobStateFile,
 } from "../../lib/async-job-state.js";
+import {
+  DEFAULT_LOCK_STALE_MS,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  LockTimeoutError,
+  withAsyncFileLock,
+} from "../../lib/async-file-lock.js";
 import { asyncJobStateDir } from "../../lib/cache.js";
 import type { CacheIdentity } from "../../lib/execution.js";
 import type { DiagnosticsCapability } from "../../capabilities/diagnostics.js";
@@ -106,13 +112,8 @@ export interface ExaAdapterDependencies {
   /** Optional transport injection (fetch, timers, env). */
   readonly transport?: ExaTransportDeps;
   /** Optional Research state-file port (tech-plan §3). */
-  readonly researchStateFile?: AsyncJobStateFile;
-  /**
-   * Optional Research state dir. Exa's research has no create-lock
-   * today, but the seam knob ships (#158) so the file/dir pairing
-   * contract is uniform across the async-job adapters and the dir is
-   * the single source the default state file derives from.
-   */
+  readonly researchStateFile?: ReplaceableAsyncJobStateFile;
+  /** Optional Research state and lock directory. */
   readonly researchStateDir?: string;
 }
 
@@ -914,58 +915,31 @@ function isTransientPollError(err: unknown): boolean {
 interface ExaResearchCapabilityOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly transport?: ExaTransportDeps;
-  readonly researchStateFile: AsyncJobStateFile;
+  readonly researchStateFile: ReplaceableAsyncJobStateFile;
+  readonly researchStateDir: string;
 }
 
-/**
- * POST /agent/runs to create a task, then persist its run ID in the
- * state file atomically. On EEXIST (a concurrent invocation already
- * created a task for this request), read the existing state file and
- * return its run ID instead — the concurrent task is polled, not
- * duplicated.
- *
- * **OD1 limitation:** the POST happens before the `wx` write, so two
- * callers that both read "absent" can both POST before either writes.
- * This reduces (Ctrl-C+retry) but does NOT eliminate duplicate runs.
- * Same pre-existing Tavily issue Exa inherits.
- */
 async function createResearchTask(
   apiKey: string,
   request: ResearchRequest,
   identityHash: string,
-  stateFile: AsyncJobStateFile,
   transport: ExaTransportDeps | undefined,
-): Promise<string> {
+): Promise<AsyncJobState> {
   const agentParams: ExaAgentRunParams = {
     query: request.query,
     effort: mapModelToEffort(request.model),
   };
   const created = await createExaAgentRun(apiKey, agentParams, transport);
-  const runId = created.id;
-
-  const state: AsyncJobState = {
-    requestId: runId,
+  return {
+    requestId: created.id,
     identityHash,
     createdAt: new Date().toISOString(),
     status: "pending",
   };
-  try {
-    await stateFile.write(identityHash, state);
-  } catch (err) {
-    if (isEexistError(err)) {
-      const existing = await stateFile.read(identityHash);
-      if (existing !== null) {
-        return existing.requestId;
-      }
-    } else {
-      throw err;
-    }
-  }
-  return runId;
 }
 
 function createExaResearchCapability(options: ExaResearchCapabilityOptions): ResearchCapability {
-  const { env, transport, researchStateFile } = options;
+  const { env, transport, researchStateFile, researchStateDir } = options;
 
   const run: ResearchOperation = {
     kind: "research-fetch",
@@ -1016,26 +990,65 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
       const sleep = makeSleep(transport, signal);
 
       try {
-        // 1. Check for an in-flight task (resume after Ctrl-C / crash).
-        const existingState = await researchStateFile.read(identityHash);
-        let runId: string;
+        const withStateLock = <T>(fn: () => Promise<T>, noWait = false): Promise<T> =>
+          withAsyncFileLock(researchStateDir, identityHash, fn, {
+            timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+            staleMs: DEFAULT_LOCK_STALE_MS,
+            timeoutLabel: "Exa research",
+            noWait,
+          });
+        const readState = () => researchStateFile.read(identityHash);
+        const removeOwnedState = async (id: string): Promise<void> => {
+          try {
+            await withStateLock(async () => {
+              if ((await readState())?.requestId === id) {
+                await researchStateFile.remove(identityHash);
+              }
+            }, true);
+          } catch (error) {
+            // If another invocation holds the lock, leave the record for a
+            // later poll and return the earned terminal outcome.
+            if (!(error instanceof LockTimeoutError)) throw error;
+          }
+        };
 
-        if (existingState !== null) {
-          runId = existingState.requestId;
-        } else {
-          // 2. No in-flight task: POST to create one. NO retry — a
-          //    transient POST failure is terminal (double-charge
-          //    prevention on a usage-based endpoint).
-          runId = await createResearchTask(
-            apiKey,
-            normalized,
-            identityHash,
-            researchStateFile,
-            transport,
-          );
-        }
+        const getOrCreate = async (staleId?: string): Promise<string> => {
+          const current = await withStateLock(readState);
+          if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
+          if (current && current.requestId !== staleId) return current.requestId;
 
-        // 3. Poll loop until terminal status.
+          // Keep a stale resume ID on disk until Exa returns a replacement.
+          // The command can exit immediately after a timeout, so restoring
+          // the ID after an interrupted unlink would be too late.
+          // Keep the request outside the state lock. Concurrent callers can
+          // still POST, but only the first publication replaces the stale ID.
+          const created = await createResearchTask(apiKey, normalized, identityHash, transport);
+          return withStateLock(async () => {
+            const latest = await readState();
+            if (latest && latest.requestId !== staleId) return latest.requestId;
+            if (latest) {
+              await researchStateFile.replace(identityHash, created);
+              return created.requestId;
+            }
+            // The stale record was retired while the POST was in flight.
+            // Its successor may have completed already. Poll our accepted
+            // run without resurrecting the retired record.
+            if (current) return created.requestId;
+
+            try {
+              await researchStateFile.write(identityHash, created);
+            } catch (error) {
+              if (!isEexistError(error)) throw error;
+              const existing = await readState();
+              if (existing) return existing.requestId;
+            }
+            return created.requestId;
+          });
+        };
+
+        let runId = await getOrCreate();
+
+        // Poll until terminal status.
         //    The zero-retry policy wraps the whole invoke() and protects
         //    the POST (create). The GET (poll) is idempotent and safe to
         //    retry — a transient 429/5xx/network error on poll MUST NOT
@@ -1063,18 +1076,18 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           }
 
           if (poll.status === "completed") {
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             return normalizeExaResearchResult(poll, normalized);
           }
 
           if (poll.status === "failed") {
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             throw new ApiError("Exa research task failed", 500);
           }
 
           if (poll.status === "cancelled") {
             // Exa-specific: cancelled is terminal (treated as failure).
-            await researchStateFile.remove(identityHash);
+            await removeOwnedState(runId);
             throw new ApiError("Exa research task was cancelled", 500);
           }
 
@@ -1087,17 +1100,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
               throw new ApiError("Exa research task not found after recreation", 500);
             }
             recreatedAfterNotFound = true;
-            await researchStateFile.remove(identityHash);
-            if (signal?.aborted) {
-              throw new TimeoutError(0, "Research polling aborted");
-            }
-            runId = await createResearchTask(
-              apiKey,
-              request,
-              identityHash,
-              researchStateFile,
-              transport,
-            );
+            runId = await getOrCreate(runId);
             continue;
           }
 
@@ -1168,6 +1171,7 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
         env: context.env,
         transport,
         researchStateFile,
+        researchStateDir,
       });
       const diagnostics: DiagnosticsCapability = createExaDiagnosticsCapability({
         env: context.env,

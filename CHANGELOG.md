@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **Exa research resume after timeout (#388):** 404 recovery keeps the saved
+  run ID until Exa accepts a replacement and preserves a newer ID that another
+  invocation already saved.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

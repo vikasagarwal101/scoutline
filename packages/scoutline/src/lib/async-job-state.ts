@@ -76,6 +76,11 @@ export interface AsyncJobStateFile {
   remove(identityHash: string): Promise<void>;
 }
 
+/** State that supports atomic replacement while the caller holds the identity lock. */
+export interface ReplaceableAsyncJobStateFile extends AsyncJobStateFile {
+  replace(identityHash: string, state: AsyncJobState): Promise<void>;
+}
+
 // ---------------------------------------------------------------------------
 // Identity hash
 // ---------------------------------------------------------------------------
@@ -194,7 +199,7 @@ export function assertAsyncJobStateKnobPair(
  *   returns `null`.
  * - `remove()` deletes the file and ignores ENOENT.
  */
-export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFile {
+export function createProductionAsyncJobStateFile(dir: string): ReplaceableAsyncJobStateFile {
   function filePath(identityHash: string): string {
     return path.join(dir, `${identityHash}.json`);
   }
@@ -255,6 +260,24 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
       await fs.writeFile(file, payload, { flag: "wx" });
     },
 
+    async replace(identityHash: string, state: AsyncJobState): Promise<void> {
+      const file = filePath(identityHash);
+      assertTestSafeWrite(file, "async-job-state:replace");
+      const temporary = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
+      const handle = await fs.open(temporary, "wx", 0o600);
+      try {
+        try {
+          await handle.writeFile(JSON.stringify(state));
+        } finally {
+          await handle.close();
+        }
+        await fs.rename(temporary, file);
+      } catch (error) {
+        await fs.unlink(temporary).catch(() => {});
+        throw error;
+      }
+    },
+
     async remove(identityHash: string): Promise<void> {
       const file = filePath(identityHash);
       assertTestSafeWrite(file, "async-job-state:remove");
@@ -275,7 +298,7 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
  * contract exactly. The adapter's lifecycle must not depend on whether
  * the state file is disk-backed or memory-backed.
  */
-export function createInMemoryAsyncJobStateFile(): AsyncJobStateFile & {
+export function createInMemoryAsyncJobStateFile(): ReplaceableAsyncJobStateFile & {
   readonly store: Map<string, string>;
 } {
   const store = new Map<string, string>();
@@ -321,6 +344,10 @@ export function createInMemoryAsyncJobStateFile(): AsyncJobStateFile & {
       }
       store.set(identityHash, JSON.stringify(state));
     },
+    async replace(identityHash: string, state: AsyncJobState): Promise<void> {
+      store.set(identityHash, JSON.stringify(state));
+    },
+
     async remove(identityHash: string): Promise<void> {
       store.delete(identityHash);
     },

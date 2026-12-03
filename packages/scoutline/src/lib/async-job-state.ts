@@ -201,7 +201,9 @@ export function assertAsyncJobStateKnobPair(
  *   saved record. If staging or renaming fails, the previous record is
  *   preserved and cleanup of the staging file is attempted.
  * - `remove()` deletes the file and ignores ENOENT.
- * - `atomicWrite` publishes already-written bytes using an exclusive link.
+ * - `atomicWrite` publishes staged bytes using an exclusive link.
+ * - Atomic writes and replacement sync the staged file before publication
+ *   and the parent directory after publication on POSIX.
  * - `strictRead` treats unreadable or invalid records as ownership errors.
  */
 export function createProductionAsyncJobStateFile(
@@ -222,6 +224,7 @@ export function createProductionAsyncJobStateFile(
     try {
       try {
         await handle.writeFile(payload);
+        await handle.sync();
       } finally {
         await handle.close();
       }
@@ -229,6 +232,14 @@ export function createProductionAsyncJobStateFile(
       else await fs.rename(temporary, file);
     } finally {
       await fs.unlink(temporary).catch(() => {});
+    }
+    if (process.platform !== "win32") {
+      const directory = await fs.open(dir, "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
     }
   }
 

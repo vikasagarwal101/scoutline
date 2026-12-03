@@ -406,12 +406,13 @@ Exa research leaves unreadable, malformed, or mismatched resume records in
 place and stops the Exa attempt before sending a new create request. If this
 happens, stop other runs of the same request, restore read access or a known-good
 copy of the matching record, and keep any adjacent Exa recovery receipts.
-Use `--no-fallback` if you want the Exa failure without a request to another
+Use `--no-fallback` to surface the Exa `API_ERROR` without a request to another
 provider. If the saved state cannot be repaired, keep a backup and use a known
 run ID to retrieve that run from Exa before deciding whether to start fresh.
 Exa's resume-state directory requires a filesystem with hard links and atomic
-rename. Obsolete receipts can remain after an interrupted process and are
-reaped the next time that request runs.
+rename. Obsolete receipts can remain until a later admission successfully
+reconciles the same request and credential. Rotating the Exa key changes the
+identity, so runs with the new key leave receipts from the previous key in place.
 
 What isolates: the response cache (`<cache root>/cache/isolated/<pid>/`),
 the tool-discovery cache (`<cache root>/tools/isolated/<pid>/`), and the

@@ -37,7 +37,7 @@ export async function listTools(
       env: options.env,
     });
     try {
-      const interfaces = await codeClient.getAllInterfaces();
+      const interfaces = await codeClient.getAllInterfaces(options.filter);
       return { kind: "data", data: interfaces };
     } finally {
       await codeClient.close().catch(() => {});

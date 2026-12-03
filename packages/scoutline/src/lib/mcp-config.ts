@@ -2,8 +2,10 @@
  * Shared MCP configuration for Z.AI services
  */
 
-import { loadConfig, getApiKey, getMcpEndpoints } from "./config.js";
+import path from "node:path";
+import { loadConfig, getApiKey, getMcpEndpoints, type ZaiConfig } from "./config.js";
 import { TIMEOUT_MS_MAX } from "./timeout.js";
+import type { ToolCacheConfig } from "./tool-cache.js";
 
 export const MCP_MANUAL_NAME = "scoutline.zai";
 export const MCP_SERVERS = {
@@ -87,7 +89,77 @@ export interface McpTemplateOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
+export interface VisionServerProfile {
+  command: string;
+  args: string[];
+  cwd: string;
+}
+
+export interface VisionMcpConfig {
+  enabled: boolean;
+  server: VisionServerProfile;
+  /**
+   * Parent working directory used to disambiguate a relative `server.cwd`
+   * for cache identity without altering the raw `cwd` passed to stdio
+   * spawn (preserves symlink and `..` launch semantics).
+   */
+  cacheCwdBase?: string;
+}
+
+/**
+ * Resolve the effective vision MCP enablement and stdio launch profile
+ * from the supplied invocation environment (or `process.env` when omitted).
+ * Shared by both MCP registration and tool-discovery cache keying so
+ * lookup/publication always match the server profile actually launched.
+ */
+export function resolveVisionMcpConfig(options: McpTemplateOptions = {}): VisionMcpConfig {
+  const env = options.env ?? process.env;
+  const envVision = !["0", "false"].includes((env.Z_AI_VISION_MCP || "").toLowerCase());
+  const enabled = options.enableVision ?? envVision;
+  const cwd = env.Z_AI_VISION_MCP_CWD || process.cwd();
+  return {
+    enabled,
+    server: {
+      command: env.Z_AI_VISION_MCP_COMMAND || "npx",
+      args: parseArgs(env.Z_AI_VISION_MCP_ARGS, ["-y", "@z_ai/mcp-server@latest"]),
+      cwd,
+    },
+    ...(path.isAbsolute(cwd) ? {} : { cacheCwdBase: process.cwd() }),
+  };
+}
+
+/**
+ * Build the {@link ToolCacheConfig} matching a resolved config, endpoints,
+ * and vision launch profile.
+ */
+export function buildToolCacheConfig(
+  config: Pick<ZaiConfig, "mode" | "baseUrl">,
+  endpoints: Record<string, string>,
+  vision: VisionMcpConfig,
+): ToolCacheConfig {
+  return {
+    mode: config.mode,
+    baseUrl: config.baseUrl,
+    endpoints,
+    enableVision: vision.enabled,
+    ...(vision.enabled
+      ? {
+          vision: {
+            command: vision.server.command,
+            args: vision.server.args,
+            cwd: vision.server.cwd,
+            ...(vision.cacheCwdBase !== undefined ? { baseCwd: vision.cacheCwdBase } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Build the MCP call template together with its matching
+ * {@link ToolCacheConfig} from a single resolved snapshot of env and cwd.
+ */
+export function buildMcpRegistration(options: McpTemplateOptions = {}) {
   // T2b: every config/credential read consults the resolved env view
   // (file keys + injected env) so a wizard-written key reaches the
   // template's Authorization headers and Vision MCP env without ever
@@ -97,13 +169,10 @@ export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
   const config = loadConfig(env);
   const apiKey = getApiKey(env);
   const endpoints = getMcpEndpoints();
+  const vision = resolveVisionMcpConfig(options);
 
   const timeoutSeconds = toMcpTimeoutSeconds(config.timeout);
   const sseReadTimeoutSeconds = toMcpTimeoutSeconds(config.timeout);
-
-  const visionCommand = env.Z_AI_VISION_MCP_COMMAND || "npx";
-  const visionArgs = parseArgs(env.Z_AI_VISION_MCP_ARGS, ["-y", "@z_ai/mcp-server@latest"]);
-  const visionCwd = env.Z_AI_VISION_MCP_CWD || process.cwd();
 
   const mode = config.mode;
   const baseUrl = ensureTrailingSlash(config.baseUrl);
@@ -129,9 +198,6 @@ export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
       visionEnv[key] = value;
     }
   }
-
-  const envVision = !["0", "false"].includes((env.Z_AI_VISION_MCP || "").toLowerCase());
-  const enableVision = options.enableVision ?? envVision;
 
   const mcpServers: Record<string, unknown> = {
     search: {
@@ -172,23 +238,30 @@ export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
     },
   };
 
-  if (enableVision) {
+  if (vision.enabled) {
     mcpServers.vision = {
       transport: "stdio",
-      command: visionCommand,
-      args: visionArgs,
-      cwd: visionCwd,
+      command: vision.server.command,
+      args: vision.server.args,
+      cwd: vision.server.cwd,
       env: visionEnv,
       timeout: timeoutSeconds,
     };
   }
 
   return {
-    name: MCP_MANUAL_NAME,
-    call_template_type: "mcp",
-    config: { mcpServers },
-    register_resources_as_tools: false,
+    template: {
+      name: MCP_MANUAL_NAME,
+      call_template_type: "mcp",
+      config: { mcpServers },
+      register_resources_as_tools: false,
+    },
+    toolCacheConfig: buildToolCacheConfig(config, endpoints, vision),
   };
+}
+
+export function buildMcpCallTemplate(options: McpTemplateOptions = {}) {
+  return buildMcpRegistration(options).template;
 }
 
 export function getMcpToolName(server: McpServerName, tool: string): string {

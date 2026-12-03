@@ -152,7 +152,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // shipped skill tree. No other body copy changed.
 // Rebaselined at #458 for web and science fan-out and pinned journal repeat eligibility.
 // Rebaselined at #459 to document science fan-out supplier metadata on saved artifacts.
-const SKILL_BODY_SHA256 = "abe1977f504e5897093a206f7e03cdd542daecbeee38522475446a1b8b499bc7";
+const SKILL_BODY_SHA256 = "b1aa654158615ca1fc1b140991bd020da3d6fbcf8780445a92a25f5685b1c752";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

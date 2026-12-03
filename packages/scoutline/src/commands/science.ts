@@ -51,7 +51,7 @@ import {
 } from "../capabilities/science.js";
 import { applyBudget, type BudgetLadder, type LadderRule } from "../lib/output-budget.js";
 import { persistCompaction } from "../lib/output-budget-persistence.js";
-import { redactSecrets } from "../lib/redact.js";
+import { redactCredentialString, redactSecrets } from "../lib/redact.js";
 import { ApiError, TimeoutError, UnsupportedOptionError, ValidationError } from "../lib/errors.js";
 import { executeProviderOperation } from "../lib/execution.js";
 import type { OutputMode } from "../lib/output.js";
@@ -1391,8 +1391,13 @@ export async function handleScience(
         settled.forEach((outcome, index) => {
           if (outcome.status !== "rejected") return;
           if (isAbortClassed(outcome.reason)) return;
-          const message =
+          const rawMessage =
             outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+          // #454: the notice channel has no output-boundary scrub, so an arm
+          // error echoing a configured credential would reach stderr verbatim.
+          // Apply the same invocation redaction the search arm notice uses
+          // (#408) at the point the line is composed.
+          const message = redactCredentialString(rawMessage, deps.secrets);
           context.notice(
             `scoutline: ${arms[index]?.id ?? "unknown"} arm failed (${message}) — dropped from this fan-out.`,
           );

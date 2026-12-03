@@ -369,9 +369,10 @@ bypasses for one invocation); transient failures (timeouts, network
 errors, 5xx) retry once with backoff — supplier 429s surface as terminal
 quota errors. Warm fan-out repeats use the journal rules above.
 
-`science search` fan-out records the contributing suppliers in the metadata
-for both `--save` and full artifacts created by `--max-chars` compaction.
-A fan-out with one surviving supplier still records fan-out routing.
+`science search` fan-out save entries, including those for full artifacts created by
+`--max-chars` compaction, record `provider.mode: "fanout"` and list the
+contributing suppliers in `provider.arms`. One surviving supplier still counts
+as fan-out.
 
 ## Batch (manifest runner)
 

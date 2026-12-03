@@ -18,9 +18,9 @@
 #     origin.
 #
 # Prerequisites: on main with a clean tree; a `## [Unreleased]` section at
-# the top of CHANGELOG.md (unless curated notes are supplied, in which
-# case the CHANGELOG section is never used as the release body); gh
-# authenticated; npm authenticated; node via fnm.
+# the top of CHANGELOG.md (it is always retitled into the release heading;
+# curated notes replace only the release body); gh authenticated; npm
+# authenticated; node via fnm.
 # --dry-run runs everything through the gates and then restores the
 # tree (no commit, no tag, no push, no publish).
 set -euo pipefail

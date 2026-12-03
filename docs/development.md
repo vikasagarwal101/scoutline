@@ -30,8 +30,10 @@ npm test
 | `node scripts/bench-tools.mjs` | Compare tool-discovery performance with cache enabled and disabled. |
 
 Live modes set `SCOUTLINE_LIVE_TESTS=1` in the spawned child and require
-explicit credentials. Offline and smoke modes clear the variable so a stray
-shell setting cannot accidentally trigger network calls.
+explicit credentials. Offline and smoke modes clear the variable to keep
+live Provider tests disabled. The offline suite's
+[tarball installation test](#package-and-publication) can still access the
+configured npm registry when the cache lacks required data.
 
 Batch and vision CLI output-success tests need an owned ext4 fixture. If
 `TMPDIR` is on an unsupported filesystem such as XFS, set
@@ -108,16 +110,16 @@ green offline build fails fast.
 `tests/package.test.js` verifies the pack contents, the root export, the
 `mmx-cli@1.0.16` pin, and a generated-tarball install. The install test uses
 `--prefer-offline --ignore-scripts --no-audit --no-fund`. `--prefer-offline`
-prefers cached metadata and skips staleness checks; it is not `--offline`, so
-whatever the npm cache lacks is still requested from the npm registry. npm
-resolves a tarball's dependency tree from registry packuments (package
-metadata), and `npm ci` puts tarballs in the cache but almost none of those
-packuments, because it resolves from the lockfile. A cold or incomplete cache
-therefore still fetches package metadata from the registry
-(`npm install <tgz> --offline` fails with `ENOTCACHED` while packuments are
-missing). The lookup needs no credentials and calls no Provider. It is separate
-from the opt-in live Provider tests, which call Providers and require explicit
-credentials.
+prefers cached data and skips staleness checks. npm can still fetch missing
+data from the configured registry. Even after `npm ci` caches dependency
+tarballs, this install can need missing registry packuments (package metadata)
+to resolve the dependency tree. An `npm install <tgz> --offline` control fails
+with `ENOTCACHED` while the required metadata is missing.
+
+The test uses the caller's npm configuration, including `.npmrc` and npm
+environment settings. The default public registry lookup uses no npm
+credentials. A configured registry may require npm authentication. This lookup
+is independent of Provider credentials and opt-in live Provider tests.
 
 ## MiniMax transport
 

@@ -124,17 +124,12 @@ function packToDir(destDir) {
 /**
  * Install a local tarball into `destDir` using npm with `--prefer-offline`.
  *
- * Why not `--offline`: npm resolves a tarball dependency's tree from
- * REGISTRY PACKUMENTS (metadata documents), which `npm ci` never fetches —
- * ci resolves from the lockfile by integrity. On a fresh CI runner cache
- * (tarballs only, no packuments) `npm install <tgz> --offline` fails
- * ENOTCACHED for the metadata request even when every tarball is cached;
- * dev machines passed only because historical installs left packuments
- * behind (2026-09-10, first CI run). `--prefer-offline` serves every
- * tarball from cache and uses the network only for the small packument
- * documents — the install round-trip is real-world install verification
- * and legitimately needs those. Everything else in this suite stays
- * fully offline (npm pack, allowlist, bin/main import checks).
+ * npm can need registry packuments (package metadata) to resolve a
+ * tarball's dependencies even after `npm ci` has cached the tarballs
+ * from the lockfile. With that metadata missing, `npm install <tgz>
+ * --offline` fails with ENOTCACHED. `--prefer-offline` prefers cached
+ * data and can fetch missing data from the configured registry. The
+ * install inherits the caller's npm configuration.
  */
 function installTarballOffline(tarballPath, destDir) {
   return new Promise((resolve, reject) => {

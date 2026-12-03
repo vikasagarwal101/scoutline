@@ -849,7 +849,8 @@ describe("batch --dry-run gates and assignment preview (D7)", () => {
 // Ticket 8 — docs pass: DESIGN D4's distribution semantics must be
 // discoverable in `batch --help`: routing preferences are ignored inside
 // batch (all eligible providers participate; pin to opt out) and search
-// fan-out is suppressed — each op runs on exactly its assigned provider.
+// fan-out is suppressed — each op is assigned exactly one provider. The
+// fallback and `resolvedProvider` wording (#447) is deliberately not pinned.
 // ---------------------------------------------------------------------------
 
 describe("batch help distribution semantics", () => {

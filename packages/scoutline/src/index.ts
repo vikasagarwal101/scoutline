@@ -293,7 +293,10 @@ Commands:
   quota    Provider-aware plan usage (calls remaining, reset time; default
            reports every configured Provider)
   batch    Run a manifest of capability operations across Providers
-           (distribution is the default; pin per op or globally to opt out)
+           (distribution is the default; a per-op or global pin opts out of
+           distribution; fallback defaults on; --no-fallback,
+           SCOUTLINE_NO_FALLBACK=1, or config.fallbackEnabled=false disables it;
+           see batch --help)
   tools    List available MCP tools (Z.AI)
   tool     Show a tool schema (Z.AI)
   call     Call a tool directly (Z.AI)
@@ -3475,7 +3478,20 @@ async function handleRepo(
   // (pre-provider, same fix-round order).
   const noCache = flags["no-cache"] === true;
   const treePath = flags.path as string | undefined;
-  const depth = flags.depth ? parseInt(flags.depth as string, 10) : undefined;
+  // #446: a plain decimal spelling only. `parseInt` dropped a trailing
+  // suffix (`2x` → 2), so the handler's numeric validator never saw it and
+  // the traversal ran at the prefix's depth. Any other spelling is NaN,
+  // which that validator already rejects. A value that passes keeps the
+  // base's radix-10 integral prefix (`1.5` → 1, the legacy floor): `Number()`
+  // would round a long fraction up to the next integer
+  // (`0.999999999999999999` → 1) before any validator could see it.
+  const depthRaw = flags.depth;
+  const depth =
+    typeof depthRaw === "string" && /^\+?\d+\.?\d*$/.test(depthRaw.trim())
+      ? parseInt(depthRaw, 10)
+      : depthRaw
+        ? NaN
+        : undefined;
   // save-artifacts T4: one save hook for this run (inert unless main wired
   // a save). args = the provider-influencing allow-list only.
   const repoSaveArgs = {
@@ -3620,12 +3636,29 @@ distribution is the DEFAULT (DESIGN D4): unpinned operations are
 assigned round-robin across configured, capable Providers per
 capability group, in registry order. Pin an operation with its manifest
 "provider" field, or the whole batch with the global --provider flag,
-to opt out. routing.<capability> preferences are ignored inside batch
+to opt out of distribution.
+routing.<capability> preferences are ignored inside batch
 (all eligible providers participate; pin to opt out), and search
-fan-out is suppressed: every operation runs on exactly its assigned
-Provider. Results[] keeps manifest order; per-op notices and errors
-are captured per operation, never re-emitted live. Process stdout
-carries exactly ONE write: the summary envelope.
+fan-out is suppressed: every operation is assigned exactly one Provider
+and never fans out.
+
+Provider fallback is on by default and a pin does not disable it: each
+operation runs the same fallback chain a direct call uses, with its
+assignment as the first candidate. An assigned Provider that is not
+configured may be skipped; an error eligible for fallback may also move
+the operation to the next eligible configured Provider in registry order.
+Validation and unexpected errors do not trigger fallback. Pass the
+--no-fallback flag, set SCOUTLINE_NO_FALLBACK=1, or set
+config.fallbackEnabled to false to use only the assigned Provider;
+no fallback notices are written.
+
+Each record's resolvedProvider is the initial assignment (pin or
+distribution). It does not change when another Provider serves the
+operation: the Provider that served it is named by the "completed via
+<provider> (fallback)" notice in the record's stderr. Results[] keeps
+manifest order; per-op notices and errors are captured per operation,
+never re-emitted live. Process stdout carries exactly ONE write: the
+summary envelope.
 
 Manifest (schema v1, strict parse - unknown fields reject):
   {
@@ -3660,6 +3693,7 @@ checks.
 Examples:
   scoutline batch manifest.json
   scoutline batch manifest.json --concurrency 2 --fail-fast
+  scoutline --no-fallback batch manifest.json
   cat manifest.json | scoutline batch -
 `.trim();
 
@@ -7796,15 +7830,20 @@ export async function main(
       // Determine the subcommand through the parser (not positional
       // assumption): options may precede `get`/`cdx`.
       const archiveSubcommand = parseArchiveTokens(commandArgs).subcommand;
-      const archiveOutputMode =
-        forceRaw && outputFormat === undefined && archiveSubcommand === "get"
-          ? ("compact" as OutputMode)
-          : outputMode;
+      // #444: this is the ONLY routing that treats the replay as an exact
+      // text surface — `--raw` choosing the mode itself. An explicit `-O`
+      // keeps ordinary presentation (JSON envelope or terminated text).
+      const rawTextReplay =
+        forceRaw && outputFormat === undefined && archiveSubcommand === "get";
+      const archiveOutputMode = rawTextReplay
+        ? ("compact" as OutputMode)
+        : outputMode;
       return await handleArchive(
         commandArgs,
         archiveOutputMode,
         buildHandlerDeps(env, envSecrets, true),
         forceRaw,
+        rawTextReplay,
       );
     } catch (error) {
       invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));

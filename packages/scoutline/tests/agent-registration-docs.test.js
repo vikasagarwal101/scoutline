@@ -152,7 +152,12 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // shipped skill tree. No other body copy changed.
 // Rebaselined at #458 for web and science fan-out and pinned journal repeat eligibility.
 // Rebaselined at #459 to document science fan-out supplier metadata on saved artifacts.
-const SKILL_BODY_SHA256 = "b1aa654158615ca1fc1b140991bd020da3d6fbcf8780445a92a25f5685b1c752";
+// Rebaselined at #444 for the archive `--raw` decoded-text/newline note.
+// No other body copy changed.
+// Rebaselined at #447: the Batch section states that fallback stays on by
+// default with the assignment as its first candidate and defines
+// `resolvedProvider` as the initial assignment. No other body copy changed.
+const SKILL_BODY_SHA256 = "5c5fd6f3920eda1849ce34ef94539978c11e338e47d06c3179ceffd33f37e487";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

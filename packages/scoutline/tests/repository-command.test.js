@@ -1193,6 +1193,10 @@ const POST_GATING_MALFORMED = [
     argv: ["repo", "tree", "owner/repo", "--depth", "-1"],
   },
   {
+    label: "tree: invalid depth (numeric suffix)",
+    argv: ["repo", "tree", "owner/repo", "--depth", "2x"],
+  },
+  {
     label: "tree: unsafe path (parent traversal)",
     argv: ["repo", "tree", "owner/repo", "--path", "../src"],
   },

@@ -485,6 +485,15 @@ export interface InvestigateExecutionDependencies {
   readonly env: NodeJS.ProcessEnv;
   /** Whether `fanout` is enabled in the active config. */
   readonly configFanout: boolean;
+  /**
+   * Cross-provider Reader fallback switch (#437). Resolved at the
+   * handler seam (`--no-fallback` > `SCOUTLINE_NO_FALLBACK` >
+   * `config.fallbackEnabled` > `true`). When `false`, each source
+   * stops after the initial configured+capable Reader supplier fails
+   * and lands in `coverage.unread` instead of falling through.
+   * Absent (direct tests) defaults to `true`.
+   */
+  readonly fallbackEnabled?: boolean;
   /** Resolved per-capability routing table. */
   readonly routing?: Readonly<Record<string, readonly ProviderId[]>>;
   /** Shared response cache for search arms AND reads. */
@@ -784,9 +793,13 @@ async function readPool(
 function selectReaderSuppliers(
   deps: InvestigateExecutionDependencies,
 ): readonly ProviderDescriptor[] {
-  return deps.descriptors.filter(
-    (descriptor) => deps.readerCapabilityFor(descriptor) !== undefined,
+  const configuredCapable = deps.descriptors.filter(
+    (descriptor) =>
+      descriptor.capabilities().has("reader") &&
+      descriptor.isConfigured(deps.env, "reader") &&
+      deps.readerCapabilityFor(descriptor) !== undefined,
   );
+  return deps.fallbackEnabled === false ? configuredCapable.slice(0, 1) : configuredCapable;
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,6 +1100,7 @@ export async function investigate(
   const investigateArgs: Readonly<Record<string, unknown>> = {
     ...(options.provider !== undefined ? { provider: options.provider } : {}),
     ...(options.sources !== undefined ? { sources: options.sources } : {}),
+    ...(deps.fallbackEnabled === false ? { "no-fallback": true } : {}),
     ...(noCache ? { "no-cache": true } : {}),
     ...(options.isolated ? { isolated: true } : {}),
   };

@@ -5657,6 +5657,7 @@ async function handleInvestigate(
   // provider-influencing allow-list only.
   const investigateSaveArgs = {
     ...(deps.provider !== undefined ? { provider: deps.provider } : {}),
+    ...(deps.fallbackEnabled ? {} : { "no-fallback": true }),
     ...(sources !== undefined ? { sources } : {}),
     ...(flags["no-cache"] === true ? { "no-cache": true } : {}),
     ...(synthesize ? { synthesize: true } : {}),
@@ -5732,6 +5733,7 @@ async function handleInvestigate(
           descriptors: deps.providerDescriptors,
           env: deps.env,
           configFanout: deps.configFanout === true,
+          fallbackEnabled: deps.fallbackEnabled,
           ...(deps.routing !== undefined ? { routing: deps.routing } : {}),
           // One shared cache for the search arms AND the reads — the
           // production defaultCache aliases every capability triple to

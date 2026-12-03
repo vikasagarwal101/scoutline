@@ -52,7 +52,8 @@ Options for 'archive cdx':
 
 Options for 'archive get':
   --at <timestamp|best>    Target timestamp or 'best' for nearest (default: best)
-  --raw                    Replay the body directly, byte-exact (explicit -O wins)
+  --raw                    Replay decoded text, keeping its trailing-newline state
+                           (redaction still applies; an explicit -O wins)
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
   Reports the capture served after redirects. Unidentified replays fail.
 

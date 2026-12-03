@@ -25,8 +25,9 @@ export interface DataCommandResult<T = unknown> {
   readonly presentations?: CommandPresentations;
   readonly exitCode?: number;
   /**
-   * Mark the selected text-mode presentation as a verbatim stdout payload:
-   * the adapter writes those exact bytes with no added terminator (#444).
+   * Mark the selected text-mode presentation as an exact stdout payload:
+   * the adapter writes the selected (already redacted) text with no added
+   * terminator (#444).
    * Honored only when the presentation override for the resolved text mode
    * is what gets selected; `data`/`json`/`pretty` output is never verbatim.
    */

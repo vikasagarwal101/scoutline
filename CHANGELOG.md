@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **Archive raw replay byte fidelity (#444):** `scoutline archive get --raw` no longer appends a line feed to replayed text, so stdout matches the capture's decoded UTF-8 bytes exactly: a body without a trailing newline keeps none, a body that already ends in one is not doubled, and an empty text capture writes zero bytes. JSON/data envelopes, an explicit `-O`, output redaction, ordinary text-mode presentation and the newline-terminated binary/status line are unchanged. Legacy charset decoding and byte-faithful binary export remain out of scope.
+- **Archive raw replay newline fidelity (#444):** `scoutline archive get --raw` no longer appends a line feed to replayed text, so the decoded text keeps its trailing-newline state: a body without one keeps none, a body that already ends in one is not doubled, and an empty text capture writes zero bytes. Output is still redacted, so redacted output can differ from the served body; a binary capture still reports its newline-terminated status line; JSON/data envelopes, an explicit `-O` and ordinary text-mode presentation are unchanged. Legacy charset decoding and byte-faithful binary export remain out of scope.
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
 - Warm web and science searches append a repeat marker only for a matching

@@ -151,9 +151,9 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // became an absolute repository URL, because the relative path left the
 // shipped skill tree. No other body copy changed.
 // Rebaselined at #458 for web and science fan-out and pinned journal repeat eligibility.
-// Rebaselined at #444 for the archive `--raw` byte-exact replay note.
+// Rebaselined at #444 for the archive `--raw` decoded-text/newline note.
 // No other body copy changed.
-const SKILL_BODY_SHA256 = "7841df5384643628dd995c39c7f881d5b91e090121aff1d012ecf8a1cf9431d6";
+const SKILL_BODY_SHA256 = "d61d07e29aeb9a9815bb6bf09c80a0c4dcaa1489bf0d00b2eb74b0af2ec86371";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

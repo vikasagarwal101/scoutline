@@ -124,9 +124,9 @@ export function createNodeCommandInvocationAdapter(): CommandInvocationAdapter {
     },
 
     /**
-     * Exact-bytes sibling of `writeStdout` for content surfaces that must
-     * round-trip (#444): no terminator is added, so a replayed body keeps
-     * its own trailing-newline state, including none at all.
+     * Exact sibling of `writeStdout` for content surfaces that must keep
+     * their own termination (#444): no terminator is added, so replayed text
+     * keeps its trailing-newline state, including none at all.
      */
     writeStdoutVerbatim(value: string): void {
       process.stdout.write(value);

@@ -428,9 +428,13 @@ function assertNoMutationOrSideEffects(before, after, calls) {
       c.cmd === "gh" ||
       c.cmd === "npm" ||
       (c.cmd === "git" &&
-        c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a))),
+        (c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a)) ||
+          // `tag -l` and `tag --points-at` are reads; any other `tag` creates one.
+          (c.args.includes("tag") &&
+            !c.args.includes("-l") &&
+            !c.args.includes("--points-at")))),
   );
-  assert.deepEqual(forbidden, [], "no mutation, checkout, push, or publish commands may run");
+  assert.deepEqual(forbidden, [], "no mutation, tag, checkout, push, or publish commands may run");
 }
 
 describe("scripts/release.sh synthetic preflight and postcondition binding (#339)", () => {
@@ -1161,12 +1165,15 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
   }
 
   async function listLeftoverNotesTemps(baseDir) {
+    let names;
     try {
-      const names = await fs.readdir(path.join(baseDir, "tmp"));
-      return names.filter((name) => name.startsWith("scoutline-release-notes."));
-    } catch {
-      return [];
+      names = await fs.readdir(path.join(baseDir, "tmp"));
+    } catch (err) {
+      // Only a genuinely absent temp dir means "nothing to clean up".
+      if (err && err.code === "ENOENT") return [];
+      throw err;
     }
+    return names.filter((name) => name.startsWith("scoutline-release-notes."));
   }
 
   async function setChangelog(fx, changelog) {
@@ -1188,6 +1195,11 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     {
       name: "a zero-byte successor",
       changelog: "# Changelog\n\n## [Unreleased]\n## [0.24.2] - 2026-11-01\n",
+    },
+    {
+      name: "a Unicode-whitespace-only successor",
+      changelog:
+        "# Changelog\n\n## [Unreleased]\n\u00a0\u3000\u2003\n\n## [0.24.2] - 2026-11-01\n",
     },
   ];
 
@@ -1290,8 +1302,13 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
       assert.ok(ghCall, "gh release create must run");
       const notesIdx = ghCall.args.indexOf("--notes-file");
       assert.notEqual(notesIdx, -1);
-      assert.equal(ghCall.args[notesIdx + 1], notesPath, "gh must read the curated path directly");
-      assert.doesNotMatch(ghCall.args[notesIdx + 1], /scoutline-release-notes\./);
+      const shippedPath = ghCall.args[notesIdx + 1];
+      assert.notEqual(shippedPath, notesPath, "gh must read the frozen snapshot, not the caller path");
+      assert.match(
+        path.basename(shippedPath),
+        /^scoutline-release-notes\./,
+        "the frozen snapshot must be a driver-owned temporary file",
+      );
 
       const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
       assert.equal(captured, curated, "curated bytes must reach gh unchanged");
@@ -1333,6 +1350,70 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     }
   });
 
+  it("accepts Unicode spaces when real text is present", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      const notesPath = path.join(fx.baseDir, "unicode-notes.md");
+      await fs.writeFile(notesPath, "\u00a0\n## What's new\n\u3000\n- Real note.\n", "utf8");
+      const res = await runCmd(
+        "bash",
+        [releaseScript(fx), "0.25.0", "--notes-file", notesPath, "--dry-run"],
+        { cwd: fx.repoDir, env: fx.env },
+      );
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+      const calls = await readCalls(fx.logPath);
+      assert.ok(!calls.some((c) => c.cmd === "gh"), "dry-run must not create a GitHub release");
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  const aliasCases = [
+    {
+      name: "direct CHANGELOG.md path",
+      alias: (fx) => path.join(fx.repoDir, "CHANGELOG.md"),
+    },
+    {
+      name: "symlink to CHANGELOG.md",
+      alias: async (fx, target) => {
+        const aliasPath = path.join(fx.baseDir, "notes-symlink.md");
+        await fs.symlink(target, aliasPath);
+        return aliasPath;
+      },
+    },
+    {
+      name: "hard link to CHANGELOG.md",
+      alias: async (fx, target) => {
+        const aliasPath = path.join(fx.baseDir, "notes-hard.md");
+        await fs.link(target, aliasPath);
+        return aliasPath;
+      },
+    },
+  ];
+
+  for (const tc of aliasCases) {
+    it(`freezes curated bytes when --notes-file aliases a release-rewritten file (${tc.name})`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        const changelogPath = path.join(fx.repoDir, "CHANGELOG.md");
+        const original = await fs.readFile(changelogPath, "utf8");
+        const notesPath = await tc.alias(fx, changelogPath);
+        const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+          cwd: fx.repoDir,
+          env: fx.env,
+        });
+        assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+        const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
+        assert.equal(captured, original, "gh must receive the bytes validated before the retitle");
+        const files = await readRepoFiles(fx.repoDir);
+        assert.notEqual(files.changelog, original, "the release must still retitle the CHANGELOG");
+        assert.match(files.changelog, /^# Changelog\n\n## \[Unreleased\]\n\n## \[0\.25\.0\] - /);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   const curatedRejectCases = [
     {
       name: "a missing notes file",
@@ -1347,6 +1428,16 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     {
       name: "an empty notes file",
       prepare: async () => ({ content: "" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a Unicode-whitespace-only notes file",
+      prepare: async () => ({ content: "\u00a0\u3000\u2003\n\u00a0\u202f\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a BOM-and-zero-width-only notes file",
+      prepare: async () => ({ content: "\ufeff\u200b\u2060\n" }),
       expectedErr: /no meaningful content \(whitespace-only\)/,
     },
     {

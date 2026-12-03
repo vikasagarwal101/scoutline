@@ -6,7 +6,7 @@ This project uses manual releases with Git tags and release notes taken from cur
 
 ## Release notes
 
-The release body is either curated or extracted, and both paths share one gate: **the notes must contain non-whitespace text** before any commit, tag, push, or GitHub release.
+The release body is either curated or extracted, and both paths share one gate: **the notes must contain text that is not just whitespace (ASCII or Unicode)** before any commit, tag, push, or GitHub release.
 
 - **Curated (preferred):** pass `--notes-file <path>`.
 
@@ -14,7 +14,7 @@ The release body is either curated or extracted, and both paths share one gate: 
   scripts/release.sh 0.25.0 --notes-file docs/plans/release-notes/0.25.0.md
   ```
 
-  The file's bytes are handed to `gh release create` unchanged — no copy, re-encode, or whitespace trimming — and the file belongs to the caller, so the driver never deletes it. A missing path, a directory, an unreadable file, or a whitespace-only/empty body aborts at argument parsing, before the tree is touched. `docs/plans/` is gitignored, so a notes file kept there does not dirty the release worktree.
+  At argument parsing the driver copies the file once, byte for byte, into its own temporary snapshot and hands that snapshot to `gh release create`. The retitle and version bump therefore cannot change what ships, even when the path names `CHANGELOG.md`, a symlink, or a hard link. The caller's file is only read — never modified or deleted. A missing path, a directory, an unreadable file, or a whitespace-only/empty body aborts before the tree is touched. `docs/plans/` is gitignored, so a notes file kept there does not dirty the release worktree.
 
 - **CHANGELOG fallback:** with no `--notes-file`, the retitled `## [X.Y.Z]` section is the body (the pre-`0.25` behavior). The driver writes a blank `## [Unreleased]` successor after every release; that blank successor is **not** release notes. A whitespace-only or zero-byte section aborts before the retitle mutates anything, and the temporary notes file is removed on every exit path.
 
@@ -45,7 +45,7 @@ git tag vX.Y.Z
 git push --atomic origin main refs/tags/vX.Y.Z
 ```
 
-6. Create a GitHub Release with the matching release notes — curated notes if you prepared them, otherwise the retitled CHANGELOG section:
+6. Create a GitHub Release with the matching release notes — the curated file, or, when using the CHANGELOG fallback, the retitled `## [X.Y.Z]` section saved to a temporary notes file first:
 
 ```bash
 gh release create vX.Y.Z --title "X.Y.Z" --notes-file <notes>

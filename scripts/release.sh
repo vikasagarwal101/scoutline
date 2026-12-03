@@ -65,27 +65,26 @@ done
 step() { echo "== $* =="; }
 
 # Shared meaningful-content gate (#445): blank lines and whitespace are not
-# release notes. `grep -q` would SIGPIPE an upstream producer under
-# `set -o pipefail`, so callers hand this a file path.
+# release notes. Python's Unicode whitespace table catches non-ASCII blanks
+# (NBSP, ideographic space) that a C-locale grep byte class misses, plus the
+# BOM / zero-width characters a blank file can carry. Undecodable bytes count
+# as content, never as blank.
 has_meaningful_text() {
-  LC_ALL=C grep -q '[^[:space:]]' "$1" 2>/dev/null
-}
+  python3 - "$1" <<'PYEOF'
+import sys
 
-# Resolve a caller-relative --notes-file before any `cd`, so the path gh reads
-# at publication time is the one that was validated.
-if [ -n "$NOTES_SOURCE" ]; then
-  case "$NOTES_SOURCE" in
-    /*) ;;
-    *) NOTES_SOURCE="$PWD/$NOTES_SOURCE" ;;
-  esac
-  [ -e "$NOTES_SOURCE" ] || { echo "release notes file not found: $NOTES_SOURCE" >&2; exit 1; }
-  [ -f "$NOTES_SOURCE" ] || { echo "release notes path is not a regular file: $NOTES_SOURCE" >&2; exit 1; }
-  [ -r "$NOTES_SOURCE" ] || { echo "release notes file is not readable: $NOTES_SOURCE" >&2; exit 1; }
-  has_meaningful_text "$NOTES_SOURCE" || {
-    echo "release notes file has no meaningful content (whitespace-only): $NOTES_SOURCE" >&2
-    exit 1
-  }
-fi
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(1)
+try:
+    text = data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(0)
+zero_width = {"\ufeff", "\u200b", "\u2060"}
+sys.exit(0 if any(not ch.isspace() and ch not in zero_width for ch in text) else 1)
+PYEOF
+}
 
 NOTES_FILE=""
 NOTES_TEMP=""
@@ -94,13 +93,38 @@ cleanup() {
   if [ "$DRY_RUN" = "--dry-run" ] && [ "$PRECONDITIONS_PASSED" -eq 1 ]; then
     git -C "$ROOT" checkout -- CHANGELOG.md packages/scoutline/package.json packages/scoutline/package-lock.json
   fi
-  # Remove only the driver-owned mktemp file. A --notes-file path belongs to
-  # the caller and must survive failure, dry-run, and success (#481).
+  # Remove only the driver-owned file. A --notes-file path belongs to the
+  # caller and must survive failure, dry-run, and success (#481).
   if [ -n "$NOTES_TEMP" ] && [ -f "$NOTES_TEMP" ]; then
     rm -f "$NOTES_TEMP" || true
   fi
 }
 trap cleanup EXIT
+
+# Resolve a caller-relative --notes-file before any `cd`, then freeze its bytes
+# once into a driver-owned temporary file. The retitle and version bump rewrite
+# CHANGELOG.md and the package files before gh runs; snapshotting here means an
+# aliased path (CHANGELOG.md itself, a symlink, or a hard link) can never change
+# what gh reads, and the caller's file is only ever read.
+if [ -n "$NOTES_SOURCE" ]; then
+  case "$NOTES_SOURCE" in
+    /*) ;;
+    *) NOTES_SOURCE="$PWD/$NOTES_SOURCE" ;;
+  esac
+  [ -e "$NOTES_SOURCE" ] || { echo "release notes file not found: $NOTES_SOURCE" >&2; exit 1; }
+  [ -f "$NOTES_SOURCE" ] || { echo "release notes path is not a regular file: $NOTES_SOURCE" >&2; exit 1; }
+  [ -r "$NOTES_SOURCE" ] || { echo "release notes file is not readable: $NOTES_SOURCE" >&2; exit 1; }
+  NOTES_TEMP="$(mktemp "${TMPDIR:-/tmp}/scoutline-release-notes.XXXXXX")"
+  NOTES_FILE="$NOTES_TEMP"
+  cp -- "$NOTES_SOURCE" "$NOTES_FILE" || {
+    echo "failed to read release notes file: $NOTES_SOURCE" >&2
+    exit 1
+  }
+  has_meaningful_text "$NOTES_FILE" || {
+    echo "release notes file has no meaningful content (whitespace-only): $NOTES_SOURCE" >&2
+    exit 1
+  }
+fi
 
 cd "$ROOT"
 
@@ -239,15 +263,15 @@ step "gates (offline + glob)"
 
 step "resolve release notes (must contain non-whitespace text)"
 if [ -n "$NOTES_SOURCE" ]; then
-  NOTES_FILE="$NOTES_SOURCE"
-  NOTES_ORIGIN="curated --notes-file"
+  NOTES_ORIGIN="curated --notes-file (frozen at validation)"
 else
   NOTES_ORIGIN="CHANGELOG section"
   awk -v sec="## [$VERSION]" 'index($0, sec)==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
 fi
 # Re-check after the retitle/gates: this is the exact file gh will read. The
-# caller's curated bytes are passed through unchanged — gh reads the path
-# directly, so there is no copy, re-encode, or trailing-whitespace rewrite.
+# curated path is the byte-for-byte snapshot taken at argument parsing, so a
+# later edit to the caller's file, or an alias of a release-rewritten file,
+# cannot change what ships.
 has_meaningful_text "$NOTES_FILE" || { echo "empty release notes — aborting ($NOTES_ORIGIN has no non-whitespace content)" >&2; exit 1; }
 echo "notes: $(wc -c < "$NOTES_FILE") bytes ($NOTES_ORIGIN)"
 

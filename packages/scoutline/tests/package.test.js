@@ -398,9 +398,8 @@ describe("scoutline package — tarball install round-trip", () => {
       assert.ok(tarballStat.size > 0, `tarball must have non-zero size, got ${tarballStat.size}`);
 
       // 2. Install the tarball into the second temp dir with
-      //    --offline --ignore-scripts --no-audit --no-fund. This must
-      //    NEVER contact the npm registry; it relies on the local cache
-      //    populated by the surrounding `npm ci` of the package itself.
+      //    --prefer-offline --ignore-scripts --no-audit --no-fund.
+      //    npm prefers cached data and can fetch missing registry metadata.
       await installTarballOffline(tarballPath, installDir);
 
       // 3. Verify the installed bin shim is present and executable.

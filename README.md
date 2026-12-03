@@ -507,6 +507,10 @@ arXiv, OpenAlex, Crossref, PubMed, and Europe PMC. No API key is required:
 the command dispatches credential-free (optional `OPENALEX_API_KEY` /
 `NCBI_API_KEY` unlock higher rate limits).
 
+Science supplier IDs in `--provider` and `SCOUTLINE_PROVIDER` are
+case-insensitive and ignore surrounding whitespace. An explicit flag takes
+precedence over the environment.
+
 ```bash
 scoutline science search "graph transformers" --year 2020:2024
 scoutline science search "attention" --author Vaswani --provider crossref

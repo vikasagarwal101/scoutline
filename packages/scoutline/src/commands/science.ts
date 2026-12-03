@@ -120,6 +120,7 @@ Search options:
   --type <type>      Filter by work type: article, preprint,
                      conference-paper, chapter, dataset, review, other
   --provider <id>    Pin one supplier (${D5_ARM_ORDER.join(", ")}); "all" is the default fan-out
+                     Supplier IDs ignore case and surrounding whitespace
   --no-cache         Bypass the response cache for this invocation (search and get)
 
 Identifier grammar (get):
@@ -1132,8 +1133,12 @@ export async function handleScience(
     },
   });
 
+  // Canonicalize science IDs for routing. Keep the original spelling
+  // for request metadata and unknown-provider errors.
+  const normalizedProvider = explicitProvider?.trim().toLowerCase();
+  const selectedProvider = D5_ARM_ORDER.find((id) => id === normalizedProvider) ?? explicitProvider;
   const selectionOpts: SupplierSelection = {
-    ...(explicitProvider !== undefined ? { explicitProvider } : {}),
+    ...(selectedProvider !== undefined ? { explicitProvider: selectedProvider } : {}),
     env: deps.env,
     descriptors: deps.providerDescriptors,
   };
@@ -1479,7 +1484,7 @@ export async function handleScience(
       const kind = parseScienceIdentifier(identifier);
       const byId = scienceDescriptorIndex(deps.providerDescriptors);
       const pinnedId =
-        explicitProvider !== undefined && explicitProvider !== "all" ? explicitProvider : undefined;
+        selectedProvider !== "all" ? selectedProvider : undefined;
       if (pinnedId !== undefined && !byId.has(pinnedId)) {
         throw new ValidationError(
           `Unknown provider "${pinnedId}".`,

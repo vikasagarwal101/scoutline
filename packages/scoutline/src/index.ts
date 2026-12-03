@@ -171,6 +171,7 @@ import {
   getErrorExitCode,
 } from "./lib/errors.js";
 import { normalizeEqualsFormFlags } from "./lib/equals-form.js";
+import { isCalendarOverflow } from "./lib/calendar-overflow.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -4848,7 +4849,8 @@ async function handleHistoryRecall(
 
   // --as-of <date>: ISO-8601 or epoch-ms; the INCLUSIVE upper bound on
   // entry timestamps (boundary-pinned: ≤, not <). Invalid dates are
-  // VALIDATION_ERROR, never silently "now".
+  // VALIDATION_ERROR, never silently "now" — a day that does not exist
+  // included, since `Date.parse` would roll it into the next month.
   let asOf: number | undefined;
   const rawAsOf = flags["as-of"];
   if (rawAsOf !== undefined) {
@@ -4860,7 +4862,7 @@ async function handleHistoryRecall(
     }
     const str = String(rawAsOf);
     const parsed = /^\d+$/.test(str) ? Number(str) : Date.parse(str);
-    if (!Number.isFinite(parsed)) {
+    if (!Number.isFinite(parsed) || isCalendarOverflow(str)) {
       throw new ValidationError(
         `Invalid --as-of value "${str}".`,
         "Pass an ISO-8601 date or epoch-ms, e.g. --as-of 2026-09-01T00:00:00Z.",
@@ -5001,6 +5003,7 @@ async function handleHistoryExport(
     // them — the documented contract is VALIDATION_ERROR (review r3).
     if (
       !Number.isFinite(parsed) ||
+      isCalendarOverflow(str) ||
       parsed < -8_640_000_000_000_000 ||
       parsed > 8_640_000_000_000_000
     ) {

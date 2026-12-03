@@ -49,6 +49,19 @@
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+- **Batch fallback documentation (#447):** `scoutline batch --help`, the README
+  batch section, and the shipped skill's batch section said each operation
+  runs on exactly its assigned provider, which read as a pin turning provider
+  fallback off. They now state that every operation is assigned exactly one
+  provider and never fans out, that provider fallback stays on by default with
+  the assignment as its first candidate (a pin does not disable it), and that
+  `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or a persisted
+  `config.fallbackEnabled: false` makes each operation contact only its
+  assigned provider. They also
+  define `resolvedProvider` as the initial assignment, unchanged when another
+  provider serves the operation, and point to the per-record `stderr` notice
+  that names the provider that served it. Output shape and behavior are
+  unchanged; `scoutline vision batch` follows the same rules.
 
 ### Release notes selection and blank-note gate (#445, #481)
 

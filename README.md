@@ -372,15 +372,33 @@ manifest order regardless of completion order.
 round-robin across configured, capable providers per capability group, in
 registry order. `routing.<capability>` preferences are ignored inside batch —
 all eligible providers participate; pin an operation (manifest `provider`
-field) or the whole batch (`--provider`) to opt out. Search fan-out is
-suppressed inside batch: each operation runs on exactly its assigned
-provider, and the runtime fallback chain still rescues a failing one.
+field) or the whole batch (`--provider`) to opt out of distribution. Search
+fan-out is suppressed inside batch: every operation is assigned exactly one
+provider and never fans out.
+
+**Fallback is on by default, and a pin does not disable it.** Each operation
+runs the same fallback chain a direct call uses, with its assignment as the
+first candidate. An assigned provider that is not configured (possible for a
+pin) or fails at runtime is passed over for the next eligible configured
+provider in registry order, so the operation can still succeed (for `crawl`,
+`map`, and `research` operations, the double-charge risk in the
+troubleshooting guide applies per operation). Pass `--no-fallback` (or set
+`SCOUTLINE_NO_FALLBACK=1`, or `config.fallbackEnabled: false`) to contact only
+the assigned provider; its failure then fails the operation.
+
+In every record, `resolvedProvider` is the initial assignment (pin or
+distribution), including dry-run records and `--fail-fast` "not run" records.
+It does not change when another provider serves the operation: a rescued
+operation stays `ok: true`, and the provider that served it is named by the
+`✓ <command> completed via <provider> (fallback)` notice in that record's
+`stderr`.
 
 ```bash
 scoutline batch manifest.json                        # distribute across providers
 scoutline batch manifest.json --concurrency 2 --fail-fast
 scoutline batch manifest.json --dry-run              # preview assignment; no transport
 scoutline --provider tavily batch manifest.json      # pin the whole batch
+scoutline --no-fallback batch manifest.json          # assigned provider only; no fallback
 cat manifest.json | scoutline batch -                # manifest on stdin
 ```
 
@@ -413,7 +431,9 @@ single-directory glob (`.jpg .jpeg .png .webp .pdf .mp4 .mov .m4v .avi .webm
 manifest, `{filename}`/`{filepath}` prompt substitution, sanitized per-input
 result files plus `summary.json` under `--out` (required for more than one
 input; the directory is created if missing), and distribution across
-eligible vision providers (`--concurrency` default 1).
+eligible vision providers (`--concurrency` default 1). Its records and
+`summary.json` follow the same assignment, fallback, and `resolvedProvider`
+rules as `scoutline batch`.
 
 ### Research Journal (always-on, local-only)
 

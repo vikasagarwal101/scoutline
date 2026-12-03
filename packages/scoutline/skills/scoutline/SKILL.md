@@ -386,9 +386,18 @@ scoutline vision batch './shots/*.png' --prompt 'describe {filename}' --out out/
 Provider **distribution is the default**: unpinned ops are assigned
 round-robin across configured, capable providers per capability group in
 registry order. Pin per op (`provider` field) or globally (`--provider`) to
-opt out. `routing.<capability>` is ignored inside batch (all eligible
-providers participate; pin to opt out) and search fan-out is suppressed —
-each op runs on exactly its assigned provider. Ops run in data mode with
+opt out of distribution. `routing.<capability>` is ignored inside batch (all
+eligible providers participate; pin to opt out) and search fan-out is
+suppressed — every op is assigned exactly one provider and never fans out.
+Fallback is on by default and a pin does not disable it: each op runs the
+normal fallback chain with its assignment first, so an assigned provider that
+is not configured or fails at runtime is passed over for the next eligible
+configured provider (the `crawl`/`map`/`research` double-charge risk applies
+per op). Pass `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`) to contact only
+the assigned provider. In every record `resolvedProvider` is the initial
+assignment and does not change when another provider serves the op; the
+served provider is named by the `completed via <provider> (fallback)` notice
+in that record's `stderr`. Ops run in data mode with
 per-op notice/error capture; `--concurrency` 1-8 (default 4; `vision batch`
 default 1); `--fail-fast` stops scheduling after the first failure; optional
 per-op `output` writes captured stdout (temp + rename); `vision batch` adds

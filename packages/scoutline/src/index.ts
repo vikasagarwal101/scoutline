@@ -293,7 +293,8 @@ Commands:
   quota    Provider-aware plan usage (calls remaining, reset time; default
            reports every configured Provider)
   batch    Run a manifest of capability operations across Providers
-           (distribution is the default; pin per op or globally to opt out)
+           (distribution is the default; a per-op or global pin opts out of
+           distribution; per-operation fallback stays on unless --no-fallback)
   tools    List available MCP tools (Z.AI)
   tool     Show a tool schema (Z.AI)
   call     Call a tool directly (Z.AI)
@@ -3617,12 +3618,28 @@ distribution is the DEFAULT (DESIGN D4): unpinned operations are
 assigned round-robin across configured, capable Providers per
 capability group, in registry order. Pin an operation with its manifest
 "provider" field, or the whole batch with the global --provider flag,
-to opt out. routing.<capability> preferences are ignored inside batch
+to opt out of distribution.
+routing.<capability> preferences are ignored inside batch
 (all eligible providers participate; pin to opt out), and search
-fan-out is suppressed: every operation runs on exactly its assigned
-Provider. Results[] keeps manifest order; per-op notices and errors
-are captured per operation, never re-emitted live. Process stdout
-carries exactly ONE write: the summary envelope.
+fan-out is suppressed: every operation is assigned exactly one Provider
+and never fans out.
+
+Provider fallback is on by default and a pin does not disable it: each
+operation runs the same fallback chain a direct call uses, with its
+assignment as the first candidate. An assigned Provider that is not
+configured or fails at runtime is passed over for the next eligible
+configured Provider in registry order, so the operation can still
+succeed. Pass the global --no-fallback flag (or set
+SCOUTLINE_NO_FALLBACK=1) to contact only the assigned Provider; its
+failure then fails the operation and no fallback notices are written.
+
+Each record's resolvedProvider is the initial assignment (pin or
+distribution). It does not change when another Provider serves the
+operation: the Provider that served it is named by the "completed via
+<provider> (fallback)" notice in the record's stderr. Results[] keeps
+manifest order; per-op notices and errors are captured per operation,
+never re-emitted live. Process stdout carries exactly ONE write: the
+summary envelope.
 
 Manifest (schema v1, strict parse - unknown fields reject):
   {
@@ -3657,6 +3674,7 @@ checks.
 Examples:
   scoutline batch manifest.json
   scoutline batch manifest.json --concurrency 2 --fail-fast
+  scoutline --no-fallback batch manifest.json
   cat manifest.json | scoutline batch -
 `.trim();
 

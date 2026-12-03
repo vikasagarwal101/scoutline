@@ -1372,7 +1372,11 @@ export async function handleArchive(
       ...(typeof flags.at === "string" ? { at: flags.at } : {}),
       ...(flags.raw === true || forceRaw ? { raw: true } : {}),
       ...(timeout !== undefined ? { timeout } : {}),
-      ...(rawTextReplay ? { rawTextReplay: true } : {}),
+      // Dispatcher routing, or a direct caller that left `--raw` in the
+      // normalized token stream: both are raw-selected text. An explicit
+      // `-O` never survives into normalized tokens, and the seam guard
+      // still refuses JSON/data modes, so those keep ordinary output.
+      ...(rawTextReplay || flags.raw === true ? { rawTextReplay: true } : {}),
     };
 
     return invokeCommand(

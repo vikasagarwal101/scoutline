@@ -360,7 +360,7 @@ Global Options:
   -O <mode>                                                     Alias for --output-format
   --save [<path>]      Save the result as a clean report (content + requestId) after a successful shared-capability run (search/read/crawl/map/research/repo/vision). Master copy in the artifact store; <path> also receives an export copy. A valueless --save (trailing, or followed by another option, e.g. --save --save-format markdown) writes the master only. Refuses an existing export target without --save-force.
   --save-format <json|markdown>  Report format (default: json)
-  --save-force         Overwrite an existing export target
+  --save-force         Overwrite an existing export target (bare switch; explicit false is rejected)
   --isolated           Run in process-isolated state: unique artifacts namespace and per-process caches; stateful commands refuse
 
 Help:
@@ -1108,6 +1108,14 @@ function extractGlobalOptions(args: string[], separatedFormatOptions: ReadonlySe
       continue;
     }
     if (arg === "--save-force") {
+      // A literal false is not consent to overwrite. Equals normalization
+      // makes both --save-force=false and --save-force false reach here.
+      if (args[i + 1] === "false") {
+        throw new ValidationError(
+          "--save-force does not accept false.",
+          "Omit --save-force to preserve an existing export, or use the bare switch to overwrite it.",
+        );
+      }
       // save-artifacts T3. Boolean switch: bypasses the pre-dispatch
       // exists guard for the export target (the write itself is T4's).
       saveForce = true;

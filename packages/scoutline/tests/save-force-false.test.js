@@ -1,0 +1,62 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const cli = resolve("bin/scoutline.js");
+
+test("save-force false rejects before dispatch without clobbering; bare and empty forms still overwrite", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scoutline-force-false-"));
+  try {
+    const mock = join(root, "mock.mjs");
+    await writeFile(mock, `import { appendFileSync } from "node:fs";
+globalThis.fetch = async (url) => {
+  appendFileSync(process.env.MOCK_CALLS, String(url) + "\\n");
+  if (!String(url).startsWith("https://r.jina.ai/")) throw new Error("Unexpected network request: " + url);
+  return new Response(JSON.stringify({data:{url:"https://example.test/",title:"fixture",content:"synthetic reader content"}}), {status:200, headers:{"content-type":"application/json"}});
+};\n`);
+    for (const strict of ["0", "1"]) {
+      for (const [name, flags, expected] of [
+        ["equals-false", ["--save-force=false"], "VALIDATION_ERROR"],
+        ["space-false", ["--save-force", "false"], "VALIDATION_ERROR"],
+        ["no-force", [], "FILE_ERROR"],
+        ["bare", ["--save-force"], "success"],
+        ["empty-equals", ["--save-force="], "success"],
+        ["empty-space", ["--save-force", ""], "success"],
+      ]) {
+        const dir = join(root, `${strict}-${name}`);
+        await mkdir(dir);
+        const target = join(dir, "export.json");
+        const artifacts = join(dir, "artifacts");
+        const calls = join(dir, "calls");
+        await writeFile(target, "original bytes");
+        const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, SCOUTLINE_CONFIG_DIR: join(dir, "config"), SCOUTLINE_ARTIFACTS_DIR: artifacts, SCOUTLINE_STRICT_FLAGS: strict, MOCK_CALLS: calls, NODE_OPTIONS: `--import=${mock}` };
+        let result;
+        try {
+          result = await exec(process.execPath, [cli, "read", "https://example.test/", "--provider", "jina", "--no-fallback", "--save", target, ...flags], { env });
+        } catch (error) { result = error; }
+        const label = `${strict}/${name}: ${result.stderr}`;
+        if (expected === "success") {
+          assert.equal(result.code ?? 0, 0, label);
+          assert.notEqual(await readFile(target, "utf8"), "original bytes", label);
+          assert.match(await readFile(calls, "utf8"), /r\.jina\.ai/, label);
+          const files = await readdir(artifacts);
+          assert.ok(files.includes("index.json") && files.length > 1, label);
+        } else {
+          assert.equal(typeof result.code, "number", label);
+          assert.notEqual(result.code, 0, label);
+          assert.equal(JSON.parse(result.stderr).code, expected, label);
+          assert.equal(await readFile(target, "utf8"), "original bytes", label);
+          await assert.rejects(readFile(calls), { code: "ENOENT" });
+          await assert.rejects(readdir(artifacts), { code: "ENOENT" });
+        }
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

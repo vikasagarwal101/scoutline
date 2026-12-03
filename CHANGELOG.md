@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject explicit false values for `--save-force` before dispatch so they cannot overwrite an existing export.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

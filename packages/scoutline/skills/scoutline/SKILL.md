@@ -270,7 +270,8 @@ stdout unchanged. Masters live under `SCOUTLINE_ARTIFACTS_DIR` (default
 `~/.scoutline/artifacts/`) beside an `index.json` metadata log; report
 metadata (provider routing, redacted flags, versions) joins by request id.
 `--save-format markdown` renders human-readable; overwriting an existing
-export target requires `--save-force` (`FILE_ERROR` otherwise). Reports are
+export target requires `--save-force` (`FILE_ERROR` otherwise). The switch
+rejects explicit `false`. Reports are
 redacted through the same seam as stdout and never touched by cache
 operations. `history list|show|stats` is the credential-free, fail-open
 inventory over that log.

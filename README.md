@@ -332,7 +332,7 @@ scoutline search "rust vs go" --save ~/report.json          # master copy + expo
 scoutline search "rust vs go" --save --save-format markdown # master only, human-readable
 ```
 
-Reports live in the artifact store (`~/.scoutline/artifacts/`, override with `SCOUTLINE_ARTIFACTS_DIR`) and are joined to their run metadata (provider routing, redacted flags, versions) by request id in `index.json`. Saving to an existing path is refused unless `--save-force` is passed (`FILE_ERROR`, detected before any provider call). `cache clear` and cache TTLs never touch saved artifacts.
+Reports live in the artifact store (`~/.scoutline/artifacts/`, override with `SCOUTLINE_ARTIFACTS_DIR`) and are joined to their run metadata (provider routing, redacted flags, versions) by request id in `index.json`. Saving to an existing path is refused unless `--save-force` is passed (`FILE_ERROR`, detected before any provider call). `--save-force` is a bare switch; explicit `false` is rejected. `cache clear` and cache TTLs never touch saved artifacts.
 
 ```bash
 scoutline history list --limit 5                    # newest saves, from the metadata log

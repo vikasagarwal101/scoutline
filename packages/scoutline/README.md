@@ -330,7 +330,7 @@ output is byte-identical to previous releases.
 
 ### Saved Artifacts (`--save` + `history`)
 
-Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
+Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). `--save-force` is a bare switch; explicit `false` is rejected. Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
 
 ### Research Journal (always-on, local-only)
 

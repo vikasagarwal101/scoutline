@@ -521,7 +521,10 @@ work by bare DOI, numeric PMID, or arXiv id. Both consult a 24h local
 response cache keyed per supplier and request; `--no-cache` bypasses the
 cache for one invocation. `science` is save-capable: `--save`,
 `--save-format`, and `--save-force` work exactly as for the other
-provider-backed commands, and `science search` fan-out `--save` and `--max-chars` compaction log entries record the deterministic settled surviving supplier arms. Transient failures (timeouts, network errors,
+provider-backed commands. `science search` fan-out records the contributing suppliers in the metadata
+for both `--save` and full artifacts created by `--max-chars` compaction.
+A fan-out with one surviving supplier still records fan-out routing.
+Transient failures (timeouts, network errors,
 5xx) retry once with jittered backoff that honors a supplier-sent
 `Retry-After` / `X-RateLimit-Retry-After` / `X-RateLimit-Reset`
 hint as a floor (capped at 8s);

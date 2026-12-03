@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Archive Get reports the Wayback capture served after redirects. Archive Diff
+  reports the served capture and rejects replays after the inclusive `--since`
+  cutoff. Both commands fail when the replay cannot identify the capture (#438).
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

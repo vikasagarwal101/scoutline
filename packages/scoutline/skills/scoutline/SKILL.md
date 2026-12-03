@@ -987,11 +987,14 @@ do not conflate with the tick contract.
 - `watch feed <name-or-id> [--format jsonl|rss]` — stdout IS the document: jsonl
   streams the change log verbatim; rss renders change/moved entries
   with guid `{targetId}:{gen}`
-- `archive diff <url> --since <date|duration>` — one-shot
-  snapshot-vs-live section diff; snapshot = newest CDX capture at or
-  before the instant (no capture <= T is a `VALIDATION_ERROR` pointing
-  at `archive cdx`); non-HTML degrades to hash-only; permanent move
-  reports `moved`
+- `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
+  URL of the capture served after redirects. Both archive replay commands fail
+  if the final replay cannot identify the served capture.
+- `archive diff <url> --since <date|duration>` selects the newest CDX capture
+  at or before the instant. Diff reports the served timestamp and rejects
+  replay redirects beyond the inclusive boundary. Use `archive cdx` to inspect
+  coverage when no eligible capture exists. Non-HTML comparisons use hashes,
+  and a permanent live URL move sets `moved`.
 
 ## Output
 

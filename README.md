@@ -571,6 +571,11 @@ scoutline watch feed example-changelog --format rss
 scoutline watch remove example-changelog --purge
 ```
 
+`archive get` reports the timestamp and archive URL of the capture Wayback
+serves after redirects. `--at` selects the requested replay. `archive diff`
+requires the served capture to be at or before `--since`, including the exact
+boundary. Both commands fail when the final replay cannot identify the capture.
+
 ### `watch run` exit codes (cron contract)
 
 `watch run` is new public surface: its exit codes are the signal a cron

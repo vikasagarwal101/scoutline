@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { runProcess } from "./helpers/run-process.js";
 
 // `repo tree --depth 2x` used to traverse at the numeric prefix's depth (#446).
@@ -44,30 +45,40 @@ async function run(t, depthArgs) {
     ["--isolated", "--provider", "zai", "--no-fallback", "repo", "tree", "fixture/project", "--no-cache", ...depthArgs],
     {
       config: { version: 1, providers: { zai: { apiKey: "synthetic-key" } } },
-      env: { NODE_OPTIONS: `--import=${preload}`, REPO_TREE_TEST_LEDGER: ledger },
+      // A file URL keeps a temp path with whitespace one NODE_OPTIONS token.
+      env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, REPO_TREE_TEST_LEDGER: ledger },
     },
   );
   const directories = (await readFile(ledger, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).dir_path ?? "");
   return { ...child, directories };
 }
 
-test("repo tree rejects --depth with a trailing suffix before any directory request", async (t) => {
-  const child = await run(t, ["--depth", "2x"]);
-  assert.deepEqual(child.directories, []);
-  assert.equal(child.code, 1, child.stdout + child.stderr);
-  assert.equal(child.stdout, "");
-  assert.deepEqual(JSON.parse(child.stderr), {
-    success: false,
-    error: "Depth must be a positive integer",
-    code: "VALIDATION_ERROR",
-    statusCode: 400,
+// The long fraction is one Number() rounds up to 1; its radix-10 integral
+// prefix is 0, which the base rejected.
+for (const [label, args] of [
+  ["a trailing suffix", ["--depth", "2x"]],
+  ["a fraction that rounds up to one", ["--depth", "0.999999999999999999"]],
+]) {
+  test(`repo tree rejects --depth with ${label} before any directory request`, async (t) => {
+    const child = await run(t, args);
+    assert.deepEqual(child.directories, []);
+    assert.equal(child.code, 1, child.stdout + child.stderr);
+    assert.equal(child.stdout, "");
+    assert.deepEqual(JSON.parse(child.stderr), {
+      success: false,
+      error: "Depth must be a positive integer",
+      code: "VALIDATION_ERROR",
+      statusCode: 400,
+    });
   });
-});
+}
 
 for (const [label, args, depth, directories] of [
   ["a valid depth", ["--depth", "2"], 2, ["", "docs"]],
   ["an omitted depth", [], 1, [""]],
   ["a fractional depth", ["--depth", "1.5"], 1, [""]],
+  // Number() rounds this up to 2; its radix-10 integral prefix is 1.
+  ["a fraction that rounds up past its floor", ["--depth", "1.999999999999999999"], 1, [""]],
 ]) {
   test(`repo tree preserves ${label} through compiled dispatch`, async (t) => {
     const child = await run(t, args);

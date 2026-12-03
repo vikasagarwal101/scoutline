@@ -3475,14 +3475,17 @@ async function handleRepo(
   // #446: a plain decimal spelling only. `parseInt` dropped a trailing
   // suffix (`2x` → 2), so the handler's numeric validator never saw it and
   // the traversal ran at the prefix's depth. Any other spelling is NaN,
-  // which that validator already rejects; a fraction still reaches the
-  // Explorer's legacy floor.
-  const depthRaw = flags.depth as string | true | undefined;
-  const depth = depthRaw
-    ? /^\+?\d+\.?\d*$/.test(String(depthRaw).trim())
-      ? Number(depthRaw)
-      : NaN
-    : undefined;
+  // which that validator already rejects. A value that passes keeps the
+  // base's radix-10 integral prefix (`1.5` → 1, the legacy floor): `Number()`
+  // would round a long fraction up to the next integer
+  // (`0.999999999999999999` → 1) before any validator could see it.
+  const depthRaw = flags.depth;
+  const depth =
+    typeof depthRaw === "string" && /^\+?\d+\.?\d*$/.test(depthRaw.trim())
+      ? parseInt(depthRaw, 10)
+      : depthRaw
+        ? NaN
+        : undefined;
   // save-artifacts T4: one save hook for this run (inert unless main wired
   // a save). args = the provider-influencing allow-list only.
   const repoSaveArgs = {

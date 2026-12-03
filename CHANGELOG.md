@@ -56,8 +56,9 @@
   provider and never fans out, that provider fallback stays on by default with
   the assignment as its first candidate (a pin does not disable it), and that
   `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or a persisted
-  `config.fallbackEnabled: false` makes each operation contact only its
-  assigned provider. They also
+  `config.fallbackEnabled: false` restricts operations to their assigned
+  provider. Fallback applies to eligible errors, not validation or unexpected
+  errors. They also
   define `resolvedProvider` as the initial assignment, unchanged when another
   provider serves the operation, and point to the per-record `stderr` notice
   that names the provider that served it. Output shape and behavior are

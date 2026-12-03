@@ -154,7 +154,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #447: the Batch section states that fallback stays on by
 // default with the assignment as its first candidate and defines
 // `resolvedProvider` as the initial assignment. No other body copy changed.
-const SKILL_BODY_SHA256 = "575047789d0865c878199be22adcc0a7a7f06c495a6b86ceb500c02e6b1b46ac";
+const SKILL_BODY_SHA256 = "efa2b708148164eac9d9a6506c1b6b34fe454e2bba0741ac613032ebf16fefcd";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

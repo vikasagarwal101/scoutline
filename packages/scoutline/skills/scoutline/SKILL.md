@@ -391,11 +391,13 @@ eligible providers participate; pin to opt out) and search fan-out is
 suppressed — every op is assigned exactly one provider and never fans out.
 Fallback is on by default and a pin does not disable it: each op runs the
 normal fallback chain with its assignment first, so an assigned provider that
-is not configured or fails at runtime is passed over for the next eligible
-configured provider (the `crawl`/`map`/`research` double-charge risk applies
-per op). Pass `--no-fallback` (or `SCOUTLINE_NO_FALLBACK=1`) to contact only
-the assigned provider. In every record `resolvedProvider` is the initial
-assignment and does not change when another provider serves the op; the
+is not configured may be skipped; an error eligible for fallback may also move
+the op to the next eligible configured provider. Validation and unexpected
+errors do not trigger fallback (the `crawl`/`map`/`research` double-charge
+risk applies per op). Pass `--no-fallback`, set `SCOUTLINE_NO_FALLBACK=1`, or
+set `config.fallbackEnabled: false` to use only the assigned provider. In every
+record `resolvedProvider` is the initial assignment and does not change when
+another provider serves the op; the
 served provider is named by the `completed via <provider> (fallback)` notice
 in that record's `stderr`. Ops run in data mode with
 per-op notice/error capture; `--concurrency` 1-8 (default 4; `vision batch`

@@ -294,7 +294,9 @@ Commands:
            reports every configured Provider)
   batch    Run a manifest of capability operations across Providers
            (distribution is the default; a per-op or global pin opts out of
-           distribution; per-operation fallback stays on unless --no-fallback)
+           distribution; fallback defaults on; --no-fallback,
+           SCOUTLINE_NO_FALLBACK=1, or config.fallbackEnabled=false disables it;
+           see batch --help)
   tools    List available MCP tools (Z.AI)
   tool     Show a tool schema (Z.AI)
   call     Call a tool directly (Z.AI)
@@ -3627,11 +3629,12 @@ and never fans out.
 Provider fallback is on by default and a pin does not disable it: each
 operation runs the same fallback chain a direct call uses, with its
 assignment as the first candidate. An assigned Provider that is not
-configured or fails at runtime is passed over for the next eligible
-configured Provider in registry order, so the operation can still
-succeed. Pass the global --no-fallback flag (or set
-SCOUTLINE_NO_FALLBACK=1) to contact only the assigned Provider; its
-failure then fails the operation and no fallback notices are written.
+configured may be skipped; an error eligible for fallback may also move
+the operation to the next eligible configured Provider in registry order.
+Validation and unexpected errors do not trigger fallback. Pass the
+--no-fallback flag, set SCOUTLINE_NO_FALLBACK=1, or set
+config.fallbackEnabled to false to use only the assigned Provider;
+no fallback notices are written.
 
 Each record's resolvedProvider is the initial assignment (pin or
 distribution). It does not change when another Provider serves the

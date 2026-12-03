@@ -379,10 +379,11 @@ provider and never fans out.
 **Fallback is on by default, and a pin does not disable it.** Each operation
 runs the same fallback chain a direct call uses, with its assignment as the
 first candidate. An assigned provider that is not configured (possible for a
-pin) or fails at runtime is passed over for the next eligible configured
-provider in registry order, so the operation can still succeed (for `crawl`,
-`map`, and `research` operations, the double-charge risk in the
-troubleshooting guide applies per operation). Pass `--no-fallback` (or set
+pin) may be skipped; an error eligible for fallback may also move the operation
+to the next eligible configured provider in registry order. Validation and
+unexpected errors do not trigger fallback. For `crawl`, `map`, and `research`
+operations, the double-charge risk in the
+troubleshooting guide applies per operation. Pass `--no-fallback` (or set
 `SCOUTLINE_NO_FALLBACK=1`, or `config.fallbackEnabled: false`) to contact only
 the assigned provider; its failure then fails the operation.
 

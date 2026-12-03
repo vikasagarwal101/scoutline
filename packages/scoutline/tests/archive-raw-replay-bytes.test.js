@@ -101,21 +101,22 @@ test("archive get --raw writes an empty text capture as zero bytes", async () =>
   assert.equal(result.stdout.length, 0);
 });
 
-test("archive get --raw still redacts a configured credential literal", async () => {
-  // Synthetic fixture value, assembled at runtime so the source carries no
-  // credential-shaped literal (deterministic scanners flag those). It only
-  // rides the child's env to exercise the outward redaction boundary.
-  const fixtureSecret = ["sk", "archive", "raw", "replay", "444", "fixture"].join("-");
-  const body = Buffer.from(`value ${fixtureSecret} end`, "utf8");
+test("archive get --raw still redacts a configured literal", async () => {
+  // Plain synthetic marker: deliberately not credential-shaped and not
+  // named like one, so nothing here is a key literal (real or disguised).
+  // It is configured into the child's env only to exercise the outward
+  // redaction boundary, which replaces any configured value verbatim.
+  const redactionFixture = "synthetic-redaction-fixture-444";
+  const body = Buffer.from(`value ${redactionFixture} end`, "utf8");
   const result = await runReplay({
-    slug: "secret",
+    slug: "redaction",
     bytes: body,
     args: ["--raw"],
-    env: { Z_AI_API_KEY: fixtureSecret },
+    env: { Z_AI_API_KEY: redactionFixture },
   });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout.toString("utf8"), "value [REDACTED] end");
-  assert.equal(result.stdout.includes(fixtureSecret), false);
+  assert.equal(result.stdout.includes(redactionFixture), false);
 });
 
 test("explicit -O json keeps the success envelope for --raw", async () => {

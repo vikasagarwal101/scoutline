@@ -92,6 +92,22 @@ for (const tool of ["foo-bar", "foo_bar"]) {
   });
 }
 
+// Presentation filtering happens after catalog-wide collision validation, so
+// naming one side of a colliding pair cannot make this surface accept a
+// catalog that `code interfaces`, `code run` and unfiltered discovery reject.
+test("tools --typescript --filter cannot hide a catalog collision", async t => {
+  const child = await run(t, ["tools", "--typescript", "--filter", "foo-bar"], "foo-bar,foo_bar");
+  assert.deepEqual(child.requests, discovery);
+  assert.equal(child.code, 1, child.stdout + child.stderr);
+  assert.deepEqual(envelope(child.stderr), {
+    success: false,
+    error: `Code Mode tool discovery failed: "scoutline_zai.search.foo-bar" and "scoutline_zai.search.foo_bar" both map to one guest name`,
+    code: "VALIDATION_ERROR",
+    help,
+    statusCode: 400,
+  });
+});
+
 test("the discovery failure redacts a credential embedded in a tool name", async t => {
   const child = await run(t, ["code", "interfaces"], `x-${apiKey},x_${apiKey}`);
   assert.equal(child.code, 1, child.stdout + child.stderr);

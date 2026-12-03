@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import fsBuiltin from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 
 import { breakStaleLock, LockTimeoutError, withAsyncFileLock } from "../dist/lib/async-file-lock.js";
 import { executeProviderOperation } from "../dist/lib/execution.js";
@@ -32,6 +34,97 @@ async function capture(fn) {
 }
 
 describe("opt-in no-wait acquisition", () => {
+  it("propagates a stale-reap unlink failure", async (t) => {
+    const dir = await mkTmp(t, "try-unlink-error");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "stale");
+    await fs.utimes(lock, new Date(0), new Date(0));
+    const failure = Object.assign(new Error("synthetic unlink failure"), { code: "EIO" });
+    const unlink = fsBuiltin.promises.unlink;
+    t.mock.method(fsBuiltin.promises, "unlink", async (target) => {
+      if (target === lock) throw failure;
+      return unlink(target);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(withAsyncFileLock(dir, "held", async () => assert.fail("entered"), {
+        timeoutMs: 30000, staleMs: 600000, timeoutLabel: "test", noWait: true, reapStaleOnNoWait: true,
+      }), (error) => error === failure);
+      assert.equal(await fs.readFile(lock, "utf8"), "stale");
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("reaps one stale lock and acquires without a contention sleep", async (t) => {
+    const dir = await mkTmp(t, "try-stale");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "stale");
+    await fs.utimes(lock, new Date(0), new Date(0));
+    const delays = [];
+    const value = await withAsyncFileLock(dir, "held", async () => "owned", {
+      timeoutMs: 30000, staleMs: 1000, timeoutLabel: "test", noWait: true, reapStaleOnNoWait: true,
+      setTimeout: (fn, ms) => { delays.push(ms); return setTimeout(fn, ms); },
+    });
+    assert.equal(value, "owned");
+    assert.deepEqual(delays, [500], "only the refresh timer is scheduled");
+    await assert.rejects(fs.stat(lock), { code: "ENOENT" });
+  });
+
+  it("does not wait or enter when a live lock exists", async (t) => {
+    const dir = await mkTmp(t, "try-live");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "live");
+    await assert.rejects(withAsyncFileLock(dir, "held", async () => assert.fail("entered"), {
+      timeoutMs: 30000, staleMs: 600000, timeoutLabel: "test", noWait: true, reapStaleOnNoWait: true,
+      setTimeout: () => { throw new Error("must not sleep"); },
+    }), LockTimeoutError);
+    assert.equal(await fs.readFile(lock, "utf8"), "live");
+  });
+
+  it("does not remove a successor or retry again after stale reclamation", async (t) => {
+    const dir = await mkTmp(t, "try-successor");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "stale");
+    await fs.utimes(lock, new Date(0), new Date(0));
+    const unlink = fsBuiltin.promises.unlink;
+    t.mock.method(fsBuiltin.promises, "unlink", async (target) => {
+      await unlink(target);
+      if (target === lock) await fs.writeFile(lock, "successor", { flag: "wx" });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(withAsyncFileLock(dir, "held", async () => assert.fail("entered"), {
+        timeoutMs: 30000, staleMs: 600000, timeoutLabel: "test", noWait: true, reapStaleOnNoWait: true,
+        setTimeout: () => { throw new Error("must not sleep"); },
+      }), LockTimeoutError);
+      assert.equal(await fs.readFile(lock, "utf8"), "successor");
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("honors cancellation after stale reclamation before retry", async (t) => {
+    const dir = await mkTmp(t, "try-abort");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "stale");
+    await fs.utimes(lock, new Date(0), new Date(0));
+    const controller = new AbortController();
+    const unlink = fsBuiltin.promises.unlink;
+    t.mock.method(fsBuiltin.promises, "unlink", async (target) => { await unlink(target); if (target === lock) controller.abort(); });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(withAsyncFileLock(dir, "held", async () => assert.fail("entered"), {
+        timeoutMs: 30000, staleMs: 600000, timeoutLabel: "test", noWait: true, reapStaleOnNoWait: true, signal: controller.signal,
+      }), LockTimeoutError);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
   it("does not touch or wait on an existing stale lock", async (t) => {
     const dir = await mkTmp(t, "try-lock-held");
     const lock = path.join(dir, "held.lock");

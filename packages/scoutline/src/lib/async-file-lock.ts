@@ -37,6 +37,8 @@ export const DEFAULT_LOCK_STALE_MS = 10 * 60 * 1000;
 export interface AsyncFileLockOptions {
   /** Fail on the first contention without waiting or breaking a stale lock. */
   readonly noWait?: boolean;
+  /** With noWait, inspect and reap at most one stale lock, then retry once. */
+  readonly reapStaleOnNoWait?: boolean;
   /** How long to wait for a contended lock before giving up (ms). */
   readonly timeoutMs: number;
   /** A lock older than this is treated as stale and broken (ms). */
@@ -122,6 +124,7 @@ function isEnoentError(err: unknown): boolean {
 export async function breakStaleLock(
   lockPath: string,
   statted: { readonly ino: number; readonly dev: number; readonly mtimeMs: number },
+  propagateUnlinkError = false,
 ): Promise<void> {
   let current: Awaited<ReturnType<typeof fs.stat>>;
   try {
@@ -132,7 +135,9 @@ export async function breakStaleLock(
   }
   if (current.ino !== statted.ino || current.dev !== statted.dev) return;
   if (current.mtimeMs > statted.mtimeMs) return; // same inode number, newer write — a reused inode holding a successor's lock
-  await fs.unlink(lockPath).catch(() => {});
+  await fs.unlink(lockPath).catch((error: unknown) => {
+    if (propagateUnlinkError && !isEnoentError(error)) throw error;
+  });
 }
 
 /**
@@ -210,6 +215,7 @@ export async function withAsyncFileLock<T>(
     });
 
   let attempt = 0;
+  let triedStaleNoWait = false;
   for (;;) {
     if (signal?.aborted) throw lockAborted();
     let handle;
@@ -219,8 +225,13 @@ export async function withAsyncFileLock<T>(
       // Only EEXIST from the wx-create is a lock-contention signal.
       // Errors from fn() (below) propagate directly without retry.
       if (!isEexistError(err)) throw err;
-      if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
-      if (Date.now() > deadline) {
+      if (options.noWait) {
+        if (!options.reapStaleOnNoWait || triedStaleNoWait) {
+          throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+        }
+        triedStaleNoWait = true;
+      }
+      if (!options.noWait && Date.now() > deadline) {
         throw lockDeadline();
       }
       // Break a stale lock (the holder died without releasing). Only
@@ -239,12 +250,14 @@ export async function withAsyncFileLock<T>(
       if (Date.now() - stat.mtimeMs > options.staleMs) {
         // Ownership-safe break: only unlink while the path still holds
         // the exact inode we deemed stale (see breakStaleLock).
-        await breakStaleLock(lockPath, stat);
+        await breakStaleLock(lockPath, stat, options.noWait === true);
+        if (options.noWait) continue;
         // Back off after stale-break attempt to avoid a tight loop if
         // the unlink failed or another waiter re-acquired immediately.
         await sleep(500);
         continue;
       }
+      if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
       attempt++;
       const backoffMs = Math.min(
         500,

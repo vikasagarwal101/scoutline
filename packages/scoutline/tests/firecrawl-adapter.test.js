@@ -16,7 +16,7 @@
  * Tests inject a single fake `fetch` through FirecrawlAdapterDependencies.transport;
  * the fake returns Response-shaped objects (ok/status/json/text). No real network.
  */
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -407,6 +407,10 @@ describe("Firecrawl error-envelope dual-check", () => {
 // ---------------------------------------------------------------------------
 
 const CRED_HASH = crypto.createHash("sha256").update(TEST_API_KEY).digest("hex");
+const crawlAdapterDirs = [];
+after(async () => {
+  await Promise.all(crawlAdapterDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
 
 /**
  * Build a crawl adapter with a routing fake fetch. `handlers`:
@@ -417,6 +421,8 @@ const CRED_HASH = crypto.createHash("sha256").update(TEST_API_KEY).digest("hex")
  */
 function makeCrawlAdapter(handlers, stateFile) {
   const calls = [];
+  const crawlStateDir = mkdtempSync(join(tmpdir(), "firecrawl-test-crawl-"));
+  crawlAdapterDirs.push(crawlStateDir);
   let pollN = 0;
   const fn = async (url, init) => {
     const u = String(url);
@@ -444,7 +450,7 @@ function makeCrawlAdapter(handlers, stateFile) {
     crawlStateFile: stateFile ?? createInMemoryAsyncJobStateFile(),
     // #154: the crawl-state lock still defaults to ~/.scoutline/crawl
     // even when the state FILE is in-memory — pin the dir too.
-    crawlStateDir: mkdtempSync(join(tmpdir(), "firecrawl-test-crawl-")),
+    crawlStateDir,
   });
   const adapter = descriptor.create({
     env: { FIRECRAWL_API_KEY: TEST_API_KEY, FIRECRAWL_CRAWL_POLL_INTERVAL_MS: "0" },
@@ -1138,36 +1144,38 @@ describe("Firecrawl terminal ownership (#455)", () => {
     });
   }
 
-  it("leaves a contended stale lock for later 404 recovery", async () => {
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+  it(`reclaims a stale lock for persistent ${terminal} without a 404`, async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "fc-stale-terminal-"));
     const state = createInMemoryAsyncJobStateFile();
     let polls = 0, posts = 0;
     const fetch = async (url, init) => {
       const u = String(url);
       if (u.endsWith("/active")) return makeResponse({ json: { success: true, crawls: [] } });
-      if (init?.method === "POST") return makeResponse({ json: { success: true, id: ++posts === 1 ? "owned" : "replacement" } });
-      if (++polls === 2) return makeResponse({ ok: false, status: 404, body: "{}" });
-      if (polls === 3) return makeResponse({ json: { success: true, status: "completed", data: [] } });
+      if (init?.method === "POST") { posts++; return makeResponse({ json: { success: true, id: "owned" } }); }
+      polls++;
       const lock = path.join(dir, `${[...state.store.keys()][0]}.lock`);
       await fs.writeFile(lock, "stale");
       const old = new Date(0);
       await fs.utimes(lock, old, old);
-      return makeResponse({ json: { success: true, status: "completed", data: [] } });
+      return makeResponse({ json: { success: true, status: terminal, data: [] } });
     };
     const adapter = createFirecrawlDescriptor({
       transport: { fetch, env: { FIRECRAWL_TIMEOUT: "5000" } },
       crawlStateFile: state, crawlStateDir: dir,
     }).create({ env: { FIRECRAWL_API_KEY: TEST_API_KEY } });
     try {
-      assert.equal((await adapter.crawl.fetch.invoke({ url: "https://stale.example" })).totalPages, 0);
-      assert.equal(state.store.size, 1);
-      assert.equal((await adapter.crawl.fetch.invoke({ url: "https://stale.example" })).totalPages, 0);
+      if (terminal === "completed") assert.equal((await adapter.crawl.fetch.invoke({ url: "https://stale.example" })).totalPages, 0);
+      else await assert.rejects(() => adapter.crawl.fetch.invoke({ url: "https://stale.example" }),
+        (error) => error instanceof ApiError && error.statusCode === (terminal === "failed" ? 500 : 499));
       assert.equal(state.store.size, 0);
-      assert.equal(posts, 2);
+      assert.equal(posts, 1);
+      assert.equal(polls, 1);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+  }
 
   for (const terminal of ["completed", "failed", "cancelled"]) {
     it(`surfaces unexpected cleanup errors after ${terminal}`, async () => {

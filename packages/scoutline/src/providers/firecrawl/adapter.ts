@@ -1129,7 +1129,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
 
       try {
         // Never wait behind a live creator after earning a terminal outcome.
-        // A later create/recovery can break a stale lock through the normal path.
+        // Reap at most one stale lock and retry immediately without sleeping.
         const removeOwnedState = async (jobId: string): Promise<void> => {
           let entered = false;
           try {
@@ -1143,6 +1143,7 @@ function createFirecrawlCrawlCapability(options: FirecrawlCrawlCapabilityOptions
               setTimeout: transport?.setTimeout,
               timeoutLabel: "Firecrawl crawl",
               noWait: true,
+              reapStaleOnNoWait: true,
             });
           } catch (error) {
             if (!entered && error instanceof LockTimeoutError) return;

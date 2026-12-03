@@ -25,5 +25,14 @@ describe("isCalendarOverflow", () => {
     assert.equal(isCalendarOverflow("0012-02-30"), true);
     // From 32 up a leading number can be neither a month nor a day.
     assert.equal(isCalendarOverflow("0032-2-30"), true);
+    // Lower-case t and z are read by the ISO parser as well.
+    assert.equal(isCalendarOverflow("0012-02-30t00:00:00z"), true);
+    assert.equal(isCalendarOverflow("0012-02-29t00:00:00z"), false);
+  });
+
+  it("surrounding whitespace is not the ISO spelling: the fallback parser reads such a value another way", () => {
+    // Date.parse(" 0012-02-30") is 2 Dec 2030, not a rolled 30 Feb.
+    assert.equal(isCalendarOverflow(" 0012-02-30 "), false);
+    assert.equal(isCalendarOverflow("0012-02-30"), true);
   });
 });

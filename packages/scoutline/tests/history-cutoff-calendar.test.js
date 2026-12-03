@@ -20,6 +20,8 @@
  *     `2026-02-029` is Feb 29 (rejected outside a leap year);
  *   - a signed expanded year is a date too: `+002026-03-02` is kept,
  *     `+002026-02-30` is rejected;
+ *   - lower-case `t` and `z` are the ISO spelling too, so a small year
+ *     written that way is still judged (`0012-02-30t00:00:00z`);
  *   - outside the ISO spelling a year below 32 is left to `Date.parse`:
  *     V8's fallback parser reads `0012-2-30` as 2 Dec 2030, so rejecting
  *     it would be wrong.
@@ -64,6 +66,7 @@ const ACCEPTED = [
   ["2024-02-029", localMidnight(2024, 2, 29)],
   ["+002026-03-02", MAR_2],
   ["+002024-02-29", Date.UTC(2024, 1, 29)],
+  ["2026-03-02t00:00:00z", MAR_2],
   ["0012-2-30", localMidnight(2030, 12, 2)],
 ];
 const REJECTED = [
@@ -76,6 +79,7 @@ const REJECTED = [
   "2026-02-029",
   "2026-002-30",
   "+002026-02-30",
+  "0012-02-30t00:00:00z",
 ];
 
 const COMMANDS = [

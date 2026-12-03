@@ -5657,7 +5657,7 @@ async function handleInvestigate(
   // provider-influencing allow-list only.
   const investigateSaveArgs = {
     ...(deps.provider !== undefined ? { provider: deps.provider } : {}),
-    ...(deps.fallbackEnabled ? {} : { "no-fallback": true }),
+    ...(deps.fallbackEnabled === false ? { "no-fallback": true } : {}),
     ...(sources !== undefined ? { sources } : {}),
     ...(flags["no-cache"] === true ? { "no-cache": true } : {}),
     ...(synthesize ? { synthesize: true } : {}),

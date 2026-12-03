@@ -107,10 +107,17 @@ green offline build fails fast.
 
 `tests/package.test.js` verifies the pack contents, the root export, the
 `mmx-cli@1.0.16` pin, and a generated-tarball install. The install test uses
-`--prefer-offline --ignore-scripts --no-audit --no-fund` so it never contacts
-the npm registry: npm cannot resolve a tarball dependency's tree from cache
-alone (`npm install <tgz> --offline` fails), so `--prefer-offline` serves every
-request from the cache.
+`--prefer-offline --ignore-scripts --no-audit --no-fund`. `--prefer-offline`
+prefers cached metadata and skips staleness checks; it is not `--offline`, so
+whatever the npm cache lacks is still requested from the npm registry. npm
+resolves a tarball's dependency tree from registry packuments (package
+metadata), and `npm ci` puts tarballs in the cache but almost none of those
+packuments, because it resolves from the lockfile. A cold or incomplete cache
+therefore still fetches package metadata from the registry
+(`npm install <tgz> --offline` fails with `ENOTCACHED` while packuments are
+missing). The lookup needs no credentials and calls no Provider. It is separate
+from the opt-in live Provider tests, which call Providers and require explicit
+credentials.
 
 ## MiniMax transport
 

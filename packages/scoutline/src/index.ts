@@ -1110,7 +1110,7 @@ function extractGlobalOptions(args: string[], separatedFormatOptions: ReadonlySe
     if (arg === "--save-force") {
       // A literal false is not consent to overwrite. Equals normalization
       // makes both --save-force=false and --save-force false reach here.
-      if (args[i + 1] === "false") {
+      if (/^false$/i.test(args[i + 1] ?? "")) {
         throw new ValidationError(
           "--save-force does not accept false.",
           "Omit --save-force to preserve an existing export, or use the bare switch to overwrite it.",

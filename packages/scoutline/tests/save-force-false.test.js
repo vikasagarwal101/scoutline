@@ -16,13 +16,17 @@ test("save-force false rejects before dispatch without clobbering; bare and empt
     await writeFile(mock, `import { appendFileSync } from "node:fs";
 globalThis.fetch = async (url) => {
   appendFileSync(process.env.MOCK_CALLS, String(url) + "\\n");
-  if (!String(url).startsWith("https://r.jina.ai/")) throw new Error("Unexpected network request: " + url);
+  if (!String(url).startsWith("https://r.jina.ai/") && !String(url).startsWith("https://s.jina.ai/")) throw new Error("Unexpected network request: " + url);
   return new Response(JSON.stringify({data:{url:"https://example.test/",title:"fixture",content:"synthetic reader content"}}), {status:200, headers:{"content-type":"application/json"}});
 };\n`);
     for (const strict of ["0", "1"]) {
       for (const [name, flags, expected] of [
         ["equals-false", ["--save-force=false"], "VALIDATION_ERROR"],
         ["space-false", ["--save-force", "false"], "VALIDATION_ERROR"],
+        ["equals-False", ["--save-force=False"], "VALIDATION_ERROR"],
+        ["space-False", ["--save-force", "False"], "VALIDATION_ERROR"],
+        ["equals-FALSE", ["--save-force=FALSE"], "VALIDATION_ERROR"],
+        ["space-FALSE", ["--save-force", "FALSE"], "VALIDATION_ERROR"],
         ["no-force", [], "FILE_ERROR"],
         ["bare", ["--save-force"], "success"],
         ["empty-equals", ["--save-force="], "success"],
@@ -56,6 +60,17 @@ globalThis.fetch = async (url) => {
         }
       }
     }
+    // A bare global switch can precede the command's query; "off" is a
+    // legitimate positional, not an attached boolean value.
+    const dir = join(root, "positional-off");
+    await mkdir(dir);
+    const target = join(dir, "export.json");
+    const calls = join(dir, "calls");
+    await writeFile(target, "original bytes");
+    const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, SCOUTLINE_CONFIG_DIR: join(dir, "config"), SCOUTLINE_ARTIFACTS_DIR: join(dir, "artifacts"), MOCK_CALLS: calls, NODE_OPTIONS: `--import=${mock}`, JINA_API_KEY: "synthetic-key" };
+    const result = await exec(process.execPath, [cli, "search", "--save-force", "off", "--provider", "jina", "--no-fallback", "--save", target], { env });
+    assert.match(await readFile(calls, "utf8"), /https:\/\/s\.jina\.ai\/off/);
+    assert.notEqual(await readFile(target, "utf8"), "original bytes", result.stderr);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

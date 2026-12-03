@@ -6,7 +6,8 @@
  * and was silently dropped — the accept-and-drop class, but at the parser
  * layer. Two commands (archive, investigate) guarded locally with
  * per-command rejections; this seam replaces both: `--flag=value` is
- * EQUIVALENT to `--flag value` on every command.
+ * EQUIVALENT to `--flag value` on every command, except that global
+ * `--save-force=0|no|off` is rejected using its original token provenance.
  *
  * `main()` runs this over the full argv BEFORE extractGlobalOptions, the
  * strict-flag gate, and every handler's parse, so all downstream token

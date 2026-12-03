@@ -12,8 +12,10 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const rename = fs.promises.rename;
 fs.promises.rename = async (...args) => {
-  process.send({stage: args[0]});
-  await new Promise(resolve => process.once('message', resolve));
+  if (String(args[1]).endsWith('/response.json')) {
+    process.send({stage: args[0]});
+    await new Promise(resolve => process.once('message', resolve));
+  }
   return rename(...args);
 };
 syncBuiltinESMExports();
@@ -83,6 +85,14 @@ async function runClear(root) {
   return JSON.parse(out);
 }
 
+async function expireWriterLease(dir) {
+  const lock = path.join(dir, 'cache-write.lock');
+  const [owner, ...others] = await fs.readdir(lock);
+  assert.match(owner, /^owner-/);
+  assert.deepEqual(others, []);
+  await fs.utimes(path.join(lock, owner), new Date(0), new Date(0));
+}
+
 test('cache clear removes a dead writer stage without counting it as a completed response', {skip: process.platform !== 'linux'}, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-stage-'));
   const dir = path.join(root, 'cache');
@@ -94,8 +104,7 @@ test('cache clear removes a dead writer stage without counting it as a completed
     child.kill('SIGKILL');
     await waitForExit(child);
     child = undefined;
-    const old = new Date(0);
-    await fs.utimes(path.join(dir, 'cache-write.lock'), old, old);
+    await expireWriterLease(dir);
     await fs.writeFile(path.join(dir, 'completed.json'), '{}');
     const foreign = started.stage.replace(/sc1-([a-f0-9]{32})-/, (_, boot) => `sc1-${boot[0] === '0' ? '1' : '0'}${boot.slice(1)}-`);
     await fs.copyFile(started.stage, foreign);
@@ -125,7 +134,7 @@ test('stale lock recovery retains a suspended writer stage and it publishes inta
     const started = await startWriter(dir);
     child = started.child;
     child.kill('SIGSTOP');
-    await fs.utimes(path.join(dir, 'cache-write.lock'), new Date(0), new Date(0));
+    await expireWriterLease(dir);
     await fs.writeFile(path.join(dir, '.legacy.1.uuid.tmp'), 'legacy');
     const result = await runClear(root);
     assert.equal(result.responsesCleared, 0);
@@ -157,7 +166,7 @@ test('untrusted response root retains a dead stage, and long keys still publish'
     child.kill('SIGKILL');
     await waitForExit(child);
     child = undefined;
-    await fs.utimes(path.join(dir, 'cache-write.lock'), new Date(0), new Date(0));
+    await expireWriterLease(dir);
     await fs.chmod(root, 0o777);
     const result = await runClear(root);
     assert.equal(result.responseStagesPurged, 0);
@@ -192,7 +201,7 @@ test('ancestor replacement cannot redirect cleanup to a different directory', {s
     child.kill('SIGKILL');
     await waitForExit(child);
     child = undefined;
-    await fs.utimes(path.join(dir, 'cache-write.lock'), new Date(0), new Date(0));
+    await expireWriterLease(dir);
     const filename = path.basename(started.stage);
     await fs.mkdir(path.join(replacement, 'store', 'cache'), {recursive:true, mode:0o700});
     const victim = path.join(replacement, 'store', 'cache', filename);

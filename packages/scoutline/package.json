@@ -69,6 +69,7 @@
   "devDependencies": {
     "@types/node": "^26.1.1",
     "mmx-cli": "1.0.16",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "undici": "6.29.1"
   }
 }

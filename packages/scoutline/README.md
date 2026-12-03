@@ -330,7 +330,7 @@ output is byte-identical to previous releases.
 
 ### Saved Artifacts (`--save` + `history`)
 
-Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
+Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). `--save-force` is a bare switch; `false` (in either form) and attached `=0`, `=no`, or `=off` are rejected case-insensitively. Detached `0`, `no`, and `off` remain positional arguments. Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
 
 ### Research Journal (always-on, local-only)
 
@@ -401,6 +401,20 @@ touch. Bringing it under the per-pid contract would hide it from the next
 run and silently break the double-charge guard, so the rejections name the
 store and the remedy (`drop --isolated to keep resume state`) instead of
 running with silently broken state.
+
+Exa research leaves unreadable, malformed, or mismatched resume records in
+place and stops the Exa attempt before sending a new create request. If this
+happens, stop other runs of the same request, restore read access or a known-good
+copy of the matching record, and keep any adjacent Exa recovery receipts.
+Use `--no-fallback` to surface the Exa `API_ERROR` without a request to another
+provider. If the saved state cannot be repaired, keep a backup and use a known
+run ID to retrieve that run from Exa before deciding whether to start fresh.
+Exa's resume-state directory requires a filesystem with hard links and atomic
+rename. If directory sync fails after publication, Exa warns and continues
+with the visible record. A power loss can still lose that record.
+Obsolete receipts can remain until a later admission successfully
+reconciles the same request and credential. Rotating the Exa key changes the
+identity, so runs with the new key leave receipts from the previous key in place.
 
 What isolates: the response cache (`<cache root>/cache/isolated/<pid>/`),
 the tool-discovery cache (`<cache root>/tools/isolated/<pid>/`), and the
@@ -572,17 +586,24 @@ Sub-query planning precedence: explicit pipes (the `--merge` grammar) >
 `--context <path>` (a local notes file — it never leaves the machine,
 only the derived sub-query strings are searched) > deterministic
 templates of the bare question (original, key terms,
-overview/evidence/criticism; deduped, capped at 5). Provider selection
+overview/evidence/criticism; deduped, capped at 5). Search arm selection
 reuses search's fan-out activation tiers verbatim (comma-list/`all`
-fan-out, single pin, `config set fanout true`). Cost is stated in one
-stderr notice before any billable work: N sub-queries × M arms billable
-searches + up to K reads.
+fan-out, single pin, `config set fanout true`). Per-source reads walk
+configured `reader`-capable suppliers in registry order independently of
+the search `--provider` pin and fall back across them on failure by
+default; `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or
+`config.fallbackEnabled: false` restricts each read to the initial
+Reader (preserving same-provider retries) and records failures in
+`coverage.unread` for both plain and `--verify` runs. Cost is stated in
+one stderr notice before any billable work: N sub-queries × M arms
+billable searches + up to K sources (per-source Reader retries and
+fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
 sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`, `--save`,
-`--isolated`. Sources surfaced but unread land in `coverage.unread` with
-a reason code — never silently dropped. On a fan-out, `coverage.arms`
+`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+`--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
+in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned
 before fusion, or `dropped` with a closed reason code — so a dropped arm
 is visible in stdout and the saved pack while `coverage.armsUsed` stays
@@ -867,6 +888,8 @@ scoutline investigate --caller-request-json '{"schemaVersion":1,"operation":"sta
 ```
 
 ## Usage
+
+`read --timeout` and `research --timeout` take positive whole seconds. Research accepts at most 2,147,483 seconds. Jina Reader caps its wire timeout at 180 seconds; Jina, Parallel, and Tavily bound their buffered local deadlines to Node’s timer limit.
 
 The CLI is self-documenting. Use `--help` at any level:
 

@@ -32,11 +32,12 @@
  * no transport: construction is handler-seam wiring, exactly like every
  * other capability, and the dep is injected.
  *
- * Reader supplier selection mirrors handleRead: the FIRST descriptor
- * in registry order whose injected `readerCapabilityFor` resolves a
- * ReaderCapability serves every read (the same first-configured-capable
- * order read uses; cross-provider fallback per failed read is the
- * index.ts handler seam's business, T6). A supplier that rejects a
+ * Reader supplier selection mirrors registry order over configured,
+ * `reader`-capable descriptors whose injected `readerCapabilityFor`
+ * resolves a ReaderCapability (independent of the search `--provider`
+ * pin). Cross-provider fallback per failed read runs across that list
+ * unless disabled by `fallbackEnabled === false` (`--no-fallback`,
+ * `SCOUTLINE_NO_FALLBACK`, or `config.fallbackEnabled: false`). A supplier that rejects a
  * source terminally classifies as `reader-failed:<code>`; a supplier
  * that cannot serve the capability at all classifies as
  * `no-reader-supplier`. Unread rows carry reason codes only
@@ -153,6 +154,11 @@ Provider selection (precedence: explicit flag, then SCOUTLINE_PROVIDER, then zai
 Cost: the run bills N sub-queries × M arms searches + up to K sources
 (per-source reader supplier attempts can bill more than one read) —
 one stderr notice states the exact arithmetic before any billable work.
+Reader reads use configured reader-capable suppliers in registry order
+(independent of --provider) and fall back across them on failure by
+default; --no-fallback, SCOUTLINE_NO_FALLBACK, or config fallbackEnabled
+false keeps only the initial Reader (same-provider retries still apply)
+and records failures in coverage.unread.
 
 Sub-query planning (precedence: pipes > --context > template):
   Pipes   An unescaped \`|\` in the question splits it into explicit
@@ -485,6 +491,15 @@ export interface InvestigateExecutionDependencies {
   readonly env: NodeJS.ProcessEnv;
   /** Whether `fanout` is enabled in the active config. */
   readonly configFanout: boolean;
+  /**
+   * Cross-provider Reader fallback switch (#437). Resolved at the
+   * handler seam (`--no-fallback` > `SCOUTLINE_NO_FALLBACK` >
+   * `config.fallbackEnabled` > `true`). When `false`, each source
+   * stops after the initial configured+capable Reader supplier fails
+   * and lands in `coverage.unread` instead of falling through.
+   * Absent (direct tests) defaults to `true`.
+   */
+  readonly fallbackEnabled?: boolean;
   /** Resolved per-capability routing table. */
   readonly routing?: Readonly<Record<string, readonly ProviderId[]>>;
   /** Shared response cache for search arms AND reads. */
@@ -784,9 +799,13 @@ async function readPool(
 function selectReaderSuppliers(
   deps: InvestigateExecutionDependencies,
 ): readonly ProviderDescriptor[] {
-  return deps.descriptors.filter(
-    (descriptor) => deps.readerCapabilityFor(descriptor) !== undefined,
+  const configuredCapable = deps.descriptors.filter(
+    (descriptor) =>
+      descriptor.capabilities().has("reader") &&
+      descriptor.isConfigured(deps.env, "reader") &&
+      deps.readerCapabilityFor(descriptor) !== undefined,
   );
+  return deps.fallbackEnabled === false ? configuredCapable.slice(0, 1) : configuredCapable;
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,6 +1106,7 @@ export async function investigate(
   const investigateArgs: Readonly<Record<string, unknown>> = {
     ...(options.provider !== undefined ? { provider: options.provider } : {}),
     ...(options.sources !== undefined ? { sources: options.sources } : {}),
+    ...(deps.fallbackEnabled === false ? { "no-fallback": true } : {}),
     ...(noCache ? { "no-cache": true } : {}),
     ...(options.isolated ? { isolated: true } : {}),
   };

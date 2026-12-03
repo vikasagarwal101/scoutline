@@ -60,6 +60,123 @@ describe("opt-in no-wait acquisition", () => {
   });
 });
 
+async function inspectLease(lockPath) {
+  const lock = await fs.stat(lockPath);
+  const entries = lock.isDirectory() ? await fs.readdir(lockPath) : [];
+  if (lock.isDirectory()) assert.equal(entries.length, 1);
+  const marker = entries.length === 1 ? path.join(lockPath, entries[0]) : lockPath;
+  const { dev, ino, mtimeMs } = await fs.stat(marker);
+  return { marker, dev, ino, mtimeMs };
+}
+
+function holdLease(dir, options) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let heartbeat;
+  const done = withAsyncFileLock(dir, "lease", async () => {
+    held.resolve();
+    await release.promise;
+  }, {
+    ...options,
+    // Exercise acquisition's real backoff and manually control holder
+    // heartbeats. The normal cadence is covered by displacementRace.
+    setTimeout(callback, ms) {
+      if (ms === options.staleMs / 2) {
+        heartbeat = callback;
+        return undefined;
+      }
+      return setTimeout(callback, ms);
+    },
+  });
+  done.catch(held.reject);
+  return {
+    held: held.promise,
+    heartbeat: () => heartbeat(),
+    release: () => {
+      release.resolve();
+      return done;
+    },
+  };
+}
+
+describe("lease identity across stale takeover", () => {
+  const options = { timeoutMs: 5000, staleMs: 8000, timeoutLabel: "lease fixture" };
+  const expired = new Date(0);
+
+  it("refreshes its own lease in place and releases it on callback exit", async (t) => {
+    const dir = await mkTmp(t, "owned-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    const holder = holdLease(dir, options);
+    try {
+      await holder.held;
+      const initial = await inspectLease(lockPath);
+      await fs.utimes(initial.marker, expired, expired);
+      await holder.heartbeat();
+      const refreshed = await inspectLease(lockPath);
+      assert.deepEqual(refreshed, { ...initial, mtimeMs: refreshed.mtimeMs });
+      assert.ok(refreshed.mtimeMs > 0);
+    } finally {
+      await holder.release();
+    }
+    await assert.rejects(fs.stat(lockPath), { code: "ENOENT" });
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+
+  it("keeps the successor's lease through the displaced holder's heartbeat and release", async (t) => {
+    const dir = await mkTmp(t, "displaced-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    const previous = holdLease(dir, options);
+    let successor;
+    try {
+      await previous.held;
+      const displaced = await inspectLease(lockPath);
+      await fs.utimes(displaced.marker, expired, expired);
+      successor = holdLease(dir, options);
+      await successor.held;
+      const current = await inspectLease(lockPath);
+      assert.notDeepEqual(
+        [current.marker, current.dev, current.ino],
+        [displaced.marker, displaced.dev, displaced.ino],
+        "takeover must publish a distinct lease",
+      );
+      const knownMtime = new Date(Date.now() - 1000);
+      await fs.utimes(current.marker, knownMtime, knownMtime);
+      const beforeHeartbeat = await inspectLease(lockPath);
+      await previous.heartbeat();
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat,
+        "a displaced heartbeat must leave the successor's lease unchanged");
+      await previous.release();
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat,
+        "the successor's lease must survive the displaced holder's release");
+      await assert.rejects(
+        withAsyncFileLock(dir, "lease", async () => assert.fail("third contender admitted"), {
+          ...options, noWait: true,
+        }),
+        LockTimeoutError,
+      );
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat);
+    } finally {
+      await previous.release();
+      await successor?.release();
+    }
+    assert.equal(await withAsyncFileLock(dir, "lease", async () => "third admitted", options),
+      "third admitted");
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+
+  it("acquires after an empty lock directory is left behind", async (t) => {
+    const dir = await mkTmp(t, "empty-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    await fs.mkdir(lockPath);
+    assert.equal(await withAsyncFileLock(dir, "lease", async () => {
+      const lease = await inspectLease(lockPath);
+      assert.match(path.basename(lease.marker), /^owner-/);
+      return "acquired";
+    }, options), "acquired");
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+});
+
 /** Shared displacement-race body for #46a and #48a: two acquirers, one lock. */
 async function displacementRace(t, lockName, timeoutLabel) {
   const dir = await mkTmp(t, lockName);

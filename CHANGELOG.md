@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Shared filesystem locks now give each acquisition its own lease marker.
+  After stale takeover, a displaced process can no longer refresh the
+  current lease or remove its lock. Run a current version to recover a stale
+  directory lock left behind by an interrupted process. Older versions
+  wait on directory locks and can time out if the holder never releases.
+  An interruption during lock publication may leave an unused hidden
+  staging directory that does not block later acquisitions.
+  SQLite fact-monitor lock paths remain reserved for the monitor, including
+  before its lock database is created.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

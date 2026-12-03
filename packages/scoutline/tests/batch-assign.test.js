@@ -10,7 +10,7 @@ import { ValidationError } from "../dist/lib/errors.js";
  * capability id, pin precedence (per-op > global > distribute), the
  * zero-eligible whole-batch VALIDATION_ERROR, vision per-operation
  * capability grouping, and determinism. Tests import dist/ per
- * AGENTS.md (build before test).
+ * CONTRIBUTING.md (build before test).
  */
 
 const ALL_VISION_CAPS = [

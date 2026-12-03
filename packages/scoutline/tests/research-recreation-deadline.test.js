@@ -1,7 +1,10 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +12,7 @@ import { promisify } from 'node:util';
 import { main } from '../dist/index.js';
 import { createExaDescriptor } from '../dist/providers/exa/adapter.js';
 import { createTavilyDescriptor } from '../dist/providers/tavily/adapter.js';
-import { createInMemoryAsyncJobStateFile, createProductionAsyncJobStateFile } from '../dist/lib/async-job-state.js';
+import { computeAsyncJobStateHash, createInMemoryAsyncJobStateFile, createProductionAsyncJobStateFile } from '../dist/lib/async-job-state.js';
 import { withAsyncFileLock } from '../dist/lib/async-file-lock.js';
 import { hermeticMainDeps } from './helpers/hermetic-main.js';
 const response = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
@@ -224,8 +227,14 @@ function createDeadlineExaDescriptor({ fetch, state, dir, settled }) {
       return { ...adapter, research: { ...adapter.research, run: {
         ...operation,
         async invoke(...args) {
-          try { return await operation.invoke(...args); }
-          finally { settled.resolve(); }
+          try {
+            return await operation.invoke(...args);
+          } catch (error) {
+            settled.resolve(error);
+            throw error;
+          } finally {
+            settled.resolve();
+          }
         },
       } } };
     },
@@ -371,7 +380,7 @@ for (const successorFinished of [false, true]) {
       assert.deepEqual(firstLedger, ['create', 'poll:old', 'create']);
       assert.deepEqual(secondLedger, ['poll:old', 'create', 'poll:successor']);
       assert.deepEqual(await backing.read(hash), successorFinished ? null : successor);
-      assert.equal(readdirSync(dir).some(name => name.includes('.exa-accepted.')), false);
+      assert.equal(readdirSync(dir).some(name => /\.exa-(accepted|intent|retired)\./.test(name)), false);
       finishSuccessor.resolve();
       assert.equal(await bounded(secondRun, 'second command completion'), 0);
     } finally {
@@ -462,9 +471,9 @@ it('Exa retains the old ID when accepted replacement publication fails', async (
     assert.deepEqual(readFileSync(join(dir, `${hash}.json`)), originalBytes);
     const names = readdirSync(dir);
     assert.equal(names.length, 2);
-    const receipt = names.find(name => name.startsWith(`${hash}.exa-accepted.`));
-    assert.ok(receipt);
-    assert.equal(JSON.parse(readFileSync(join(dir, receipt), 'utf8')).requestId, 'replacement');
+    const intent = names.find(name => name.startsWith(`${hash}.exa-intent.`));
+    assert.ok(intent);
+    assert.equal(JSON.parse(readFileSync(join(dir, intent, 'accepted.json'), 'utf8')).requestId, 'replacement');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -511,17 +520,17 @@ it('Exa settles after deadline while the pre-admission 404 lock is still held', 
   }
 });
 
-it('Exa resumes the accepted replacement after the publication lock expires', async () => {
+it('Exa resumes an accepted replacement when the command times out waiting to publish', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'exa-recover-receipt-'));
   const backing = createProductionAsyncJobStateFile(dir, { atomicWrite: true, strictRead: true });
-  const held = deferred(), release = deferred();
+  const held = deferred(), release = deferred(), settled = deferred();
   const ledger = [];
   let hash, holder;
   const state = { ...backing, async write(key, value) {
     hash = key;
     return backing.write(key, value);
   } };
-  const first = createDeadlineExaDescriptor({ state, dir, async fetch(url, { method }) {
+  const first = createDeadlineExaDescriptor({ state, dir, settled, async fetch(url, { method }) {
     if (method === 'GET') {
       ledger.push(`poll:${String(url).split('/').at(-1)}`);
       return response({}, 404);
@@ -545,12 +554,14 @@ it('Exa resumes the accepted replacement after the publication lock expires', as
   } });
   try {
     const errors = [];
-    assert.equal(await dispatchExaRecovery(first, errors, 45), 1);
-    assert.match(errors.join(''), /API_ERROR/);
+    assert.equal(await dispatchExaRecovery(first, errors, 1), 1);
+    assert.match(errors.join(''), /TIMEOUT_ERROR/);
+    const cancellation = await bounded(settled.promise, 'publication wait cancellation while lock remains held');
+    assert.equal(cancellation?.code, 'TIMEOUT_ERROR');
     assert.equal((await backing.read(hash))?.requestId, 'old');
-    const receipt = readdirSync(dir).find(name => name.startsWith(`${hash}.exa-accepted.`));
-    assert.ok(receipt);
-    const receiptPath = join(dir, receipt);
+    const intent = readdirSync(dir).find(name => name.startsWith(`${hash}.exa-intent.`));
+    assert.ok(intent);
+    const receiptPath = join(dir, intent, 'accepted.json');
     const winner = readFileSync(receiptPath);
     assert.equal(JSON.parse(winner).requestId, 'accepted');
     release.resolve();
@@ -593,7 +604,7 @@ it('Exa resumes the accepted replacement after the publication lock expires', as
     assert.equal(readFileSync(blockedReap, 'utf8'), '{}');
     writeFileSync(receiptPath, winner);
 
-    const unowned = [`other.exa-accepted.${'a'.repeat(64)}.json`, `${receipt}.bak`];
+    const unowned = [`other.exa-accepted.${'a'.repeat(64)}.json`, `${intent}.bak`];
     for (const file of unowned) writeFileSync(join(dir, file), 'keep');
     const fixture = fileURLToPath(new URL('./helpers/exa-receipt-restart.mjs', import.meta.url));
     const restart = await promisify(execFile)(process.execPath, [fixture, dir], { timeout: 10000 });
@@ -656,3 +667,137 @@ for (const competingId of [undefined, 'published-first']) {
     }
   });
 }
+
+for (const afterScan of [false, true]) {
+  it(`Exa retains a staged replacement when it arrives ${afterScan ? 'after the terminal scan' : 'before the terminal scan'}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'exa-terminal-predecessor-'));
+    const backing = createProductionAsyncJobStateFile(dir, { atomicWrite: true, strictRead: true });
+    const oldPolling = deferred(), oldTerminal = deferred(), owned = deferred(), finishCleanup = deferred();
+    const replacePosted = deferred(), acceptReplacement = deferred(), settled = deferred();
+    const replacementPolling = deferred(), finishPolling = deferred();
+    const ledger = [], errors = [];
+    let terminal = false;
+    const rmdir = fsPromises.rmdir;
+    if (afterScan) {
+      fsPromises.rmdir = async (file, ...args) => {
+        if (String(file).includes('.exa-intent.')) {
+          owned.resolve();
+          await finishCleanup.promise;
+        }
+        return rmdir(file, ...args);
+      };
+      syncBuiltinESMExports();
+    }
+    const terminalState = {
+      ...backing,
+      async read(key) {
+        const current = await backing.read(key);
+        if (!afterScan && terminal && current?.requestId === 'old') {
+          owned.resolve();
+          await finishCleanup.promise;
+        }
+        return current;
+      },
+    };
+    const predecessor = createDeadlineExaDescriptor({ state: terminalState, dir, async fetch(url, { method }) {
+      if (method === 'POST') {
+        ledger.push('POST old');
+        return response({ id: 'old', status: 'queued' }, 201);
+      }
+      ledger.push(`first GET ${String(url).split('/').at(-1)}`);
+      oldPolling.resolve();
+      await oldTerminal.promise;
+      terminal = true;
+      return response({ status: 'completed', output: { text: 'old done' } });
+    } });
+    const recovery = createDeadlineExaDescriptor({ state: backing, dir, settled, async fetch(url, { method }) {
+      if (method === 'POST') {
+        ledger.push('POST accepted');
+        replacePosted.resolve();
+        await acceptReplacement.promise;
+        return response({ id: 'accepted', status: 'queued' }, 201);
+      }
+      const id = String(url).split('/').at(-1);
+      ledger.push(`second GET ${id}`);
+      if (id === 'old') return response({}, 404);
+      replacementPolling.resolve();
+      await finishPolling.promise;
+      return response({ status: 'running' });
+    } });
+    const oldRun = dispatchExaRecovery(predecessor, [], 10);
+    let recoveryRun;
+    try {
+      await bounded(oldPolling.promise, 'old poll');
+      recoveryRun = dispatchExaRecovery(recovery, errors, 1);
+      await bounded(replacePosted.promise, 'replacement POST');
+      oldTerminal.resolve();
+      await bounded(owned.promise, 'terminal ownership lock');
+      acceptReplacement.resolve();
+      for (let attempt = 0; ; attempt++) {
+        const staged = readdirSync(dir, { recursive: true }).some(name =>
+          (name.includes('exa-accepted') && name.endsWith('.json')) ||
+          name.split(/[\\/]/).at(-1) === 'accepted.json');
+        if (staged) break;
+        assert.ok(attempt < 100, 'the accepted receipt was staged under terminal contention');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      finishCleanup.resolve();
+      assert.equal(await bounded(oldRun, 'terminal predecessor result'), 0);
+      await bounded(replacementPolling.promise, 'accepted poll');
+      assert.equal(await bounded(recoveryRun, 'replacement deadline'), 1);
+      assert.match(errors.join(''), /TIMEOUT_ERROR/);
+      finishPolling.resolve();
+      await bounded(settled.promise, 'recovery settlement');
+
+      const fixture = fileURLToPath(new URL('./helpers/exa-receipt-restart.mjs', import.meta.url));
+      const restart = await promisify(execFile)(process.execPath, [fixture, dir], { timeout: 10000 });
+      const output = JSON.parse(restart.stdout);
+      assert.deepEqual(ledger, ['POST old', 'first GET old', 'second GET old', 'POST accepted', 'second GET accepted']);
+      assert.deepEqual(output.ledger, ['GET:accepted']);
+      assert.equal(output.status, 0, output.errors.join(''));
+    } finally {
+      oldTerminal.resolve();
+      finishCleanup.resolve();
+      acceptReplacement.resolve();
+      finishPolling.resolve();
+      try {
+        await bounded(oldRun, 'terminal cleanup settlement');
+        if (recoveryRun) await bounded(settled.promise, 'recovery cleanup');
+      } finally {
+        if (afterScan) {
+          fsPromises.rmdir = rmdir;
+          syncBuiltinESMExports();
+        }
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+}
+
+it('Exa resumes a legacy flat receipt in a fresh process', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'exa-legacy-receipt-'));
+  const backing = createProductionAsyncJobStateFile(dir);
+  const descriptor = createDeadlineExaDescriptor({ state: backing, dir });
+  const run = descriptor.create({ env: { EXA_API_KEY: 'fake-exa' } }).research.run;
+  const identity = run.cacheIdentity({ query: 'interrupted 404' });
+  const hash = computeAsyncJobStateHash({
+    provider: identity.provider,
+    capability: identity.capability,
+    credentialFingerprint: identity.credentialFingerprint,
+    request: identity.request,
+  });
+  const old = { identityHash: hash, requestId: 'old', createdAt: new Date().toISOString(), status: 'pending' };
+  const generation = createHash('sha256').update(JSON.stringify([old.requestId, old.createdAt])).digest('hex');
+  try {
+    await backing.write(hash, old);
+    await backing.write(`${hash}.exa-accepted.${generation}`, { ...old, requestId: 'accepted' });
+    const fixture = fileURLToPath(new URL('./helpers/exa-receipt-restart.mjs', import.meta.url));
+    const restart = await promisify(execFile)(process.execPath, [fixture, dir], { timeout: 10000 });
+    const output = JSON.parse(restart.stdout);
+    assert.equal(output.status, 0, output.errors.join(''));
+    assert.deepEqual(output.ledger, ['GET:accepted']);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

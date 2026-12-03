@@ -32,7 +32,8 @@
  */
 
 import crypto from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rmdir } from "node:fs/promises";
+import { join } from "node:path";
 
 import type {
   ProviderAdapter,
@@ -79,6 +80,7 @@ import {
   type AsyncFileLockOptions,
 } from "../../lib/async-file-lock.js";
 import { asyncJobStateDir } from "../../lib/cache.js";
+import { assertTestSafeWrite } from "../../lib/test-isolation.js";
 import type { CacheIdentity } from "../../lib/execution.js";
 import type { DiagnosticsCapability } from "../../capabilities/diagnostics.js";
 import {
@@ -954,49 +956,156 @@ function createExaResearchReceipts(
   identityHash: string,
   onDirectorySyncFailure: () => void,
 ) {
-  const receipts = createExaResearchStateFile(stateDir, onDirectorySyncFailure);
-  const prefix = `${identityHash}.exa-accepted.`;
-  const ownedName = new RegExp(`^${identityHash}\\.exa-accepted\\.[a-f0-9]{64}\\.json$`);
-  const receiptKey = (predecessor: AsyncJobState): string => {
-    const generation = crypto.createHash("sha256")
-      .update(JSON.stringify([predecessor.requestId, predecessor.createdAt]))
+  // Keep flat receipts readable from earlier installations. New writers
+  // publish into an existing intent and never reopen a retired one.
+  const legacy = createExaResearchStateFile(stateDir, onDirectorySyncFailure);
+  const owned = new RegExp(`^${identityHash}\\.exa-(intent|retired)\\.([a-f0-9]{64})$`);
+  const ownedLegacy = new RegExp(`^${identityHash}\\.exa-accepted\\.([a-f0-9]{64})\\.json$`);
+  const generation = (state: AsyncJobState): string =>
+    crypto.createHash("sha256")
+      .update(JSON.stringify([state.requestId, state.createdAt]))
       .digest("hex");
-    return prefix + generation;
-  };
+  const intentPath = (key: string) => join(stateDir, `${identityHash}.exa-intent.${key}`);
+  const retiredPath = (key: string) => join(stateDir, `${identityHash}.exa-retired.${key}`);
+  const legacyKey = (key: string) => `${identityHash}.exa-accepted.${key}`;
+  const intentFile = (dir: string) => createProductionAsyncJobStateFile(dir, {
+    atomicWrite: { stagingDir: stateDir },
+    strictRead: true,
+    onDirectorySyncFailure,
+  });
+
+  const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
+  async function hasOwnedDirectory(path: string): Promise<boolean> {
+    try {
+      if (!(await lstat(path)).isDirectory()) {
+        throw new Error("Invalid Exa research intent directory");
+      }
+      return true;
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return false;
+      throw error;
+    }
+  }
+
+  async function closeEmptyIntent(key: string): Promise<boolean> {
+    try {
+      await rmdir(intentPath(key));
+      return true;
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return true;
+      if (codeOf(error) === "ENOTEMPTY" || codeOf(error) === "EEXIST") return false;
+      throw error;
+    }
+  }
+  async function discardRetired(key: string): Promise<void> {
+    const path = retiredPath(key);
+    if (!(await hasOwnedDirectory(path))) return;
+    await intentFile(path).remove("accepted");
+    await rmdir(path).catch((error: unknown) => {
+      if (codeOf(error) !== "ENOENT") throw error;
+    });
+  }
+  async function retireObsolete(key: string): Promise<void> {
+    // Once renamed, the directory can no longer receive a link from an
+    // admitted writer. Cleanup removes only the known receipt and directory.
+    try {
+      if (await hasOwnedDirectory(intentPath(key))) {
+        await rename(intentPath(key), retiredPath(key));
+      }
+    } catch (error) {
+      if (codeOf(error) !== "ENOENT") throw error;
+    }
+    await discardRetired(key);
+  }
+
+  async function readAccepted(key: string): Promise<AsyncJobState | null> {
+    const prior = await legacy.read(legacyKey(key));
+    const path = intentPath(key);
+    const accepted = (await hasOwnedDirectory(path)) ? await intentFile(path).read("accepted") : null;
+    if ([prior, accepted].some((state) => state && state.identityHash !== identityHash)) {
+      throw new Error("Exa research receipt belongs to a different request");
+    }
+    return prior ?? accepted;
+  }
+  async function promote(
+    key: string,
+    accepted: AsyncJobState,
+    stateFile: ReplaceableAsyncJobStateFile,
+  ): Promise<void> {
+    await stateFile.replace(identityHash, accepted);
+    await legacy.remove(legacyKey(key));
+    await retireObsolete(key);
+  }
 
   return {
-    async stage(predecessor: AsyncJobState, accepted: AsyncJobState): Promise<void> {
+    async prepare(predecessor: AsyncJobState): Promise<void> {
+      const path = intentPath(generation(predecessor));
       try {
-        await receipts.write(receiptKey(predecessor), accepted);
+        await mkdir(path, { mode: 0o700 });
       } catch (error) {
-        // The first accepted response recorded for this generation wins.
-        if (!isEexistError(error)) throw error;
+        if (!isEexistError(error) || !(await hasOwnedDirectory(path))) throw error;
       }
     },
 
-    // The caller holds the identity lock for both reconciliation and the
-    // canonical read. A late writer may leave an obsolete receipt after
-    // this sweep; the next admission for the identity reaps it.
+    async stage(predecessor: AsyncJobState, accepted: AsyncJobState): Promise<void> {
+      const path = intentPath(generation(predecessor));
+      try {
+        await intentFile(path).write("accepted", accepted);
+      } catch (error) {
+        // Another accepted response won the receipt, or terminal cleanup
+        // retired the empty intent before this writer could link into it.
+        if (isEexistError(error)) return;
+        if (codeOf(error) === "ENOENT" && (error as NodeJS.ErrnoException).syscall === "link") {
+          if (!(await hasOwnedDirectory(path))) {
+            await lstat(stateDir);
+            return;
+          }
+        }
+        throw error;
+      }
+    },
+
+    // Both reconciliation and terminal retirement run under the identity lock.
     async reconcile(
       current: AsyncJobState | null,
       stateFile: ReplaceableAsyncJobStateFile,
     ): Promise<AsyncJobState | null> {
-      const currentKey = current ? receiptKey(current) : undefined;
-      const accepted = currentKey ? await receipts.read(currentKey) : null;
-      if (accepted && accepted.identityHash !== identityHash) {
-        throw new Error("Exa research receipt belongs to a different request");
-      }
+      assertTestSafeWrite(stateDir, "Exa research receipts");
+      const currentKey = current ? generation(current) : undefined;
+      const accepted = currentKey ? await readAccepted(currentKey) : null;
 
-      for (const file of await readdir(stateDir)) {
-        if (!ownedName.test(file)) continue;
-        const key = file.slice(0, -".json".length);
-        if (key !== currentKey) await receipts.remove(key);
+      for (const name of await readdir(stateDir)) {
+        const obsoleteLegacy = ownedLegacy.exec(name)?.[1];
+        if (obsoleteLegacy && obsoleteLegacy !== currentKey) {
+          await legacy.remove(legacyKey(obsoleteLegacy));
+        }
+        const matching = owned.exec(name);
+        const key = matching?.[2];
+        if (key && matching?.[1] === "retired") await discardRetired(key);
+        if (key && matching?.[1] === "intent" && key !== currentKey) {
+          await retireObsolete(key);
+        }
       }
       if (!currentKey || !accepted) return current;
-
-      await stateFile.replace(identityHash, accepted);
-      await receipts.remove(currentKey);
+      await promote(currentKey, accepted, stateFile);
       return accepted;
+    },
+
+    async finish(predecessor: AsyncJobState, stateFile: ReplaceableAsyncJobStateFile): Promise<void> {
+      assertTestSafeWrite(stateDir, "Exa research terminal cleanup");
+      const key = generation(predecessor);
+      try {
+        await lstat(join(stateDir, `${legacyKey(key)}.json`));
+        return;
+      } catch (error) {
+        if (codeOf(error) !== "ENOENT") throw error;
+      }
+      // rmdir and the writer's exclusive link decide which operation wins.
+      // If a receipt is present, preserve its predecessor so admission can
+      // publish it. Terminal cleanup can still return the earned result.
+      if (await closeEmptyIntent(key)) {
+        await stateFile.remove(identityHash);
+      }
     },
   };
 }
@@ -1088,8 +1197,9 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
         const removeOwnedState = async (id: string): Promise<void> => {
           try {
             await withStateLock(async () => {
-              if ((await readState())?.requestId === id) {
-                await researchStateFile.remove(identityHash);
+              const current = await readState();
+              if (current?.requestId === id) {
+                await receipts.finish(current, researchStateFile);
               }
             }, { noWait: true });
           } catch (error) {
@@ -1099,12 +1209,20 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           }
         };
 
-        const getOrCreate = async (staleId?: string): Promise<string> => {
-          const current = await withStateLock(reconcile, { signal }).catch((error: unknown) => {
+        const withAttemptLock = <T>(fn: () => Promise<T>): Promise<T> =>
+          withStateLock(fn, { signal }).catch((error: unknown) => {
             if (error instanceof LockTimeoutError && signal?.aborted) {
               throw new TimeoutError(0, "Research polling aborted");
             }
             throw error;
+          });
+        const getOrCreate = async (staleId?: string): Promise<string> => {
+          const current = await withAttemptLock(async () => {
+            const state = await reconcile();
+            if (state && state.requestId === staleId && !signal?.aborted) {
+              await receipts.prepare(state);
+            }
+            return state;
           });
           if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
           if (current && current.requestId !== staleId) return current.requestId;
@@ -1114,7 +1232,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             // Stage the accepted ID without waiting for the publication
             // lock. If that wait expires, a later admission can publish it.
             await receipts.stage(current, created);
-            const latest = await withStateLock(reconcile);
+            const latest = await withAttemptLock(reconcile);
             return latest?.requestId ?? created.requestId;
           }
 

@@ -332,6 +332,36 @@ output is byte-identical to previous releases.
 
 Any provider-backed command (`search`, `read`, `crawl`, `map`, `research`, `repo`, `vision`, `science`, `investigate`) accepts `--save [<path>]`: after a successful run it writes a durable **clean report** — content plus a request id, nothing else — while stdout stays byte-identical. The master copy always lands in the artifact store (`~/.scoutline/artifacts/`, override `SCOUTLINE_ARTIFACTS_DIR`); `--save <path>` additionally writes an export copy (refused on an existing target unless `--save-force`). Reports are redacted through the same seam as stdout and never touched by `cache clear` or TTLs. `scoutline history list/show/stats` is the credential-free, fail-open inventory over the store's `index.json` metadata log, joined to reports by request id.
 
+### Exa research recovery
+
+Exa research leaves unreadable, malformed, or mismatched resume records in
+place and stops the Exa attempt before sending a new create request. If this
+happens, stop other runs of the same request, restore read access or a known-good
+copy of the matching record, and keep any adjacent Exa recovery receipts.
+Use `--no-fallback` to surface the Exa `API_ERROR` without a request to another
+provider. If the saved state cannot be repaired, keep a backup and use a known
+run ID to retrieve that run from Exa before deciding whether to start fresh.
+Exa's resume-state directory requires a filesystem with hard links and atomic
+rename. Exa cannot save an accepted ID if publication fails before it becomes
+visible, for example on an unsupported filesystem or if the process exits
+before recording the response. If directory sync fails after publication,
+Exa warns and continues
+with the visible record. A power loss can still lose that record.
+Obsolete receipts can remain until a later admission successfully
+reconciles the same request and credential. Rotating the Exa key changes the
+identity, so runs with the new key leave receipts from the previous key in place.
+
+A replacement admitted during 404 recovery can publish only into the exact
+predecessor's active intent. If terminal cleanup retires that intent before the
+accepted ID is recorded, that late response may be polled by its original
+invocation but is not saved for resume. Existing flat receipts remain readable
+when their predecessor is still saved. Older concurrent writers using the flat
+receipt format do not participate in the intent retirement protocol.
+
+A crash can leave a staging file behind. Staging files are ignored during
+recovery. The runner does not sweep them by suffix because another live process
+can still be writing one.
+
 ### Research Journal (always-on, local-only)
 
 Every `search`, `read`, and `research` call — batch-driven ops included —
@@ -401,20 +431,6 @@ touch. Bringing it under the per-pid contract would hide it from the next
 run and silently break the double-charge guard, so the rejections name the
 store and the remedy (`drop --isolated to keep resume state`) instead of
 running with silently broken state.
-
-Exa research leaves unreadable, malformed, or mismatched resume records in
-place and stops the Exa attempt before sending a new create request. If this
-happens, stop other runs of the same request, restore read access or a known-good
-copy of the matching record, and keep any adjacent Exa recovery receipts.
-Use `--no-fallback` to surface the Exa `API_ERROR` without a request to another
-provider. If the saved state cannot be repaired, keep a backup and use a known
-run ID to retrieve that run from Exa before deciding whether to start fresh.
-Exa's resume-state directory requires a filesystem with hard links and atomic
-rename. If directory sync fails after publication, Exa warns and continues
-with the visible record. A power loss can still lose that record.
-Obsolete receipts can remain until a later admission successfully
-reconciles the same request and credential. Rotating the Exa key changes the
-identity, so runs with the new key leave receipts from the previous key in place.
 
 What isolates: the response cache (`<cache root>/cache/isolated/<pid>/`),
 the tool-discovery cache (`<cache root>/tools/isolated/<pid>/`), and the

@@ -420,6 +420,25 @@ async function readRepoFiles(repoDir) {
   };
 }
 
+// `tag -l` and `tag --points-at` are reads; any other `git tag` creates one.
+function createsTag(call) {
+  return (
+    call.cmd === "git" &&
+    call.args.includes("tag") &&
+    !call.args.includes("-l") &&
+    !call.args.includes("--points-at")
+  );
+}
+
+function assertNoShip(calls) {
+  assert.ok(!calls.some((c) => c.cmd === "gh"), "no GitHub release may run");
+  assert.ok(!calls.some(createsTag), "no release tag may be created");
+  assert.ok(
+    !calls.some((c) => c.cmd === "git" && c.args.some((a) => ["commit", "push"].includes(a))),
+    "no commit or push may run",
+  );
+}
+
 function assertNoMutationOrSideEffects(before, after, calls) {
   assert.deepEqual(after, before, "CHANGELOG/package files must stay untouched");
   const forbidden = calls.filter(
@@ -429,10 +448,7 @@ function assertNoMutationOrSideEffects(before, after, calls) {
       c.cmd === "npm" ||
       (c.cmd === "git" &&
         (c.args.some((a) => ["add", "commit", "push", "checkout"].includes(a)) ||
-          // `tag -l` and `tag --points-at` are reads; any other `tag` creates one.
-          (c.args.includes("tag") &&
-            !c.args.includes("-l") &&
-            !c.args.includes("--points-at")))),
+          createsTag(c))),
   );
   assert.deepEqual(forbidden, [], "no mutation, tag, checkout, push, or publish commands may run");
 }
@@ -1376,8 +1392,7 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         "the caller-owned notes file must survive a failed release",
       );
       assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), [], "snapshot must be removed");
-      const calls = await readCalls(fx.logPath);
-      assert.ok(!calls.some((c) => c.cmd === "gh"), "no GitHub release on gate failure");
+      assertNoShip(await readCalls(fx.logPath));
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }
@@ -1599,12 +1614,7 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         [],
         "the driver's mktemp file must be removed even when a gate fails",
       );
-      const calls = await readCalls(fx.logPath);
-      assert.ok(!calls.some((c) => c.cmd === "gh"), "no GitHub release on gate failure");
-      assert.ok(
-        !calls.some((c) => c.cmd === "git" && c.args.some((a) => ["commit", "push"].includes(a))),
-        "no commit or push on gate failure",
-      );
+      assertNoShip(await readCalls(fx.logPath));
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }

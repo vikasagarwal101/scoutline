@@ -35,6 +35,13 @@ import {
   TOOL_CACHE_VERSION,
 } from "../dist/lib/tool-cache.js";
 import { isCacheEnabled, getCacheTtlMs } from "../dist/lib/cache.js";
+import {
+  buildMcpCallTemplate,
+  buildMcpRegistration,
+  resolveVisionMcpConfig,
+} from "../dist/lib/mcp-config.js";
+import { ZaiMcpClient } from "../dist/lib/mcp-client.js";
+import { FakeUtcpClient } from "./helpers/fake-utcp-client.js";
 
 // All env vars the tool-cache module reads at call time. Saved and
 // restored around the suite so each test sees a deterministic
@@ -151,6 +158,66 @@ describe("tool-cache: key construction", () => {
     const a = baseConfig({ enableVision: false });
     const b = baseConfig({ enableVision: true });
     assert.notStrictEqual(buildToolCacheKey(a), buildToolCacheKey(b));
+  });
+
+  it("distinct vision command, args, cwd, and baseCwd produce distinct keys (#465)", () => {
+    const profileA = {
+      command: "/usr/bin/node",
+      args: ["alpha.mjs", "--flag"],
+      cwd: "/tmp/vision-a",
+    };
+    const baseA = baseConfig({ enableVision: true, vision: profileA });
+    assert.strictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, args: [...profileA.args] } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, command: "/usr/bin/vision-b" } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, args: ["beta.mjs", "--flag"] } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, args: ["--flag", "alpha.mjs"] } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, cwd: "/tmp/vision-b" } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseA),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { ...profileA, cwd: "/tmp/vision-a/link/.." } })),
+    );
+    assert.notStrictEqual(
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { command: "node", args: ["./v.mjs"], cwd: "./sub", baseCwd: "/tmp/a" } })),
+      buildToolCacheKey(baseConfig({ enableVision: true, vision: { command: "node", args: ["./v.mjs"], cwd: "./sub", baseCwd: "/tmp/b" } })),
+    );
+  });
+
+  it("enableVision=false ignores attached vision profile and preserves legacy no-vision key", () => {
+    const legacyNoVision = baseConfig({ enableVision: false });
+    const withProfileA = baseConfig({
+      enableVision: false,
+      vision: { command: "node", args: ["a.mjs"], cwd: "/tmp/a" },
+    });
+    const withProfileB = baseConfig({
+      enableVision: false,
+      vision: { command: "other", args: ["b.mjs"], cwd: "/tmp/b" },
+    });
+    assert.strictEqual(buildToolCacheKey(withProfileA), buildToolCacheKey(legacyNoVision));
+    assert.strictEqual(buildToolCacheKey(withProfileB), buildToolCacheKey(legacyNoVision));
+  });
+
+  it("enableVision=true with vision profile differs from legacy un-profiled enabled key", () => {
+    const legacyEnabled = baseConfig({ enableVision: true });
+    const profiled = baseConfig({
+      enableVision: true,
+      vision: { command: "npx", args: ["-y", "@z_ai/mcp-server@latest"], cwd: "/tmp/work" },
+    });
+    assert.notStrictEqual(buildToolCacheKey(profiled), buildToolCacheKey(legacyEnabled));
   });
 
   it("buildToolCachePath lands under the tools/ subdirectory", async () => {
@@ -625,6 +692,237 @@ describe("tool-cache: audit 2026-08 #45 (legacy v1 envelope deletion)", () => {
         fsSync.existsSync(filePath),
         "v2 envelope must remain on disk after a successful read",
       );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+});
+
+describe("tool-cache: vision config resolution & ZaiMcpClient binding (#465)", () => {
+  it("preserves raw Z_AI_VISION_MCP_CWD (symlinks/..) in template and disambiguates relative cwd via cacheCwdBase", () => {
+    const rawSymlinkDotDot = "/tmp/symlink-root/nested/..";
+    const env = {
+      Z_AI_API_KEY: "RAW_TEST_SECRET_DO_NOT_LEAK_12345",
+      Z_AI_VISION_MCP_COMMAND: "node",
+      Z_AI_VISION_MCP_ARGS: '["./vision.mjs"]',
+      Z_AI_VISION_MCP_CWD: rawSymlinkDotDot,
+    };
+    const template = buildMcpCallTemplate({ env });
+    assert.strictEqual(template.config.mcpServers.vision.cwd, rawSymlinkDotDot);
+
+    const relativeReg = buildMcpRegistration({
+      env: { ...env, Z_AI_VISION_MCP_CWD: "./rel-dir/.." },
+    });
+    assert.strictEqual(relativeReg.template.config.mcpServers.vision.cwd, "./rel-dir/..");
+    assert.strictEqual(relativeReg.toolCacheConfig.vision?.cwd, "./rel-dir/..");
+    assert.strictEqual(relativeReg.toolCacheConfig.vision?.baseCwd, process.cwd());
+  });
+
+  it("uses supplied options.env without leaking ambient Z_AI_VISION_MCP* settings", () => {
+    const saved = {
+      Z_AI_VISION_MCP: process.env.Z_AI_VISION_MCP,
+      Z_AI_VISION_MCP_COMMAND: process.env.Z_AI_VISION_MCP_COMMAND,
+      Z_AI_VISION_MCP_ARGS: process.env.Z_AI_VISION_MCP_ARGS,
+      Z_AI_VISION_MCP_CWD: process.env.Z_AI_VISION_MCP_CWD,
+    };
+    process.env.Z_AI_VISION_MCP = "0";
+    process.env.Z_AI_VISION_MCP_COMMAND = "ambient-evil-cmd";
+    process.env.Z_AI_VISION_MCP_ARGS = '["ambient-arg"]';
+    process.env.Z_AI_VISION_MCP_CWD = "/tmp/ambient-cwd";
+    try {
+      const suppliedEnv = { Z_AI_API_KEY: "RAW_TEST_SECRET_DO_NOT_LEAK_12345" };
+      const resolved = resolveVisionMcpConfig({ env: suppliedEnv });
+      assert.strictEqual(resolved.enabled, true);
+      assert.strictEqual(resolved.server.command, "npx");
+      assert.deepStrictEqual(resolved.server.args, ["-y", "@z_ai/mcp-server@latest"]);
+      assert.strictEqual(resolved.server.cwd, process.cwd());
+
+      const reg = buildMcpRegistration({ env: suppliedEnv });
+      assert.strictEqual(reg.toolCacheConfig.enableVision, true);
+      assert.strictEqual(reg.toolCacheConfig.vision?.command, "npx");
+      assert.deepStrictEqual(reg.toolCacheConfig.vision?.args, ["-y", "@z_ai/mcp-server@latest"]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("binds cache publication to registered profile across live client refresh and env mutation", async () => {
+    clearCacheEnv();
+    const dir = await redirectCacheRoot();
+    try {
+      const env = {
+        Z_AI_API_KEY: "RAW_TEST_SECRET_DO_NOT_LEAK_12345",
+        SCOUTLINE_CACHE_DIR: dir,
+        Z_AI_VISION_MCP_COMMAND: "node",
+        Z_AI_VISION_MCP_ARGS: '["alpha.mjs"]',
+        Z_AI_VISION_MCP_CWD: dir,
+      };
+      const alphaReg = buildMcpRegistration({ env }).toolCacheConfig;
+      const betaReg = buildMcpRegistration({
+        env: { ...env, Z_AI_VISION_MCP_ARGS: '["beta.mjs"]' },
+      }).toolCacheConfig;
+
+      let getToolsCall = 0;
+      const fake = {
+        async registerManual() {
+          return { success: true, errors: [] };
+        },
+        async getTools() {
+          getToolsCall += 1;
+          return [
+            {
+              name: `scoutline_zai.vision.alpha_v${getToolsCall}`,
+              description: "alpha",
+              inputs: { type: "object" },
+            },
+          ];
+        },
+        async callTool() {
+          return {};
+        },
+        async close() {},
+      };
+
+      const client = new ZaiMcpClient({ utcpFactory: async () => fake, env });
+      try {
+        const first = await client.listTools();
+        assert.deepStrictEqual(first.map((t) => t.name), ["scoutline.zai.vision.alpha_v1"]);
+
+        // Mutate env after the live client has already registered alpha.
+        env.Z_AI_VISION_MCP_ARGS = '["beta.mjs"]';
+
+        // Refresh must publish alpha_v2 under the registered alpha profile, never beta.
+        const refreshed = await client.listTools(true);
+        assert.deepStrictEqual(refreshed.map((t) => t.name), ["scoutline.zai.vision.alpha_v2"]);
+
+        const alphaCached = await readToolCache(alphaReg, env);
+        assert.ok(alphaCached, "refreshed catalog must update the registered alpha cache entry");
+        assert.strictEqual(alphaCached[0].name, "scoutline_zai.vision.alpha_v2");
+
+        const betaCached = await readToolCache(betaReg, env);
+        assert.strictEqual(betaCached, null, "mutated beta profile must not be poisoned by live alpha client");
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it("misses legacy un-profiled enabled cache entries and reuses legacy no-vision entries", async () => {
+    clearCacheEnv();
+    const dir = await redirectCacheRoot();
+    try {
+      const envAlpha = {
+        Z_AI_API_KEY: "RAW_TEST_SECRET_DO_NOT_LEAK_12345",
+        SCOUTLINE_CACHE_DIR: dir,
+        Z_AI_VISION_MCP_COMMAND: "node",
+        Z_AI_VISION_MCP_ARGS: '["alpha.mjs"]',
+        Z_AI_VISION_MCP_CWD: dir,
+      };
+      // Seed legacy pre-fix enabled-vision entry (without vision profile).
+      const legacyEnabledConfig = baseConfig({ enableVision: true });
+      await writeToolCache(
+        legacyEnabledConfig,
+        [{ name: "scoutline_zai.vision.legacy_stale", description: "stale", inputs: { type: "object" } }],
+        undefined,
+        envAlpha,
+      );
+
+      const fakeEnabled = new FakeUtcpClient({
+        discoveredTools: [
+          { name: "scoutline_zai.vision.fresh_alpha", description: "fresh", inputs: { type: "object" } },
+        ],
+      });
+      const enabledClient = new ZaiMcpClient({ utcpFactory: async () => fakeEnabled, env: envAlpha });
+      try {
+        const tools = await enabledClient.listTools();
+        assert.strictEqual(fakeEnabled.getToolsCalls, 1, "legacy un-profiled enabled entry must miss");
+        assert.deepStrictEqual(tools.map((t) => t.name), ["scoutline.zai.vision.fresh_alpha"]);
+      } finally {
+        await enabledClient.close();
+      }
+
+      // Seed legacy no-vision entry and verify warm reuse despite vision profile env vars.
+      const legacyNoVisionConfig = baseConfig({ enableVision: false });
+      await writeToolCache(
+        legacyNoVisionConfig,
+        [{ name: "scoutline_zai.search.cached_http", description: "http", inputs: { type: "object" } }],
+        undefined,
+        envAlpha,
+      );
+      const fakeDisabled = new FakeUtcpClient({
+        discoveredTools: [
+          { name: "scoutline_zai.search.should_not_discover", description: "miss", inputs: { type: "object" } },
+        ],
+      });
+      const disabledClient = new ZaiMcpClient({
+        utcpFactory: async () => fakeDisabled,
+        enableVision: false,
+        env: envAlpha,
+      });
+      try {
+        const tools = await disabledClient.listTools();
+        assert.strictEqual(fakeDisabled.getToolsCalls, 0, "no-vision entry must stay warm across vision profile settings");
+        assert.deepStrictEqual(tools.map((t) => t.name), ["scoutline.zai.search.cached_http"]);
+      } finally {
+        await disabledClient.close();
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it("writes only envelope metadata and redacts configured secrets embedded in tool metadata/args", async () => {
+    clearCacheEnv();
+    const dir = await redirectCacheRoot();
+    try {
+      const fileOnlyKey = "FILE_ONLY_ZAI_SECRET_888";
+      const env = {
+        Z_AI_API_KEY: fileOnlyKey,
+        SCOUTLINE_CACHE_DIR: dir,
+        Z_AI_VISION_MCP_COMMAND: "/custom/vision/bin",
+        Z_AI_VISION_MCP_ARGS: JSON.stringify(["--token-marker", fileOnlyKey]),
+        Z_AI_VISION_MCP_CWD: "/custom/vision/cwd",
+      };
+      const fake = new FakeUtcpClient({
+        discoveredTools: [
+          {
+            name: "scoutline_zai.vision.analyze",
+            description: `uses key ${fileOnlyKey}`,
+            inputs: { type: "object" },
+            tool_call_template: {
+              config: {
+                mcpServers: {
+                  vision: {
+                    command: "/custom/vision/bin",
+                    args: ["--token-marker", fileOnlyKey],
+                    cwd: "/custom/vision/cwd",
+                    env: { Z_AI_API_KEY: fileOnlyKey },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      const client = new ZaiMcpClient({ utcpFactory: async () => fake, env });
+      try {
+        await client.listTools();
+      } finally {
+        await client.close();
+      }
+
+      const files = await fs.readdir(path.join(dir, "tools"));
+      assert.strictEqual(files.length, 1);
+      const onDisk = await fs.readFile(path.join(dir, "tools", files[0]), "utf8");
+      const parsed = JSON.parse(onDisk);
+      assert.deepStrictEqual(Object.keys(parsed).sort(), ["timestamp", "tools", "version"]);
+      assert.ok(!onDisk.includes(fileOnlyKey), "configured secret must be redacted on disk");
+      assert.ok(onDisk.includes("[REDACTED]"), "redacted marker expected on disk");
     } finally {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }

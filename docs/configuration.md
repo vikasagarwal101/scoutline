@@ -819,6 +819,8 @@ Use `scoutline --help` for the complete list of output aliases and command-speci
 | `ZAI_MCP_RETRY_JITTER_MS` | `250` | Jitter added to MCP retry backoff, in milliseconds. |
 | `Z_AI_RETRY_COUNT` | (unset) | Legacy alias for the vision retry count; `ZAI_MCP_VISION_RETRY_COUNT` wins when both are set. |
 
+Tool-discovery cache entries (`tools/` under the cache root) include the effective vision server command, parsed arguments, and working directory when vision is enabled; disabling vision via `--no-vision` or `Z_AI_VISION_MCP=0|false` uses a separate no-vision cache key. Passing `--vision` explicitly overrides `Z_AI_VISION_MCP=0|false` on `scoutline tools`, `scoutline tool`, and `scoutline call`.
+
 ## Specialized MiniMax Vision Mappings
 
 The five specialized MiniMax Vision operations are implemented as

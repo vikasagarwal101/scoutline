@@ -937,7 +937,10 @@ production-shaped logs): ~42ms append / ~59ms recall at 10k entries,
 age/count pruning is also future, not shipped.
 
 `src/lib/tool-cache.ts` owns the tool-discovery cache I/O against the
-`tools/` sibling. It is consumed by `ZaiMcpClient`; the response cache
+`tools/` sibling. It is consumed by `ZaiMcpClient`, which keys
+enabled-vision entries by the effective vision launch profile (`command`,
+parsed `args`, and `cwd` resolved via `src/lib/mcp-config.ts`) and binds
+cache writes to the profile actually registered; the response cache
 never touches it. The LRU eviction loop in `src/lib/cache.ts` scans
 `cache/` only and never deletes files under `tools/`.
 

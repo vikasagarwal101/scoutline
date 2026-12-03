@@ -20,7 +20,7 @@
 # Prerequisites: on main with a clean tree; a `## [Unreleased]` section at
 # the top of CHANGELOG.md (it is always retitled into the release heading;
 # curated notes replace only the release body); gh authenticated; npm
-# authenticated; node via fnm.
+# authenticated; python3; node via fnm.
 # --dry-run runs everything through the gates and then restores the
 # tree (no commit, no tag, no push, no publish).
 set -euo pipefail
@@ -71,19 +71,23 @@ step() { echo "== $* =="; }
 # ZWNJ, BOM, soft hyphen), and lone combining marks, all of which render as a
 # blank body but are not `isspace()`. Undecodable bytes count as content.
 has_meaningful_text() {
-  python3 - "$1" <<'PYEOF'
+  command -v python3 >/dev/null 2>&1 || { echo "python3 is required to validate release notes" >&2; return 2; }
+  python3 - "$1" "$2" <<'PYEOF'
 import sys
 import unicodedata
 
 try:
     data = open(sys.argv[1], "rb").read()
-except OSError:
-    sys.exit(1)
+except OSError as error:
+    print(f"Cannot read release notes: {error}", file=sys.stderr)
+    sys.exit(2)
 try:
     text = data.decode("utf-8")
 except UnicodeDecodeError:
     sys.exit(0)
-sys.exit(0 if any(unicodedata.category(ch)[0] in "LNPS" for ch in text) else 1)
+if not any(unicodedata.category(ch)[0] in "LNPS" for ch in text):
+    print(sys.argv[2], file=sys.stderr)
+    sys.exit(1)
 PYEOF
 }
 
@@ -130,10 +134,7 @@ if [ -n "$NOTES_SOURCE" ]; then
     echo "failed to read release notes file: $NOTES_SOURCE" >&2
     exit 1
   }
-  has_meaningful_text "$NOTES_FILE" || {
-    echo "release notes file has no meaningful content (whitespace-only): $NOTES_SOURCE" >&2
-    exit 1
-  }
+  has_meaningful_text "$NOTES_FILE" "release notes file has no meaningful content (whitespace-only): $NOTES_SOURCE"
 fi
 
 cd "$ROOT"
@@ -228,10 +229,7 @@ if [ -z "$NOTES_SOURCE" ]; then
   NOTES_FILE="$(mktemp "$NOTES_TMPDIR/scoutline-release-notes.XXXXXX")"
   NOTES_TEMP="$NOTES_FILE"
   awk 'index($0, "## [Unreleased]")==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
-  has_meaningful_text "$NOTES_FILE" || {
-    echo "empty release notes — aborting (CHANGELOG [Unreleased] has no non-whitespace content)" >&2
-    exit 1
-  }
+  has_meaningful_text "$NOTES_FILE" "empty release notes — aborting (CHANGELOG [Unreleased] has no non-whitespace content)"
 fi
 
 # Dry-run safety net (#170): retitle+bump mutate the tree and the old
@@ -282,7 +280,7 @@ fi
 # curated path is the byte-for-byte snapshot taken at argument parsing, so a
 # later edit to the caller's file, or an alias of a release-rewritten file,
 # cannot change what ships.
-has_meaningful_text "$NOTES_FILE" || { echo "empty release notes — aborting ($NOTES_ORIGIN has no non-whitespace content)" >&2; exit 1; }
+has_meaningful_text "$NOTES_FILE" "empty release notes — aborting ($NOTES_ORIGIN has no non-whitespace content)"
 echo "notes: $(wc -c < "$NOTES_FILE") bytes ($NOTES_ORIGIN)"
 
 if [ "$DRY_RUN" = "--dry-run" ]; then

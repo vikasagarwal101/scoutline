@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, readFile, readdir, rm, stat } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, open, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { main } from '../dist/index.js';
 import { createExaDescriptor } from '../dist/providers/exa/adapter.js';
 import { createTavilyDescriptor } from '../dist/providers/tavily/adapter.js';
-import { createInMemoryAsyncJobStateFile } from '../dist/lib/async-job-state.js';
+import { createInMemoryAsyncJobStateFile, createProductionAsyncJobStateFile } from '../dist/lib/async-job-state.js';
 import { hermeticMainDeps } from './helpers/hermetic-main.js';
 
 function response(body, status = 200) {
@@ -34,9 +35,18 @@ for (const mode of ['fresh', 'recovery', 'batch', 'direct']) {
     const handles = Object.getPrototypeOf(sample);
     await sample.close();
     const originalSync = handles.sync;
+    const syncOrder = [];
     t.mock.method(handles, 'sync', async function () {
       const entry = await this.stat();
-      if (entry.dev === directory.dev && entry.ino === directory.ino) {
+      if (mode === 'recovery' && entry.isDirectory()) {
+        const name = (await readdir(stateDir)).find(file => file.includes('.exa-intent.'));
+        const intent = name ? await stat(join(stateDir, name)) : undefined;
+        if (intent && entry.dev === intent.dev && entry.ino === intent.ino) {
+          syncOrder.push('intent');
+          throw Object.assign(new Error('Injected receipt directory sync failure'), { code: 'EIO' });
+        }
+        if (entry.dev === directory.dev && entry.ino === directory.ino) syncOrder.push('parent');
+      } else if (entry.dev === directory.dev && entry.ino === directory.ino) {
         throw Object.assign(new Error('Injected directory sync failure'), { code: 'EIO' });
       }
       return originalSync.call(this);
@@ -130,6 +140,76 @@ for (const mode of ['fresh', 'recovery', 'batch', 'direct']) {
       : ['exa:create:accepted', 'exa:poll:accepted'];
     if (batch) expected.push('exa:search');
     assert.deepEqual(ledger, expected);
+    if (mode === 'recovery') assert.deepEqual(syncOrder, ['parent', 'intent', 'parent', 'parent']);
     assert.match(reports.join(''), /from Exa/);
+  });
+}
+
+for (const mode of ['reporter', 'strict', 'single directory']) {
+  const reportFailure = mode !== 'strict';
+  const singleDirectory = mode === 'single directory';
+  it(`atomic receipt handles intent sync failure in ${mode} mode`, {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'exa-receipt-sync-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const intent = join(root, 'intent');
+    await mkdir(intent);
+    const parent = await stat(root);
+    const target = await stat(intent);
+    const sample = await open(intent, 'r');
+    const handles = Object.getPrototypeOf(sample);
+    await sample.close();
+
+    const attempts = [];
+    const originalSync = handles.sync;
+    if (!reportFailure) {
+      const originalOpen = fsPromises.open;
+      const openMock = t.mock.method(fsPromises, 'open', async (path, ...args) => {
+        const handle = await originalOpen(path, ...args);
+        if (path === intent) {
+          const close = handle.close.bind(handle);
+          handle.close = async () => {
+            await close();
+            throw Object.assign(new Error('Injected intent close failure'), { code: 'EIO' });
+          };
+        }
+        return handle;
+      });
+      syncBuiltinESMExports();
+      t.after(() => {
+        openMock.mock.restore();
+        syncBuiltinESMExports();
+      });
+    }
+    const intentError = Object.assign(new Error('Injected intent sync failure'), { code: 'EIO' });
+    t.mock.method(handles, 'sync', async function () {
+      const entry = await this.stat();
+      if (entry.dev === target.dev && entry.ino === target.ino) {
+        attempts.push('intent');
+        throw intentError;
+      }
+      if (entry.dev === parent.dev && entry.ino === parent.ino) attempts.push('parent');
+      return originalSync.call(this);
+    });
+
+    let warnings = 0;
+    const store = createProductionAsyncJobStateFile(intent, {
+      atomicWrite: singleDirectory ? true : { stagingDir: root },
+      strictRead: true,
+      ...(reportFailure ? { onDirectorySyncFailure() {
+        warnings++;
+        throw new Error('Injected reporting failure');
+      } } : {}),
+    });
+    const accepted = { requestId: 'accepted', identityHash: 'request', createdAt: '2026-12-03', status: 'pending' };
+    if (reportFailure) {
+      await store.write('accepted', accepted);
+    } else {
+      await assert.rejects(store.write('accepted', accepted), error => error === intentError);
+    }
+    assert.deepEqual(attempts, singleDirectory ? ['intent'] : ['intent', 'parent']);
+    assert.equal(warnings, reportFailure ? 1 : 0);
+    assert.deepEqual(await store.read('accepted'), accepted);
   });
 }

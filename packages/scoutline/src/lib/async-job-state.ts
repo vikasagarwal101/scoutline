@@ -246,26 +246,35 @@ export function createProductionAsyncJobStateFile(
     } finally {
       await fs.unlink(temporary).catch(() => {});
     }
-    if (process.platform !== "win32") {
+    if (process.platform === "win32") return;
+
+    const failures: unknown[] = [];
+    const dirs = stagingDir === dir ? [dir] : [dir, stagingDir];
+    for (const publishedDir of dirs) {
+      let directory: fs.FileHandle | undefined;
       try {
-        const dirs = stagingDir === dir ? [dir] : [dir, stagingDir];
-        for (const publishedDir of dirs) {
-          const directory = await fs.open(publishedDir, "r");
-          try {
-            await directory.sync();
-          } finally {
-            await directory.close();
-          }
-        }
+        directory = await fs.open(publishedDir, "r");
+        await directory.sync();
       } catch (error) {
-        if (!options.onDirectorySyncFailure) throw error;
+        failures.push(error);
+      } finally {
         try {
-          options.onDirectorySyncFailure();
-        } catch {
-          // A failing diagnostic cannot undo a visible link or rename.
+          await directory?.close();
+        } catch (error) {
+          failures.push(error);
         }
       }
     }
+    if (failures.length === 0) return;
+    const report = options.onDirectorySyncFailure;
+    if (!report) throw failures[0];
+    failures.forEach(() => {
+      try {
+        report();
+      } catch {
+        // A failing diagnostic cannot undo a visible link or rename.
+      }
+    });
   }
 
   return {

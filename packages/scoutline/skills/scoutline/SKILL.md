@@ -428,7 +428,8 @@ escape a literal pipe with `\|`) > `--context <path>` (local notes file,
 never leaves the machine) > deterministic templates of the question
 (original, key terms, overview/evidence/criticism; deduped, capped 5).
 Cost is pinned before any billable work: N sub-queries × M arms
-billable searches + up to K reads (default `--sources` 5). `--provider`
+billable searches + up to K sources (reader retries and fallback
+attempts may bill more than one read; default `--sources` 5). `--provider`
 governs search arms only; per-source reads walk configured
 `reader`-capable suppliers in registry order and fall back across them
 on failure by default. `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or

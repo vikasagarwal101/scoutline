@@ -145,7 +145,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Doctor verification documentation now describes credential matching and isolation.
 // Cache-clear documentation now describes best-effort removal and counts.
 // Rebaselined at #437: Investigation section documents per-source Reader selection and fallback opt-outs.
-const SKILL_BODY_SHA256 = "c8a9a85fd7cdb27005bbf2b66814e59ec4d0e06c1f35a25bcee4a978a7484960";
+const SKILL_BODY_SHA256 = "572d4892e2aaed842f6fb83a107660a777cf52385228beb530908a57a781d76b";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

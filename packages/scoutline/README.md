@@ -582,7 +582,8 @@ default; `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or
 Reader (preserving same-provider retries) and records failures in
 `coverage.unread` for both plain and `--verify` runs. Cost is stated in
 one stderr notice before any billable work: N sub-queries × M arms
-billable searches + up to K reads.
+billable searches + up to K sources (per-source Reader retries and
+fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
 sources drop; the full untrimmed pack is saved and recoverable via

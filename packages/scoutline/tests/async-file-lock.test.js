@@ -6,7 +6,9 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fsBuiltin from "node:fs";
 import * as fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -58,6 +60,222 @@ describe("opt-in no-wait acquisition", () => {
     assert.equal(result, "done");
     await assert.rejects(() => fs.access(lock), { code: "ENOENT" });
   });
+
+  it("preserves typed contention on a read-only parent and surfaces absent-path errors", async (t) => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return t.skip("requires POSIX directory write permission enforcement");
+    }
+    const dir = await mkTmp(t, "try-lock-readonly");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "legacy");
+    await fs.chmod(dir, 0o555);
+    try {
+      const options = { timeoutMs: 200, staleMs: 8000, timeoutLabel: "test", noWait: true };
+      const unexpected = async () => assert.fail("callback entered");
+      await assert.rejects(withAsyncFileLock(dir, "held", unexpected, options), LockTimeoutError);
+      await assert.rejects(withAsyncFileLock(dir, "absent", unexpected, options), { code: "EACCES" });
+      assert.equal(await fs.readFile(lock, "utf8"), "legacy");
+    } finally {
+      await fs.chmod(dir, 0o755);
+    }
+  });
+});
+
+async function inspectLease(lockPath) {
+  const lock = await fs.stat(lockPath);
+  const entries = lock.isDirectory() ? await fs.readdir(lockPath) : [];
+  if (lock.isDirectory()) assert.equal(entries.length, 1);
+  const marker = entries.length === 1 ? path.join(lockPath, entries[0]) : lockPath;
+  const { dev, ino, mtimeMs } = await fs.stat(marker);
+  return { marker, dev, ino, mtimeMs };
+}
+
+function holdLease(dir, options) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let heartbeat;
+  const done = withAsyncFileLock(dir, "lease", async () => {
+    held.resolve();
+    await release.promise;
+  }, {
+    ...options,
+    // Exercise acquisition's real backoff and manually control holder
+    // heartbeats. The normal cadence is covered by displacementRace.
+    setTimeout(callback, ms) {
+      if (ms === options.staleMs / 2) {
+        heartbeat = callback;
+        return undefined;
+      }
+      return setTimeout(callback, ms);
+    },
+  });
+  done.catch(held.reject);
+  return {
+    held: held.promise,
+    heartbeat: () => heartbeat(),
+    release: () => {
+      release.resolve();
+      return done;
+    },
+  };
+}
+
+describe("lease identity across stale takeover", () => {
+  const options = { timeoutMs: 5000, staleMs: 8000, timeoutLabel: "lease fixture" };
+  const expired = new Date(0);
+
+  it("refreshes its own lease in place and releases it on callback exit", async (t) => {
+    const dir = await mkTmp(t, "owned-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    const holder = holdLease(dir, options);
+    try {
+      await holder.held;
+      const initial = await inspectLease(lockPath);
+      await fs.utimes(initial.marker, expired, expired);
+      await holder.heartbeat();
+      const refreshed = await inspectLease(lockPath);
+      assert.deepEqual(refreshed, { ...initial, mtimeMs: refreshed.mtimeMs });
+      assert.ok(refreshed.mtimeMs > 0);
+    } finally {
+      await holder.release();
+    }
+    await assert.rejects(fs.stat(lockPath), { code: "ENOENT" });
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+
+  it("keeps the successor's lease through the displaced holder's heartbeat and release", async (t) => {
+    const dir = await mkTmp(t, "displaced-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    const previous = holdLease(dir, options);
+    let successor;
+    try {
+      await previous.held;
+      const displaced = await inspectLease(lockPath);
+      await fs.utimes(displaced.marker, expired, expired);
+      successor = holdLease(dir, options);
+      await successor.held;
+      const current = await inspectLease(lockPath);
+      assert.notDeepEqual(
+        [current.marker, current.dev, current.ino],
+        [displaced.marker, displaced.dev, displaced.ino],
+        "takeover must publish a distinct lease",
+      );
+      const knownMtime = new Date(Date.now() - 1000);
+      await fs.utimes(current.marker, knownMtime, knownMtime);
+      const beforeHeartbeat = await inspectLease(lockPath);
+      await previous.heartbeat();
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat,
+        "a displaced heartbeat must leave the successor's lease unchanged");
+      await previous.release();
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat,
+        "the successor's lease must survive the displaced holder's release");
+      await assert.rejects(
+        withAsyncFileLock(dir, "lease", async () => assert.fail("third contender admitted"), {
+          ...options, noWait: true,
+        }),
+        LockTimeoutError,
+      );
+      assert.deepEqual(await inspectLease(lockPath), beforeHeartbeat);
+    } finally {
+      await previous.release();
+      await successor?.release();
+    }
+    assert.equal(await withAsyncFileLock(dir, "lease", async () => "third admitted", options),
+      "third admitted");
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+
+  it("acquires after an empty lock directory is left behind", async (t) => {
+    const dir = await mkTmp(t, "empty-lease");
+    const lockPath = path.join(dir, "lease.lock");
+    await fs.mkdir(lockPath);
+    assert.equal(await withAsyncFileLock(dir, "lease", async () => {
+      const lease = await inspectLease(lockPath);
+      assert.match(path.basename(lease.marker), /^owner-/);
+      return "acquired";
+    }, options), "acquired");
+    assert.deepEqual(await fs.readdir(dir), []);
+  });
+
+  for (const replaced of [false, true]) {
+    it(`aborts after publication and preserves ownership when the lease is ${replaced ? "replaced" : "still held"}`, async (t) => {
+      const dir = await mkTmp(t, "lease-abort");
+      const lockPath = path.join(dir, "lease.lock");
+      const controller = new AbortController();
+      const rename = fsBuiltin.promises.rename;
+      let successor;
+      let successorLease;
+      t.mock.method(fsBuiltin.promises, "rename", async (from, to) => {
+        await rename(from, to);
+        if (to !== lockPath || controller.signal.aborted) return;
+        controller.abort();
+        if (!replaced) return;
+        const initial = await inspectLease(lockPath);
+        await fs.utimes(initial.marker, expired, expired);
+        successor = holdLease(dir, options);
+        await successor.held;
+        successorLease = await inspectLease(lockPath);
+        assert.notEqual(successorLease.marker, initial.marker);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          withAsyncFileLock(dir, "lease", async () => assert.fail("aborted callback entered"), {
+            ...options, signal: controller.signal,
+          }),
+          { name: "LockTimeoutError", message: /aborted by signal/ },
+        );
+        if (replaced) {
+          assert.deepEqual(await inspectLease(lockPath), successorLease);
+          await assert.rejects(
+            withAsyncFileLock(dir, "lease", async () => assert.fail("third contender entered"), {
+              ...options, noWait: true,
+            }), LockTimeoutError,
+          );
+        } else {
+          await assert.rejects(fs.lstat(lockPath), { code: "ENOENT" });
+        }
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await successor?.release();
+      }
+      assert.deepEqual(await fs.readdir(dir), []);
+    });
+  }
+
+  for (const persists of [false, true]) {
+    it(`bounds Windows EPERM retry after a missing destination (${persists ? "persistent" : "transient"})`, async (t) => {
+      const dir = await mkTmp(t, "lease-windows-errno");
+      const lockPath = path.join(dir, "lease.lock");
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      const rename = fsBuiltin.promises.rename;
+      let attempts = 0;
+      const permission = Object.assign(new Error("simulated Windows rename denial"), { code: "EPERM" });
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      t.mock.method(fsBuiltin.promises, "rename", async (from, to) => {
+        assert.equal(to, lockPath);
+        attempts++;
+        if (attempts === 1 || persists) throw permission;
+        await rename(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = withAsyncFileLock(dir, "lease", async () => {
+          assert.equal(persists, false);
+          return "acquired";
+        }, options);
+        if (persists) await assert.rejects(result, (error) => error === permission);
+        else assert.equal(await result, "acquired");
+        assert.equal(attempts, 2);
+        assert.deepEqual(await fs.readdir(dir), []);
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+  }
 });
 
 /** Shared displacement-race body for #46a and #48a: two acquirers, one lock. */

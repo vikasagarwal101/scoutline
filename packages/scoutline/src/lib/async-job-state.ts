@@ -76,6 +76,11 @@ export interface AsyncJobStateFile {
   remove(identityHash: string): Promise<void>;
 }
 
+/** State that supports atomic replacement while the caller holds the identity lock. */
+export interface ReplaceableAsyncJobStateFile extends AsyncJobStateFile {
+  replace(identityHash: string, state: AsyncJobState): Promise<void>;
+}
+
 // ---------------------------------------------------------------------------
 // Identity hash
 // ---------------------------------------------------------------------------
@@ -181,7 +186,7 @@ export function assertAsyncJobStateKnobPair(
 // ---------------------------------------------------------------------------
 
 /**
- * Build a production {@link AsyncJobStateFile} backed by files under the
+ * Build a production {@link ReplaceableAsyncJobStateFile} backed by files under the
  * caller-supplied `dir` (one JSON file per in-flight job, named
  * `<state-hash>.json`). The caller — typically the Provider Descriptor —
  * resolves `dir` via `asyncJobStateDir(capability)`; this module performs
@@ -192,11 +197,84 @@ export function assertAsyncJobStateKnobPair(
  *   catches that and polls the existing job.
  * - `read()` catches JSON parse errors, deletes the corrupt file, and
  *   returns `null`.
+ * - `replace()` stages a sibling file with `wx` and renames it over the
+ *   saved record. If staging or renaming fails, the previous record is
+ *   preserved and cleanup of the staging file is attempted.
  * - `remove()` deletes the file and ignores ENOENT.
+ * - `atomicWrite` publishes staged bytes using an exclusive link. The
+ *   `stagingDir` form stages on the same filesystem and links into an
+ *   existing destination directory without recreating it.
+ * - Atomic writes and replacement sync the staged file before publication
+ *   and the parent directory after publication on POSIX. With
+ *   `onDirectorySyncFailure`, a parent-directory open, sync, or close failure
+ *   after publication is reported to the callback and the write resolves. A thrown
+ *   diagnostic is ignored. Failures before publication still reject.
+ * - `strictRead` treats unreadable or invalid records as ownership errors.
  */
-export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFile {
+export function createProductionAsyncJobStateFile(
+  dir: string,
+  options: {
+    atomicWrite?: boolean | { readonly stagingDir: string };
+    strictRead?: boolean;
+    onDirectorySyncFailure?: () => void;
+  } = {},
+): ReplaceableAsyncJobStateFile {
   function filePath(identityHash: string): string {
     return path.join(dir, `${identityHash}.json`);
+  }
+
+  async function stageAndPublish(
+    file: string,
+    payload: string,
+    exclusive: boolean,
+  ): Promise<void> {
+    const stagingDir = exclusive && typeof options.atomicWrite === "object"
+      ? options.atomicWrite.stagingDir
+      : dir;
+    assertTestSafeWrite(stagingDir, "async-job-state:stage");
+    const temporary = path.join(stagingDir, `${path.basename(file)}.tmp.${process.pid}.${crypto.randomUUID()}`);
+    const handle = await fs.open(temporary, "wx", 0o600);
+    try {
+      try {
+        await handle.writeFile(payload);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      if (exclusive) await fs.link(temporary, file);
+      else await fs.rename(temporary, file);
+    } finally {
+      await fs.unlink(temporary).catch(() => {});
+    }
+    if (process.platform === "win32") return;
+
+    const failures: unknown[] = [];
+    const dirs = stagingDir === dir ? [dir] : [dir, stagingDir];
+    for (const publishedDir of dirs) {
+      let directory: fs.FileHandle | undefined;
+      try {
+        directory = await fs.open(publishedDir, "r");
+        await directory.sync();
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        try {
+          await directory?.close();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length === 0) return;
+    const report = options.onDirectorySyncFailure;
+    if (!report) throw failures[0];
+    failures.forEach(() => {
+      try {
+        report();
+      } catch {
+        // A failing diagnostic cannot undo a visible link or rename.
+      }
+    });
   }
 
   return {
@@ -206,12 +284,14 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
       let raw: string;
       try {
         raw = await fs.readFile(file, "utf8");
-      } catch {
+      } catch (error) {
+        if (options.strictRead && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return null;
       }
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          if (options.strictRead) throw new Error("Invalid async-job state");
           assertTestSafeWrite(file, "async-job-state:read-unlink");
           await fs.unlink(file).catch(() => {});
           return null;
@@ -228,13 +308,14 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
           typeof createdAt !== "string" ||
           (status !== "pending" && status !== "in_progress")
         ) {
+          if (options.strictRead) throw new Error("Invalid async-job state");
           assertTestSafeWrite(file, "async-job-state:read-unlink");
           await fs.unlink(file).catch(() => {});
           return null;
         }
         return { requestId, identityHash: storedHash, createdAt, status };
       } catch (error) {
-        if (isTestIsolationViolation(error)) throw error;
+        if (options.strictRead || isTestIsolationViolation(error)) throw error;
         // Corrupt JSON — delete the file so the next run creates a fresh
         // job instead of forever reading garbage.
         assertTestSafeWrite(file, "async-job-state:read-unlink");
@@ -245,14 +326,21 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
 
     async write(identityHash: string, state: AsyncJobState): Promise<void> {
       assertTestSafeWrite(dir, "async-job-state:write");
-      await fs.mkdir(dir, { recursive: true });
+      if (typeof options.atomicWrite !== "object") await fs.mkdir(dir, { recursive: true });
       const file = filePath(identityHash);
       const payload = JSON.stringify(state);
       // `{ flag: "wx" }` atomically creates the file only if it does not
       // exist. A concurrent invocation that lost the race gets EEXIST;
       // the caller catches it and polls the existing job instead of
       // creating a second one.
-      await fs.writeFile(file, payload, { flag: "wx" });
+      if (options.atomicWrite) await stageAndPublish(file, payload, true);
+      else await fs.writeFile(file, payload, { flag: "wx" });
+    },
+
+    async replace(identityHash: string, state: AsyncJobState): Promise<void> {
+      const file = filePath(identityHash);
+      assertTestSafeWrite(file, "async-job-state:replace");
+      await stageAndPublish(file, JSON.stringify(state), false);
     },
 
     async remove(identityHash: string): Promise<void> {
@@ -275,7 +363,7 @@ export function createProductionAsyncJobStateFile(dir: string): AsyncJobStateFil
  * contract exactly. The adapter's lifecycle must not depend on whether
  * the state file is disk-backed or memory-backed.
  */
-export function createInMemoryAsyncJobStateFile(): AsyncJobStateFile & {
+export function createInMemoryAsyncJobStateFile(): ReplaceableAsyncJobStateFile & {
   readonly store: Map<string, string>;
 } {
   const store = new Map<string, string>();
@@ -321,6 +409,10 @@ export function createInMemoryAsyncJobStateFile(): AsyncJobStateFile & {
       }
       store.set(identityHash, JSON.stringify(state));
     },
+    async replace(identityHash: string, state: AsyncJobState): Promise<void> {
+      store.set(identityHash, JSON.stringify(state));
+    },
+
     async remove(identityHash: string): Promise<void> {
       store.delete(identityHash);
     },

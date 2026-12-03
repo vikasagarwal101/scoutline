@@ -4,7 +4,45 @@
 
 ### Fixed
 
+- **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
+- **Save-force value rejection (#436):** Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
+- **Investigation Reader fallback opt-outs (#437):** `scoutline investigate` (including `--verify`) now honors `--no-fallback`, `SCOUTLINE_NO_FALLBACK`, and persisted `config.fallbackEnabled: false` in its per-source Reader loop, and filters Reader suppliers to configured `reader`-capable providers before reading so unconfigured entries do not preempt the initial Reader. When fallback is disabled, a failed initial Reader records the source in `coverage.unread` without calling secondary Readers while preserving initial Reader selection (independent of the search `--provider` pin), default cross-provider Reader fallback, same-provider retries, and readable sources in the EvidencePack.
+- **Exa research resume after timeout (#388):** 404 recovery keeps the saved
+  run ID until Exa accepts a replacement and preserves a newer ID that another
+  invocation already saved. If a replacement is recorded locally but the
+  publication lock expires, rerunning can resume from that receipt. Successful
+  reconciliation reaps obsolete receipts for the same request and credential.
+- Archive Get reports the Wayback capture served after redirects. Archive Diff
+  reports the served capture and rejects replays after the inclusive `--since`
+  cutoff. Both commands fail when the replay cannot identify the capture (#438).
+- **Reader and Research timeout validation (#441, #443):** Reject malformed timeout operands before provider operations. Research accepts whole seconds through 2,147,483; Jina, Parallel, and Tavily Reader keep their buffered local deadlines within Node’s timer range while retaining their wire timeout behavior.
+- Current versions give each shared filesystem lock acquisition its own
+  lease marker (#453). That marker and its lock survive a displaced
+  holder's heartbeat and release. A displaced callback can keep running
+  after takeover. Legacy regular-file acquisitions still use pathname-based
+  cleanup and retain their previous races. Run a current version to
+  recover an abandoned directory lock if an older version times out.
+  An interruption during lock publication may leave an unused hidden
+  staging directory that does not block later acquisitions.
+  SQLite fact-monitor lock paths remain reserved for the monitor, including
+  before its lock database is created.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+
+### Release notes selection and blank-note gate (#445, #481)
+
+- `scripts/release.sh` accepts `--notes-file <path>` to ship curated release
+  notes in one command. The bytes are frozen at argument parsing and reach
+  `gh release create` unchanged (a byte-for-byte snapshot, with no re-encode
+  or whitespace trimming), so a later edit or an alias of a rewritten release
+  file cannot change what ships; the caller's file is never modified or
+  deleted. Without the flag, the retitled CHANGELOG section remains the
+  fallback body.
+- A missing, unreadable, directory, empty, whitespace-only, or invisible-only
+  (zero-width/format characters, lone combining marks) notes body now aborts
+  the release. Curated and extracted notes share one Unicode-aware gate; the fallback validates the existing `## [Unreleased]` body before
+  retitling it (the blank successor written afterwards is never release
+  notes), so the abort lands before the version bump, commit, tag, push, or
+  GitHub release. The driver-owned snapshot is removed on every exit path.
 
 ## [0.25.0] - 2026-12-03
 

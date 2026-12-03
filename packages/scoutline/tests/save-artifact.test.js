@@ -232,8 +232,7 @@ for (const clearFirst of [false, true]) {
   it(`compiled compaction and full clear serialize when clear is ${clearFirst ? "first" : "second"}`, async () => {
     const dir = makeTempDir("scoutline-clear-publication-");
     const originalRename = fsPromises.rename;
-    const originalOpen = fsPromises.open;
-    const originalUnlink = fsPromises.unlink;
+    const originalRmdir = fsPromises.rmdir;
     let release;
     let reached;
     let contended;
@@ -259,7 +258,11 @@ for (const clearFirst of [false, true]) {
     };
     try {
       fsPromises.rename = async (from, to) => {
-        const result = await originalRename(from, to);
+        const result = await originalRename(from, to).catch((error) => {
+          if (holding && String(to).endsWith("artifacts-write.lock") &&
+              ["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code)) contended();
+          throw error;
+        });
         if (armed && String(to).startsWith(dir) && (clearFirst ? basename(String(to)) === "index.json" : /\d{8}T\d{6}Z-[0-9a-f]{4}\.json$/.test(String(to)))) {
           armed = false;
           holding = true;
@@ -269,16 +272,9 @@ for (const clearFirst of [false, true]) {
         }
         return result;
       };
-      fsPromises.open = async (...args) => {
-        try { return await originalOpen(...args); }
-        catch (error) {
-          if (holding && args[1] === "wx" && String(args[0]).endsWith("artifacts-write.lock") && error.code === "EEXIST") contended();
-          throw error;
-        }
-      };
       let pauseUnlock = !clearFirst;
-      fsPromises.unlink = async (target) => {
-        const result = await originalUnlink(target);
+      fsPromises.rmdir = async (target) => {
+        const result = await originalRmdir(target);
         if (pauseUnlock && String(target).endsWith("artifacts-write.lock")) {
           pauseUnlock = false;
           unlocked();
@@ -324,8 +320,7 @@ for (const clearFirst of [false, true]) {
       release?.();
       resume?.();
       fsPromises.rename = originalRename;
-      fsPromises.open = originalOpen;
-      fsPromises.unlink = originalUnlink;
+      fsPromises.rmdir = originalRmdir;
       syncBuiltinESMExports();
       rmSync(dir, { recursive: true, force: true });
     }

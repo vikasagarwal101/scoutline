@@ -6,7 +6,9 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fsBuiltin from "node:fs";
 import * as fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -57,6 +59,25 @@ describe("opt-in no-wait acquisition", () => {
     }, { timeoutMs: 10000, staleMs: 600000, timeoutLabel: "test", noWait: true });
     assert.equal(result, "done");
     await assert.rejects(() => fs.access(lock), { code: "ENOENT" });
+  });
+
+  it("preserves typed contention on a read-only parent and surfaces absent-path errors", async (t) => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return t.skip("requires POSIX directory write permission enforcement");
+    }
+    const dir = await mkTmp(t, "try-lock-readonly");
+    const lock = path.join(dir, "held.lock");
+    await fs.writeFile(lock, "legacy");
+    await fs.chmod(dir, 0o555);
+    try {
+      const options = { timeoutMs: 200, staleMs: 8000, timeoutLabel: "test", noWait: true };
+      const unexpected = async () => assert.fail("callback entered");
+      await assert.rejects(withAsyncFileLock(dir, "held", unexpected, options), LockTimeoutError);
+      await assert.rejects(withAsyncFileLock(dir, "absent", unexpected, options), { code: "EACCES" });
+      assert.equal(await fs.readFile(lock, "utf8"), "legacy");
+    } finally {
+      await fs.chmod(dir, 0o755);
+    }
   });
 });
 
@@ -175,6 +196,86 @@ describe("lease identity across stale takeover", () => {
     }, options), "acquired");
     assert.deepEqual(await fs.readdir(dir), []);
   });
+
+  for (const replaced of [false, true]) {
+    it(`aborts after publication and preserves ownership when the lease is ${replaced ? "replaced" : "still held"}`, async (t) => {
+      const dir = await mkTmp(t, "lease-abort");
+      const lockPath = path.join(dir, "lease.lock");
+      const controller = new AbortController();
+      const rename = fsBuiltin.promises.rename;
+      let successor;
+      let successorLease;
+      t.mock.method(fsBuiltin.promises, "rename", async (from, to) => {
+        await rename(from, to);
+        if (to !== lockPath || controller.signal.aborted) return;
+        controller.abort();
+        if (!replaced) return;
+        const initial = await inspectLease(lockPath);
+        await fs.utimes(initial.marker, expired, expired);
+        successor = holdLease(dir, options);
+        await successor.held;
+        successorLease = await inspectLease(lockPath);
+        assert.notEqual(successorLease.marker, initial.marker);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          withAsyncFileLock(dir, "lease", async () => assert.fail("aborted callback entered"), {
+            ...options, signal: controller.signal,
+          }),
+          { name: "LockTimeoutError", message: /aborted by signal/ },
+        );
+        if (replaced) {
+          assert.deepEqual(await inspectLease(lockPath), successorLease);
+          await assert.rejects(
+            withAsyncFileLock(dir, "lease", async () => assert.fail("third contender entered"), {
+              ...options, noWait: true,
+            }), LockTimeoutError,
+          );
+        } else {
+          await assert.rejects(fs.lstat(lockPath), { code: "ENOENT" });
+        }
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await successor?.release();
+      }
+      assert.deepEqual(await fs.readdir(dir), []);
+    });
+  }
+
+  for (const persists of [false, true]) {
+    it(`bounds Windows EPERM retry after a missing destination (${persists ? "persistent" : "transient"})`, async (t) => {
+      const dir = await mkTmp(t, "lease-windows-errno");
+      const lockPath = path.join(dir, "lease.lock");
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      const rename = fsBuiltin.promises.rename;
+      let attempts = 0;
+      const permission = Object.assign(new Error("simulated Windows rename denial"), { code: "EPERM" });
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      t.mock.method(fsBuiltin.promises, "rename", async (from, to) => {
+        assert.equal(to, lockPath);
+        attempts++;
+        if (attempts === 1 || persists) throw permission;
+        await rename(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = withAsyncFileLock(dir, "lease", async () => {
+          assert.equal(persists, false);
+          return "acquired";
+        }, options);
+        if (persists) await assert.rejects(result, (error) => error === permission);
+        else assert.equal(await result, "acquired");
+        assert.equal(attempts, 2);
+        assert.deepEqual(await fs.readdir(dir), []);
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        Object.defineProperty(process, "platform", platform);
+      }
+    });
+  }
 });
 
 /** Shared displacement-race body for #46a and #48a: two acquirers, one lock. */

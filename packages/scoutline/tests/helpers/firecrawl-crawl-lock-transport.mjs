@@ -53,7 +53,7 @@ fsp.rename = async (from, to) => {
     await rename(from, to);
     log("lock-acquired");
   } catch (error) {
-    if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code)) throw error;
+    if (!["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM"].includes(error.code)) throw error;
     log("lock-contended");
     throw error;
   }

@@ -131,33 +131,48 @@ export async function breakStaleLock(
 
 const ownerMarkerPattern = /^owner-[a-f0-9-]{36}$/;
 
+async function lockExists(lockPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(lockPath);
+    return true;
+  } catch (error) {
+    if (isEnoentError(error)) return false;
+    throw error;
+  }
+}
+
 async function publishLock(lockPath: string, owner: string): Promise<boolean> {
   const stage = path.join(path.dirname(lockPath), `.scoutline-${owner}.lock`);
-  await fs.mkdir(stage);
+  await fs.mkdir(stage, { mode: 0o700 });
+  const marker = path.join(stage, owner);
   let published = false;
   try {
-    await fs.writeFile(path.join(stage, owner), "", { flag: "wx" });
-    try {
-      // Atomic publication. A live successor is always nonempty, including
-      // the instant it appears, so rename and rmdir cannot displace it.
-      await fs.rename(stage, lockPath);
-      published = true;
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (isEexistError(error) || code === "ENOTEMPTY" || code === "ENOTDIR") return false;
-      // Windows can report EPERM when a rename destination already exists.
-      if (process.platform === "win32" && code === "EPERM") {
-        const occupied = await fs.lstat(lockPath).catch((statError) => {
-          if (isEnoentError(statError)) return undefined;
-          throw statError;
-        });
-        if (occupied !== undefined) return false;
+    // An inherited umask can mask owner traversal even for a private stage.
+    await fs.chmod(stage, 0o700);
+    await fs.writeFile(marker, "", { flag: "wx", mode: 0o600 });
+    for (let retriedVanished = false; ; retriedVanished = true) {
+      try {
+        // A live successor is nonempty from the instant of publication, so
+        // neither rename nor a delayed rmdir can displace it.
+        await fs.rename(stage, lockPath);
+        published = true;
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (isEexistError(error) || code === "ENOTEMPTY" || code === "ENOTDIR") return false;
+        // On Windows, EPERM can mean a destination existed at rename time.
+        // If it disappeared before inspection, retry once. A persistent
+        // permission failure without a destination still propagates.
+        if (process.platform !== "win32" || code !== "EPERM") throw error;
+        if (await lockExists(lockPath)) return false;
+        if (retriedVanished) throw error;
       }
-      throw error;
     }
   } finally {
-    if (!published) await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+    if (!published) {
+      await fs.unlink(marker).catch(() => {});
+      await fs.rmdir(stage).catch(() => {});
+    }
   }
 }
 
@@ -247,10 +262,7 @@ export async function withAsyncFileLock<T>(
   const signal = options.signal;
   await fs.mkdir(stateDir, { recursive: true }).catch(() => {});
   const deadline = Date.now() + options.timeoutMs;
-  // Refresh twice per stale window when timers run on schedule.
-  // Floored at 10ms for degenerate tiny
-  // staleMs values, capped at 5s so production holds (10-min staleMs)
-  // do not touch the file in a tight loop.
+  // Target half the stale window, with a 10ms floor and a 5s cap.
   const refreshIntervalMs = Math.min(Math.max(10, Math.floor(options.staleMs / 2)), 5000);
   const lockAborted = (): LockTimeoutError =>
     new LockTimeoutError(options.timeoutLabel, "create-lock wait aborted by signal");
@@ -287,8 +299,16 @@ export async function withAsyncFileLock<T>(
   let attempt = 0;
   for (;;) {
     if (signal?.aborted) throw lockAborted();
+    if (options.noWait && await lockExists(lockPath)) {
+      throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+    }
     const owner = `owner-${randomUUID()}`;
-    if (!(await publishLock(lockPath, owner))) {
+    const acquired = await publishLock(lockPath, owner);
+    if (signal?.aborted) {
+      if (acquired) await removeOwner(lockPath, owner);
+      throw lockAborted();
+    }
+    if (!acquired) {
       if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
       if (Date.now() > deadline) {
         throw lockDeadline();

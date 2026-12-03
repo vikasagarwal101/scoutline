@@ -3472,7 +3472,17 @@ async function handleRepo(
   // (pre-provider, same fix-round order).
   const noCache = flags["no-cache"] === true;
   const treePath = flags.path as string | undefined;
-  const depth = flags.depth ? parseInt(flags.depth as string, 10) : undefined;
+  // #446: a plain decimal spelling only. `parseInt` dropped a trailing
+  // suffix (`2x` → 2), so the handler's numeric validator never saw it and
+  // the traversal ran at the prefix's depth. Any other spelling is NaN,
+  // which that validator already rejects; a fraction still reaches the
+  // Explorer's legacy floor.
+  const depthRaw = flags.depth as string | true | undefined;
+  const depth = depthRaw
+    ? /^\+?\d+\.?\d*$/.test(String(depthRaw).trim())
+      ? Number(depthRaw)
+      : NaN
+    : undefined;
   // save-artifacts T4: one save hook for this run (inert unless main wired
   // a save). args = the provider-influencing allow-list only.
   const repoSaveArgs = {

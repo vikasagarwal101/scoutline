@@ -991,11 +991,11 @@ do not conflate with the tick contract.
   URL of the capture served after redirects. Both archive replay commands
   return `NETWORK_ERROR` if the final replay cannot identify the served capture.
 - `archive diff <url> --since <date|duration>` selects the newest CDX capture
-  at or before the instant. Diff reports the served timestamp and rejects
-  replay redirects beyond the inclusive boundary. If no eligible CDX capture
-  exists, Diff returns `VALIDATION_ERROR` and points to `archive cdx` for
-  coverage. Non-HTML comparisons use hashes,
-  and a permanent live URL move sets `moved`.
+  at or before the instant and reports the served timestamp. Diff returns
+  `VALIDATION_ERROR` if Wayback serves a capture after the inclusive cutoff
+  or if no eligible CDX capture exists. Both errors point to `archive cdx`
+  for coverage. Non-HTML comparisons use hashes, and a permanent live URL
+  move sets `moved`.
 
 ## Output
 

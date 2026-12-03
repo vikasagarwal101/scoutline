@@ -49,17 +49,37 @@ import { assertTestSafeWrite, isTestIsolationViolation } from "./test-isolation.
 export const TOOL_CACHE_VERSION = 2;
 
 /**
+ * Effective stdio launch profile for the vision MCP server.
+ * Captured in {@link ToolCacheConfig} when `enableVision` is true so
+ * switching command, arguments, or working directory isolates tool
+ * discovery caches cleanly.
+ */
+export interface VisionToolCacheProfile {
+  command: string;
+  args: string[];
+  cwd: string;
+  /**
+   * Parent working directory when `cwd` is relative, keeping relative
+   * launch locations distinct without rewriting the raw `cwd` passed to
+   * stdio transport.
+   */
+  baseCwd?: string;
+}
+
+/**
  * Inputs to the tool-cache key. Captures every dimension that affects
  * WHICH tools the MCP servers return: mode + baseUrl (ZAI vs ZHIPU),
- * the three HTTP endpoints, and whether the stdio vision server is
- * registered. The ZaiMcpClient adapter builds this from {@link loadConfig}
- * + {@link getMcpEndpoints} + its private `resolveEnableVision()`.
+ * the three HTTP endpoints, whether the stdio vision server is
+ * registered, and (when enabled) the effective vision launch profile.
+ * The ZaiMcpClient adapter builds this from {@link buildMcpRegistration}
+ * / {@link resolveVisionMcpConfig}.
  */
 export interface ToolCacheConfig {
   mode: string;
   baseUrl: string;
   endpoints: Record<string, string>;
   enableVision: boolean;
+  vision?: VisionToolCacheProfile;
 }
 
 interface ToolCachePayload {
@@ -91,7 +111,14 @@ export function isToolCacheEnabled(): boolean {
  * the same JSON yield the same key; distinct configs yield distinct keys.
  */
 export function buildToolCacheKey(config: ToolCacheConfig): string {
-  return crypto.createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 16);
+  // When vision is disabled, omit any attached vision launch profile so
+  // --no-vision / Z_AI_VISION_MCP=0 entries stay invariant across
+  // unused vision profile changes and legacy no-vision keys.
+  const normalized =
+    !config.enableVision && config.vision !== undefined
+      ? { ...config, vision: undefined }
+      : config;
+  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex").slice(0, 16);
 }
 
 /**

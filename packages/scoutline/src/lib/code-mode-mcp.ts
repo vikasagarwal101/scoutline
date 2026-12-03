@@ -64,7 +64,7 @@ export interface CodeModeClient {
   readonly closed?: boolean;
   registerManual(template: Template): Promise<{ success: boolean }>;
   callToolChain(code: string, timeout: number, typescript?: boolean): Promise<CodeModeResult>;
-  getAllToolsTypeScriptInterfaces(): Promise<string>;
+  getAllToolsTypeScriptInterfaces(filter?: string): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -118,7 +118,7 @@ function toolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 /** Owns the MCP sessions for one Code Mode invocation. */
 export class DirectCodeModeClient implements CodeModeClient {
   private readonly sessions = new Set<Session>();
-  private readonly tools = new Map<string, { metadata: CodeModeTool; server: ServerSlot; remoteName: string }>();
+  private readonly tools = new Map<string, { metadata: CodeModeTool; server: ServerSlot; remoteName: string; publicName: string }>();
   private closing?: Promise<void>;
 
   async registerManual(template: Template): Promise<{ success: boolean }> {
@@ -141,6 +141,7 @@ export class DirectCodeModeClient implements CodeModeClient {
           this.tools.set(name, {
             metadata: { name, description: tool.description ?? "", inputs, outputs },
             server, remoteName: tool.name,
+            publicName: `${template.name}.${serverName}.${tool.name}`,
           });
         }
       }
@@ -249,12 +250,16 @@ export class DirectCodeModeClient implements CodeModeClient {
    * leave the later registration answering for both, so discovery fails here
    * for interfaces and chains alike, before any guest code can run.
    */
-  private toolInterfaces(): (readonly [string, string])[] {
-    const interfaces = [...this.tools.values()].map(({ metadata }) => [metadata.name, codeModeToolInterface(metadata)] as const);
+  private toolCatalog(): { name: string; publicName: string; accessName: string; metadata: CodeModeTool }[] {
+    const entries = [...this.tools.values()].map(({ metadata, publicName }) => ({
+      name: metadata.name,
+      publicName,
+      accessName: toolAccessName(metadata.name).join("."),
+      metadata,
+    }));
     const access = new Map<string, string>();
-    for (const [name] of interfaces) {
-      const guest = toolAccessName(name).join(".");
-      const claimant = access.get(guest);
+    for (const { name, accessName } of entries) {
+      const claimant = access.get(accessName);
       if (claimant !== undefined) {
         // Name the tools as advertised. The public envelope redacts a
         // credential from that text, but not from its mapped guest name,
@@ -265,13 +270,29 @@ export class DirectCodeModeClient implements CodeModeClient {
           "Ask the MCP server operator to rename one of the conflicting tools. If the collision comes from a custom Vision server, disable it with Z_AI_VISION_MCP=0.",
         );
       }
-      access.set(guest, name);
+      access.set(accessName, name);
     }
-    return interfaces;
+    return entries;
   }
 
-  async getAllToolsTypeScriptInterfaces(): Promise<string> {
-    return codeModeInterfaces(this.toolInterfaces().map(([, text]) => text));
+  private toolInterfaces(): (readonly [string, string])[] {
+    return this.toolCatalog().map(({ name, metadata }) => [name, codeModeToolInterface(metadata)] as const);
+  }
+
+  async getAllToolsTypeScriptInterfaces(filter?: string): Promise<string> {
+    // Collision validation is catalog-wide: toolCatalog() runs over every
+    // discovered tool before the presentation filter selects which generated
+    // interfaces to publish, so filtering can never make a colliding catalog
+    // appear valid on this surface alone.
+    const catalog = this.toolCatalog();
+    const needle = typeof filter === "string" && filter.length > 0 ? filter.toLowerCase() : undefined;
+    // Plain discovery matches the dotted public name. The TypeScript surface
+    // prints the sanitized access name instead, so accept both spellings.
+    const selected = needle === undefined
+      ? catalog
+      : catalog.filter(({ publicName, accessName }) =>
+        publicName.toLowerCase().includes(needle) || accessName.toLowerCase().includes(needle));
+    return codeModeInterfaces(selected.map(({ metadata }) => codeModeToolInterface(metadata)));
   }
 
   async callToolChain(code: string, timeout: number, typescript = false): Promise<CodeModeResult> {

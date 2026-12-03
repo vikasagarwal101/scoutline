@@ -78,6 +78,7 @@ The wait stops the release before either publication in these cases.
 - No matching run is registered in time, or more than one run matches.
 - A later lookup omits the registered run or returns a different run for the same commit.
 - A lookup fails, times out, or returns an unreadable response.
+- A lookup reaches the 10-run response limit. Additional runs may have been omitted.
 - The run finishes with a conclusion other than `success` or is still running when the wait ends.
 - A polling delay fails or the wait receives `SIGINT`, `SIGTERM`, or `SIGHUP`.
 

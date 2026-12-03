@@ -844,7 +844,10 @@ describe("archive diff review fixes", () => {
   });
 
   it("rejects impossible calendar fields: 2023-02-30, 2023-02-29 (non-leap), month 00/13 (review round 2)", () => {
-    for (const bad of ["2023-02-30", "2023-02-29", "2023-00-10", "2023-13-01"]) {
+    // 0020-02-30: the validator is shared with the history cutoffs, which
+    // leave a year below 32 alone outside the ISO spelling (#463). Archive
+    // input has passed the ISO grammar gate, so it is judged at any year.
+    for (const bad of ["2023-02-30", "2023-02-29", "2023-00-10", "2023-13-01", "0020-02-30"]) {
       assert.throws(() => resolveSinceInstant(bad, () => 0), ValidationError, bad);
     }
   });

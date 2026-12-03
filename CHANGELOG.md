@@ -5,6 +5,11 @@
 ### Fixed
 
 - **Vision MCP tool-cache profile isolation & env enablement (#465):** Tool-discovery cache entries (`tools/` under the cache root) now key enabled-vision catalogs by the effective vision server command, parsed arguments, and working directory (`Z_AI_VISION_MCP_CWD` or the process working directory, preserving raw symlink/`..` paths and adding `baseCwd` for relative `cwd`s), while binding cache reads and writes on a live `ZaiMcpClient` instance to the profile actually registered until `close()`. Pre-fix un-profiled enabled-vision entries miss cleanly without being reused, legacy `v1` entries found at the active profile key path unlink on miss, and `--no-vision` / `Z_AI_VISION_MCP=0|false` retain warm reuse across vision profile changes. Ordinary (non-TypeScript) `scoutline tools`, `scoutline tool`, and `scoutline call` now leave `--vision`/`--no-vision` unset as `undefined` so `Z_AI_VISION_MCP=0|false` disables the vision server as documented unless `--vision` is passed explicitly (`tools --typescript` keeps its existing behavior).
+- **Tavily research resume (#439, #440, #442):** Deliver completed reports and
+  terminal errors even when another invocation holds the resume lock. An
+  expired attempt cannot start a queued initial create. A create sent before
+  expiry can still save its returned ID, and adopting another invocation's
+  replacement leaves the caller's own one-recreation allowance available.
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
 - Warm web and science searches append a repeat marker only for a matching
@@ -50,6 +55,7 @@
   name an existing heading or path.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
 
+- **Impossible calendar dates in history cutoffs (#463):** `scoutline history recall --as-of` and `scoutline history export --since` now exit 1 with `VALIDATION_ERROR` for a year-first numeric date whose day does not exist, such as `2026-02-30`, `2026-02-29` outside a leap year, or the unpadded `2026-2-30`. `Date.parse` rolled such a day into the next month and silently moved the boundary to March 2 or March 1. Valid ISO dates and timestamps, epoch milliseconds and the inclusive boundary rules are unchanged. Other legacy spellings such as `2026/02/30`, `02/30/2026` and `Feb 30 2026`, and year-first dates with a year below 32 that are not in ISO form, such as `0012-2-30`, still go through V8's legacy parser unchecked.
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

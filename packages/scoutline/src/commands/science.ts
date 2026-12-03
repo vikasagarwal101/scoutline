@@ -263,6 +263,7 @@ async function applyScienceOutputBudget(
     readonly deps: HandlerDependencies;
     readonly outputMode: OutputMode;
     readonly explicitProvider?: string;
+    readonly providerRouting?: ProviderRouting;
     /** #140 wave 1 (F1): rides the compaction artifact metadata. */
     readonly noCache?: boolean;
   },
@@ -285,7 +286,7 @@ async function applyScienceOutputBudget(
         ...(options.explicitProvider !== undefined ? { provider: options.explicitProvider } : {}),
         ...(options.noCache ? { "no-cache": true } : {}),
       },
-      provider: {
+      provider: options.providerRouting ?? {
         mode: "single",
         ...(options.explicitProvider !== undefined ? { requested: options.explicitProvider } : {}),
         effective: "science",
@@ -1111,26 +1112,37 @@ export async function handleScience(
   const explicitProvider = flagProvider ?? options.explicitProvider ?? envProvider;
   // --save on science (ruling): the save hook beside the journal hook,
   // same invocation seam as every save-capable handler. Provider
-  // routing is the pre-run pin or the D5 first arm; the hook's capture
-  // override replaces `effective` with the supplier that ACTUALLY
-  // served (the same cell the journal uses — saveRef cross-links).
-  const saveHook = createSaveArtifactHook(deps, {
-    command: "science",
-    outputMode,
-    args: {
-      ...(explicitProvider !== undefined ? { provider: explicitProvider } : {}),
-      ...(deps.fallbackEnabled ? {} : { "no-fallback": true }),
-      ...(noCache ? { "no-cache": true } : {}),
-    },
-    provider: {
-      mode: "single",
-      ...(explicitProvider !== undefined ? { requested: explicitProvider } : {}),
-      effective:
-        explicitProvider !== undefined && explicitProvider !== "all"
-          ? (explicitProvider as ProviderId)
-          : "openalex",
-    },
-  });
+  // routing resolves after dispatch from the settled science outcome
+  // (fan-out records {mode:"fanout", arms} in deterministic D5 order;
+  // single runs record requested + effective + servedFrom).
+  let saveProvider: ProviderRouting | undefined;
+  const saveArgs = {
+    ...(explicitProvider !== undefined ? { provider: explicitProvider } : {}),
+    ...(deps.fallbackEnabled ? {} : { "no-fallback": true }),
+    ...(noCache ? { "no-cache": true } : {}),
+  };
+  const fallbackSaveProvider: ProviderRouting = {
+    mode: "single",
+    ...(explicitProvider !== undefined ? { requested: explicitProvider } : {}),
+    effective:
+      explicitProvider !== undefined && explicitProvider !== "all"
+        ? (explicitProvider as ProviderId)
+        : "openalex",
+  };
+  const saveHook: SaveHook | undefined =
+    deps.save === undefined
+      ? undefined
+      : async (hookContext) => {
+          const delegate = createSaveArtifactHook(deps, {
+            command: "science",
+            outputMode,
+            args: saveArgs,
+            provider: saveProvider ?? fallbackSaveProvider,
+          });
+          if (delegate !== undefined) {
+            await delegate(hookContext);
+          }
+        };
 
   const selectionOpts: SupplierSelection = {
     ...(explicitProvider !== undefined ? { explicitProvider } : {}),
@@ -1234,6 +1246,12 @@ export async function handleScience(
             // shape's cache truth (direct knowledge from the consult
             // owner — never the capture cell).
             journalServedFrom = served.servedFrom;
+            saveProvider = {
+              mode: "single",
+              requested: explicitProvider ?? arms[0]?.id ?? served.armId,
+              effective: served.armId,
+              servedFrom: served.servedFrom,
+            };
             const single: CommandResult = {
               kind: "data",
               data: served.works,
@@ -1403,6 +1421,24 @@ export async function handleScience(
         if (!journalFannedOut && settled.length === 1) {
           journalServedFrom = armCacheHits[0] === true ? "cache" : "live";
         }
+        const fanoutRouting: ProviderRouting | undefined = journalFannedOut
+          ? {
+              mode: "fanout",
+              ...(explicitProvider !== undefined ? { requested: explicitProvider } : {}),
+              arms: journalArms,
+            }
+          : undefined;
+        if (fanoutRouting !== undefined) {
+          saveProvider = fanoutRouting;
+        } else {
+          const singleArmId = journalArms[0] ?? arms[0]?.id ?? "openalex";
+          saveProvider = {
+            mode: "single",
+            requested: explicitProvider ?? singleArmId,
+            effective: singleArmId,
+            servedFrom: journalServedFrom,
+          };
+        }
         // T10 merge: DOI-first dedup identity (exact-url fallback) +
         // D12 field-wise union enrichment, first-arm (D5 order)
         // preference — mergeScienceWorks below.
@@ -1419,6 +1455,7 @@ export async function handleScience(
           deps,
           outputMode,
           ...(explicitProvider !== undefined ? { explicitProvider } : {}),
+          ...(fanoutRouting !== undefined ? { providerRouting: fanoutRouting } : {}),
           noCache,
         });
       },
@@ -1509,6 +1546,7 @@ export async function handleScience(
         );
       }
       let work: ScienceWork | undefined;
+      let servingArmId: string | undefined;
       for (let attempt = 0; attempt < arms.length; attempt += 1) {
         const arm: ScienceDescriptorLike = arms[attempt] as ScienceDescriptorLike;
         const capability = arm.create({ env: deps.env }).science?.get;
@@ -1543,6 +1581,7 @@ export async function handleScience(
               throwCallerAborted();
             }
             work = cached;
+            servingArmId = arm.id;
             journalCacheHit = true;
             break;
           }
@@ -1559,6 +1598,7 @@ export async function handleScience(
           if (!noCache && cacheKey !== undefined) {
             await deps.scienceCache.set(cacheKey, work);
           }
+          servingArmId = arm.id;
           break;
         } catch (error) {
           // A caller cancel ends the walk (same ruling as the pinned-search
@@ -1583,6 +1623,13 @@ export async function handleScience(
           "This is an internal error.",
         );
       }
+      const effectiveGetArm = servingArmId ?? arms[0]?.id ?? "openalex";
+      saveProvider = {
+        mode: "single",
+        requested: explicitProvider ?? arms[0]?.id ?? effectiveGetArm,
+        effective: effectiveGetArm,
+        servedFrom: journalCacheHit ? "cache" : "live",
+      };
       journalWork = work;
       const result: CommandResult = {
         kind: "data",

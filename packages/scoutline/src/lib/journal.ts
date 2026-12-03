@@ -14,6 +14,7 @@
  */
 import { createHash, randomBytes as cryptoRandomBytes } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { atomicReplaceFile } from "./config-store.js";
 import {
   DEFAULT_LOCK_STALE_MS,
@@ -595,17 +596,14 @@ export function remintRequestId(
 
 /**
  * Append under the write lock, but ATOMICALLY decide whether to write a
- * full entry or a tiny repeat marker based on whether the current log
- * already has a full entry whose cacheKey matches.
+ * full entry or a tiny repeat marker using a prior full entry with
+ * the same cacheKey. A web or science fan-out key identifies one arm.
+ * Fan-out repeats validate the latest entry's merged result, while
+ * pinned searches use the latest single entry for their supplier.
  *
  * The read-check-append runs as one critical section under the
  * artifacts-write lock — two concurrent cache hits after `history clear`
- * never both write a full entry under the same cacheKey (the check-then-
- * act race the plan calls out).
- *
- * The pre-built full entry is the "journal-cold" default. If the
- * cacheKey map resolves to a prior full entry, the marker builder is
- * called with that requestId and the result is appended instead.
+ * see each other's writes before deciding whether they can repeat.
  */
 export async function appendJournalEntryMaybeRepeat(
   dir: string,
@@ -616,13 +614,41 @@ export async function appendJournalEntryMaybeRepeat(
   const { notice } = await appendUnderArtifactsLock(
     dir,
     (current) => {
-      const map = buildJournalCacheKeyMapFromLog(current.log);
-      const prior = fullEntry.cacheKey ? map.get(fullEntry.cacheKey) : undefined;
+      let repeatOf: string | undefined;
+      const { provider, cacheKey, capability } = fullEntry;
+      if (cacheKey && (capability === "search" || capability === "science")) {
+        const entries = current.log.entries as readonly (SaveLogEntry | JournalLogEntry | JournalRepeatMarker)[];
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+          const prior = entries[index];
+          if (prior?.kind !== "journal" || !("cacheKey" in prior) || prior.cacheKey !== cacheKey) continue;
+          if (provider.mode === "single") {
+            if (
+              prior.capability !== capability ||
+              prior.provider.mode !== "single" ||
+              prior.provider.effective !== provider.effective
+            ) continue;
+            repeatOf = prior.requestId;
+            break;
+          }
+          if (
+            prior.capability === capability &&
+            prior.query === fullEntry.query &&
+            prior.provider.mode === "fanout" &&
+            isDeepStrictEqual(new Set(prior.provider.arms), new Set(provider.arms)) &&
+            isDeepStrictEqual(prior.skeleton.results, fullEntry.skeleton.results)
+          ) {
+            repeatOf = prior.requestId;
+          }
+          break;
+        }
+      } else if (cacheKey) {
+        repeatOf = buildJournalCacheKeyMapFromLog(current.log).get(cacheKey);
+      }
       // Markers carry no requestId (shape-pinned), so the collision
       // remint only ever bites on the full-entry branch. The log read
       // and the write share this lock critical section, so the check
       // is race-free.
-      return prior !== undefined ? makeMarker(prior) : remintJournalCollision(current, fullEntry);
+      return repeatOf !== undefined ? makeMarker(repeatOf) : remintJournalCollision(current, fullEntry);
     },
     options,
   );

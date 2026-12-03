@@ -22,7 +22,11 @@ journal is a user-serving feature, not a tracker; the store is local-only,
 - Warm/cold cache distinction drives entry size (generations + repeat
   markers): cache miss → full skeleton entry; cache hit → tiny repeat
   marker (`repeatOf` + timestamp); journal-cold-but-cache-warm → full
-  entry once. An in-place counter bump was rejected — it breaks the
+  entry once. Warm web and science fan-out also write a full entry when
+  the prior full entry differs in merged journal results or supplier routing.
+  Warm pinned web and science repeats target a full single-provider entry
+  with the same cache key, capability, and effective supplier.
+  An in-place counter bump was rejected — it breaks the
   append-only store contract and loses per-ask timestamps.
 - Journaling changes NO provider-call volume. The response cache alone
   prevents repeat calls; provider-call savings attributed to the journal

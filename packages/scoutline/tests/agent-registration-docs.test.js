@@ -150,7 +150,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #477: the judge-guide link in the requirements-mode paragraph
 // became an absolute repository URL, because the relative path left the
 // shipped skill tree. No other body copy changed.
-const SKILL_BODY_SHA256 = "a7efb364d5c0d277340ea0f5ca1b9529d0005475a7ffb3beef0f9ebfbd2cbb56";
+const SKILL_BODY_SHA256 = "fae7c1c52641b86fd9e87597eebddb251496c0b5dc95afd8f43325432c73b34b";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

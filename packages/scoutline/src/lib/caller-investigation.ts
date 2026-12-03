@@ -296,6 +296,12 @@ function cut(text: string, start: number, size: number): string {
 function page(base: Obj, text: string, offset: number, maxChars: number, next: (offset:number)=>string, secrets: readonly string[]): Obj {
   if (!Number.isSafeInteger(offset) || offset<0 || offset>text.length) throw new ValidationError("Invalid cursor offset.");
   if (offset>0 && offset<text.length && /[\uD800-\uDBFF]/.test(text[offset-1]!) && /[\uDC00-\uDFFF]/.test(text[offset]!)) throw new ValidationError("Cursor offset splits a surrogate-pair character.");
+  // A terminal page has no cursor and can be smaller than a partial page.
+  // Avoid serializing an oversized remainder that cannot fit even before its envelope.
+  if (text.length-offset<=maxChars) {
+    const terminal={...base,content:text.slice(offset),range:[offset,text.length],totalChars:text.length,contentIncomplete:false,cursor:null};
+    if (JSON.stringify({...terminal,resultSha256:"sha256:"+"0".repeat(64)}).length<=maxChars) return bounded(terminal,maxChars,secrets);
+  }
   let low=0,high=text.length-offset,best:Obj|undefined;
   while(low<=high){const size=Math.floor((low+high)/2),content=cut(text,offset,size),end=offset+content.length;
     const candidate={...base,content,range:[offset,end],totalChars:text.length,contentIncomplete:end<text.length,cursor:end<text.length?next(end):null};

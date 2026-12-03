@@ -46,6 +46,8 @@
   skill into every documented agent home, then requires every relative path
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
+- **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

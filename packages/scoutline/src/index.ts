@@ -7787,15 +7787,20 @@ export async function main(
       // Determine the subcommand through the parser (not positional
       // assumption): options may precede `get`/`cdx`.
       const archiveSubcommand = parseArchiveTokens(commandArgs).subcommand;
-      const archiveOutputMode =
-        forceRaw && outputFormat === undefined && archiveSubcommand === "get"
-          ? ("compact" as OutputMode)
-          : outputMode;
+      // #444: this is the ONLY routing that treats the replay as an exact
+      // text surface — `--raw` choosing the mode itself. An explicit `-O`
+      // keeps ordinary presentation (JSON envelope or terminated text).
+      const rawTextReplay =
+        forceRaw && outputFormat === undefined && archiveSubcommand === "get";
+      const archiveOutputMode = rawTextReplay
+        ? ("compact" as OutputMode)
+        : outputMode;
       return await handleArchive(
         commandArgs,
         archiveOutputMode,
         buildHandlerDeps(env, envSecrets, true),
         forceRaw,
+        rawTextReplay,
       );
     } catch (error) {
       invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));

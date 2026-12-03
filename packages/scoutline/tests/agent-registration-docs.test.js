@@ -153,7 +153,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #458 for web and science fan-out and pinned journal repeat eligibility.
 // Rebaselined at #444 for the archive `--raw` decoded-text/newline note.
 // No other body copy changed.
-const SKILL_BODY_SHA256 = "d61d07e29aeb9a9815bb6bf09c80a0c4dcaa1489bf0d00b2eb74b0af2ec86371";
+const SKILL_BODY_SHA256 = "fffb98000450aabe8badca8a1bc87d6437da38697ac149a55d2859cabe3ddf3b";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

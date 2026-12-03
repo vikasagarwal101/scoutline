@@ -1003,9 +1003,11 @@ do not conflate with the tick contract.
   with guid `{targetId}:{gen}`
 - `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
   URL of the capture served after redirects. `--raw` replays the decoded text
-  with its trailing-newline state preserved (output redaction still applies, so
-  redacted output can differ from the served body; a binary capture reports a
-  status line) and an explicit `-O` still wins. Both archive replay commands
+  with its trailing-newline state preserved when `--raw` selects the output
+  mode itself (output redaction still applies, so redacted output can differ
+  from the served body; a binary capture reports a status line), while an
+  explicit `-O` still wins and keeps its mode's ordinary presentation. Both
+  archive replay commands
   return `NETWORK_ERROR` if the final replay cannot identify the served capture.
 - `archive diff <url> --since <date|duration>` selects the newest CDX capture
   at or before the instant and reports the served timestamp. Diff returns

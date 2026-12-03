@@ -9,9 +9,10 @@
  * no live provider traffic, no credentials, no real `~/.scoutline` state.
  *
  * Environment condition the regression relies on: stdout is a FILE (not a
- * TTY) and no `-O` is given, so `--raw` on `get` resolves to the `compact`
- * text presentation (src/index.ts archive branch). The fix itself is
- * mode-independent, but this is the installed-CLI shape the issue reported.
+ * TTY) and no `-O` is given, so `--raw` on `get` selects the output mode and
+ * resolves to the `compact` text presentation (src/index.ts archive branch).
+ * An explicit `-O` keeps the ordinary presentation, terminator included —
+ * pinned below, because that distinction is part of the contract.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -142,6 +143,23 @@ test("ordinary text presentation without --raw keeps its terminator", async () =
   const result = await runReplay({ slug: "text", bytes: body, args: ["-O", "compact"] });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.stdout.toString("hex"), Buffer.concat([body, Buffer.from("\n")]).toString("hex"));
+});
+
+test("explicit text output under --raw keeps its ordinary terminator", async () => {
+  const body = Buffer.from("\u03a9!", "utf8");
+  for (const mode of ["compact", "tty", "markdown", "refs"]) {
+    const result = await runReplay({
+      slug: `explicit-${mode}`,
+      bytes: body,
+      args: ["--raw", "-O", mode],
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(
+      result.stdout.toString("hex"),
+      Buffer.concat([body, Buffer.from("\n")]).toString("hex"),
+      `${mode} keeps the ordinary text terminator`,
+    );
+  }
 });
 
 test("binary replay keeps the newline-terminated status presentation", async () => {

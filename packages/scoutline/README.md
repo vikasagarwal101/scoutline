@@ -868,7 +868,7 @@ scoutline investigate --caller-request-json '{"schemaVersion":1,"operation":"sta
 
 ## Usage
 
-`read --timeout` and `research --timeout` take positive whole seconds. Research accepts at most 2,147,483 seconds. Jina Reader caps its wire timeout at 180 seconds and bounds its buffered local deadline to Node’s timer limit.
+`read --timeout` and `research --timeout` take positive whole seconds. Research accepts at most 2,147,483 seconds. Jina Reader caps its wire timeout at 180 seconds; Jina, Parallel, and Tavily bound their buffered local deadlines to Node’s timer limit.
 
 The CLI is self-documenting. Use `--help` at any level:
 

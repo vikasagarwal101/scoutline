@@ -2432,9 +2432,13 @@ async function handleRead(
   forceRaw = false,
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
+  if (flags.help || flags.h) {
+    deps.invocation.writeStdout(READ_HELP);
+    return 0;
+  }
   const timeout = parseCommandTimeout(args, Number.MAX_SAFE_INTEGER);
 
-  if (flags.help || flags.h || positional.length === 0) {
+  if (positional.length === 0) {
     deps.invocation.writeStdout(READ_HELP);
     return 0;
   }
@@ -2960,7 +2964,6 @@ async function handleResearch(
   deps: HandlerDependencies,
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
-  const timeout = parseCommandTimeout(args, Math.floor(TIMEOUT_MS_MAX / 1000));
 
   // Local-context plan, Ticket 2 (DESIGN D1 placement pin): the
   // `--context` value-shape check runs BEFORE the help-gate below —
@@ -2990,7 +2993,12 @@ async function handleResearch(
     );
   }
 
-  if (flags.help || flags.h || positional.length === 0) {
+  if (flags.help || flags.h) {
+    deps.invocation.writeStdout(RESEARCH_HELP);
+    return 0;
+  }
+  const timeout = parseCommandTimeout(args, Math.floor(TIMEOUT_MS_MAX / 1000));
+  if (positional.length === 0) {
     deps.invocation.writeStdout(RESEARCH_HELP);
     return 0;
   }

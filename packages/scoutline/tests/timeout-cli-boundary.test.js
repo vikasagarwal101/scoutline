@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const preload = resolve('tests/fixtures/timeout-boundary/preload.mjs');
-async function run(command, timeoutArgs) {
+async function run(command, timeoutArgs, selectedProvider) {
   const root = await mkdtemp(join(tmpdir(), 'timeout-cli-'));
   try {
     await mkdir(join(root, 'home'));
@@ -16,8 +16,8 @@ async function run(command, timeoutArgs) {
     const env = { PATH: process.env.PATH, HOME: join(root, 'home'), TMPDIR: root,
       SCOUTLINE_CONFIG_DIR: join(root, 'config'), SCOUTLINE_CACHE_DIR: join(root, 'cache'),
       SCOUTLINE_ARTIFACTS_DIR: join(root, 'artifacts'), JINA_API_KEY: 'synthetic',
-      PARALLEL_API_KEY: 'synthetic', LEDGER: ledger };
-    const provider = command === 'read' ? 'jina' : 'parallel';
+      PARALLEL_API_KEY: 'synthetic', TAVILY_API_KEY: 'synthetic', LEDGER: ledger };
+    const provider = selectedProvider ?? (command === 'read' ? 'jina' : 'parallel');
     const operand = command === 'read' ? 'https://example.test' : 'synthetic query';
     let result;
     try { result = await exec(process.execPath, ['--import', preload, 'bin/scoutline.js', '--provider', provider, '--no-fallback', command, operand, '--no-cache', '--no-journal', ...timeoutArgs], { env }); }
@@ -31,7 +31,7 @@ for (const command of ['read', 'research']) {
   test(`${command} rejects malformed timeout before operation dispatch`, async () => {
     for (const args of [['--timeout'], ['--timeout', ''], ['--timeout='], ['--timeout', 'nope'], ['--timeout', '2x'], ['--timeout', '--no-cache'], ['--timeout', '2x', '--timeout', '2'], ['--timeout', '0'], ['--timeout', '1.5']]) {
       const result = await run(command, args);
-      assert.notEqual(result.code, 0, JSON.stringify(args));
+      assert.ok(result.code > 0, JSON.stringify(args));
       assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/);
       assert.match(result.stderr + result.stdout, /--timeout/);
       assert.equal(result.rows.filter(row => row.url.startsWith(command === 'read' ? 'https://r.jina.ai/' : 'https://api.parallel.ai/v1/tasks/runs')).length, 0, JSON.stringify(args));
@@ -58,5 +58,34 @@ test('Jina buffered timer survives both sides of Node limit and retains wire cap
     const result = await run('read', ['--timeout', seconds]);
     assert.equal(result.code ?? 0, 0, result.stderr);
     assert.equal(result.rows.find(row => row.url.startsWith('https://r.jina.ai/'))?.timeout, '180');
+  }
+});
+
+test('explicit command help takes precedence over a malformed timeout', async () => {
+  for (const command of ['read', 'research']) {
+    for (const args of [['--help', '--timeout', 'nope'], ['--help', '--timeout']]) {
+      const result = await run(command, args);
+      assert.equal(result.code ?? 0, 0, result.stderr);
+      assert.match(result.stdout, /--timeout/);
+      assert.equal(result.rows.length, 0);
+    }
+  }
+});
+
+test('Parallel buffered reader timer stays representable without changing the wire value', async () => {
+  for (const seconds of [2147478, 2147479]) {
+    const result = await run('read', ['--timeout', String(seconds)], 'parallel');
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    const row = result.rows.find(row => row.url === 'https://api.parallel.ai/v1/extract');
+    assert.equal(JSON.parse(row.body).advanced_settings.fetch_policy.timeout_seconds, seconds);
+  }
+});
+
+test('Tavily buffered reader timer stays representable without changing the wire value', async () => {
+  for (const seconds of [2147478, 2147479]) {
+    const result = await run('read', ['--timeout', String(seconds)], 'tavily');
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    const row = result.rows.find(row => row.url === 'https://api.tavily.com/extract');
+    assert.equal(JSON.parse(row.body).timeout, seconds);
   }
 });

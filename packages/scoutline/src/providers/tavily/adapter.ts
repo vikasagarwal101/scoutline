@@ -97,6 +97,7 @@ import {
   withAsyncFileLock,
   DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_LOCK_STALE_MS,
+  LockTimeoutError,
 } from "../../lib/async-file-lock.js";
 import { requireTavilyApiKey, isTavilyConfigured } from "./credentials.js";
 import {
@@ -1070,7 +1071,8 @@ function createTavilyResearchCapability(
          * matches this invocation's. A concurrent caller may have
          * already replaced the state with a newer task; deleting their
          * state would reopen the double-create path. Failures are
-         * swallowed (best-effort cleanup).
+         * swallowed (best-effort cleanup). An earned terminal outcome
+         * must not wait behind a live lock holder.
          */
         const safeRemoveState = async (id: string, abortSignal?: AbortSignal): Promise<void> => {
           await withAsyncFileLock(
@@ -1092,7 +1094,7 @@ function createTavilyResearchCapability(
                 }
               }
             },
-            lockOpts,
+            { ...lockOpts, noWait: true, reapStaleOnNoWait: true, signal: abortSignal },
           ).catch((error: unknown) => {
             if (abortSignal?.aborted) throw error;
           });
@@ -1121,13 +1123,17 @@ function createTavilyResearchCapability(
               // Re-check under the lock — another caller may have
               // created and persisted while we waited to acquire.
               const state = await researchStateFile.read(identityHash);
+              if (signal?.aborted) {
+                throw new TimeoutError(0, "Research polling aborted");
+              }
               if (state !== null) {
                 return state.requestId;
               }
               // No existing task: POST to create one. NO retry — a
               // transient POST failure is terminal (the user re-runs);
               // retrying risks a double-charge if the POST succeeded
-              // server-side but the response was lost.
+              // server-side but the response was lost. Once admitted,
+              // persist the returned ID even if the attempt expires.
               return createResearchTask(
                 apiKey,
                 request,
@@ -1136,7 +1142,7 @@ function createTavilyResearchCapability(
                 transport,
               );
             },
-            lockOpts,
+            { ...lockOpts, signal },
           );
         }
 
@@ -1177,7 +1183,6 @@ function createTavilyResearchCapability(
               await safeRemoveState(requestId, signal);
               throw new ApiError("Tavily research task not found after recreation", 500);
             }
-            recreatedAfterNotFound = true;
             // Route the recreation through the same lock as initial
             // creation so concurrent callers hitting not_found serialize.
             // Under the lock, reread the state file:
@@ -1215,6 +1220,7 @@ function createTavilyResearchCapability(
                   }
                   throw new TimeoutError(0, "Research polling aborted");
                 }
+                recreatedAfterNotFound = true;
                 return createResearchTask(
                   apiKey,
                   request,
@@ -1237,6 +1243,9 @@ function createTavilyResearchCapability(
           await sleep(pollIntervalMs);
         }
       } catch (error) {
+        if (signal?.aborted && error instanceof LockTimeoutError) {
+          throw normalizeTavilyError(new TimeoutError(0, "Research polling aborted"));
+        }
         throw normalizeTavilyError(error);
       }
     },

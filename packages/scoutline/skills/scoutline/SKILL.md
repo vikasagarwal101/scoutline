@@ -326,7 +326,7 @@ wire count; DeepSeek caps it at 50.
 
 DeepSeek search uses `site:` and `after:` query operators, a 128-Unicode-character
 final-query limit, and a wire count capped at 50. It rejects location, content-size,
-and video controls. Reader returns Markdown and honors `--timeout`; text format,
+and video controls. Reader returns Markdown and honors `--timeout` in positive whole seconds; text format,
 image stripping, summaries, and formatting toggles are unsupported. Fetch reports
 no redirect destination, so `finalUrl` preserves the requested URL.
 
@@ -605,7 +605,7 @@ cat reqs.json | scoutline investigate --requirements -
 | watch | Keyless page monitoring (credential-free, stateful; rejected under `--isolated`) | `--help` for `add`/`list`/`remove`/`run`/`feed`; `run --timeout <ms>` sets the per-tick fetch timeout; `run` exits 0/1/2 |
 | crawl | Multi-page website traversal (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
 | map | URL-set discovery without fetching pages (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
-| research | Deep research with citations (seven providers; 4-250 credits) | `--help` for model/citation/timeout and local context |
+| research | Deep research with citations (seven providers; 4-250 credits) | `--timeout` takes positive whole seconds up to 2147483; `--help` for model/citation and local context |
 | investigate | Local investigation pipeline returning an EvidencePack (ADR-0013); `--verify` adds claim verdicts (cue-heuristic, hint-grade) | `--help` for planner tiers, controls, and cost |
 | repo | GitHub code search and reading (Z.AI) | `--help` for tree/search/read/brief |
 | quota | Provider-normalized plan usage dashboard | `--help` for `--all-providers` |

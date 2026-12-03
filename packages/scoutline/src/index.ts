@@ -1,3 +1,4 @@
+import { TIMEOUT_MS_MAX } from "./lib/timeout.js";
 /**
  * scoutline - CLI for Z.AI capabilities
  */
@@ -490,6 +491,21 @@ function collectLongFlagValues(args: string[], name: string): (string | true)[] 
     }
   }
   return values;
+}
+
+// Validate original occurrences: parseArgs retains only the last one.
+function parseCommandTimeout(args: string[], maxSeconds: number): number | undefined {
+  const values = collectLongFlagValues(args, "timeout");
+  for (const raw of values) {
+    if (typeof raw !== "string" || !/^\d+$/.test(raw) ||
+        !Number.isSafeInteger(Number(raw)) || Number(raw) < 1 || Number(raw) > maxSeconds) {
+      throw new ValidationError(
+        "Invalid --timeout value.",
+        `Pass a positive whole number of seconds, at most ${maxSeconds}.`,
+      );
+    }
+  }
+  return values.length ? Number(values[values.length - 1]) : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -2416,6 +2432,7 @@ async function handleRead(
   forceRaw = false,
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
+  const timeout = parseCommandTimeout(args, Number.MAX_SAFE_INTEGER);
 
   if (flags.help || flags.h || positional.length === 0) {
     deps.invocation.writeStdout(READ_HELP);
@@ -2517,7 +2534,7 @@ async function handleRead(
     noImages: flags["no-images"] === true ? true : undefined,
     noCache: flags["no-cache"] === true,
     withLinks: flags["with-links"] === true,
-    timeout: flags.timeout ? parseInt(flags.timeout as string, 10) : undefined,
+    timeout,
     noGfm: flags["no-gfm"] === true,
     keepImgDataUrl: flags["keep-img-data-url"] === true,
     withImagesSummary: flags["with-images-summary"] === true,
@@ -2943,6 +2960,7 @@ async function handleResearch(
   deps: HandlerDependencies,
 ): Promise<number> {
   const { flags, positional } = parseArgs(args);
+  const timeout = parseCommandTimeout(args, Math.floor(TIMEOUT_MS_MAX / 1000));
 
   // Local-context plan, Ticket 2 (DESIGN D1 placement pin): the
   // `--context` value-shape check runs BEFORE the help-gate below —
@@ -3116,7 +3134,7 @@ async function handleResearch(
         outputLength,
         citationFormat,
         domain: flags.domain as string | undefined,
-        timeout: flags.timeout ? parseInt(flags.timeout as string, 10) : undefined,
+        timeout,
         noCache: flags["no-cache"] === true,
         context: resumeContext,
       };

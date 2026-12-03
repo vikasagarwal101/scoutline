@@ -738,7 +738,7 @@ Options:
                          longest; full untrimmed report saved to the
                          artifacts store — recover via "scoutline
                          history show")
-  --timeout <s>          Polling timeout in seconds (default: 300)
+  --timeout <s>          Positive whole seconds, max 2147483 (default: 300)
   --no-cache             Bypass the response cache for this invocation
   --no-journal           Skip the research journal entry for this one call
                          (journaling is on by default; see

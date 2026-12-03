@@ -1,0 +1,62 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const preload = resolve('tests/fixtures/timeout-boundary/preload.mjs');
+async function run(command, timeoutArgs) {
+  const root = await mkdtemp(join(tmpdir(), 'timeout-cli-'));
+  try {
+    await mkdir(join(root, 'home'));
+    const ledger = join(root, 'ledger');
+    const env = { PATH: process.env.PATH, HOME: join(root, 'home'), TMPDIR: root,
+      SCOUTLINE_CONFIG_DIR: join(root, 'config'), SCOUTLINE_CACHE_DIR: join(root, 'cache'),
+      SCOUTLINE_ARTIFACTS_DIR: join(root, 'artifacts'), JINA_API_KEY: 'synthetic',
+      PARALLEL_API_KEY: 'synthetic', LEDGER: ledger };
+    const provider = command === 'read' ? 'jina' : 'parallel';
+    const operand = command === 'read' ? 'https://example.test' : 'synthetic query';
+    let result;
+    try { result = await exec(process.execPath, ['--import', preload, 'bin/scoutline.js', '--provider', provider, '--no-fallback', command, operand, '--no-cache', '--no-journal', ...timeoutArgs], { env }); }
+    catch (error) { result = error; }
+    let rows = [];
+    try { rows = (await readFile(ledger, 'utf8')).trim().split('\n').map(JSON.parse); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return { ...result, rows };
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+for (const command of ['read', 'research']) {
+  test(`${command} rejects malformed timeout before operation dispatch`, async () => {
+    for (const args of [['--timeout'], ['--timeout', ''], ['--timeout='], ['--timeout', 'nope'], ['--timeout', '2x'], ['--timeout', '--no-cache'], ['--timeout', '2x', '--timeout', '2'], ['--timeout', '0'], ['--timeout', '1.5']]) {
+      const result = await run(command, args);
+      assert.notEqual(result.code, 0, JSON.stringify(args));
+      assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/);
+      assert.match(result.stderr + result.stdout, /--timeout/);
+      assert.equal(result.rows.filter(row => row.url.startsWith(command === 'read' ? 'https://r.jina.ai/' : 'https://api.parallel.ai/v1/tasks/runs')).length, 0, JSON.stringify(args));
+    }
+  });
+  test(`${command} accepts omitted and ordinary timeout`, async () => {
+    for (const args of [[], ['--timeout', '2']]) {
+      const result = await run(command, args);
+      assert.equal(result.code ?? 0, 0, result.stderr);
+      assert.ok(result.rows.length > 0);
+    }
+  });
+}
+test('research timer accepts last whole second and rejects overflow before POST', async () => {
+  const safe = await run('research', ['--timeout', '2147483']);
+  assert.equal(safe.code ?? 0, 0, safe.stderr);
+  assert.ok(safe.rows.some(row => row.method === 'POST'));
+  const overflow = await run('research', ['--timeout', '2147484']);
+  assert.match(overflow.stderr + overflow.stdout, /VALIDATION_ERROR/);
+  assert.equal(overflow.rows.filter(row => row.method === 'POST').length, 0);
+});
+test('Jina buffered timer survives both sides of Node limit and retains wire cap', async () => {
+  for (const seconds of ['2147478', '2147479']) {
+    const result = await run('read', ['--timeout', seconds]);
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    assert.equal(result.rows.find(row => row.url.startsWith('https://r.jina.ai/'))?.timeout, '180');
+  }
+});

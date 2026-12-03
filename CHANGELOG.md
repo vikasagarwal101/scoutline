@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Reader and Research timeout validation (#441, #443):** Reject malformed timeout operands before provider operations. Research accepts whole seconds through 2,147,483; Jina Reader keeps its buffered local deadline within Node’s timer range while retaining its 180-second wire cap.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

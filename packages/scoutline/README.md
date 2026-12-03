@@ -343,8 +343,9 @@ never recorded — they live in the 24h response cache or in an explicit
 **repeat marker**, unless the journal holds no prior full entry under
 that cache key (journal-cold, e.g. after `history clear`), in which case
 the hit records a full entry instead. Warm web and science fan-out also
-require matching merged journal results and supplier routing. Entries are
-self-contained forever:
+require matching merged journal results and supplier routing. A warm pinned
+web or science search repeats a compatible single-provider entry or records
+a full entry. Entries are self-contained forever:
 `cache clear` never
 touches them and nothing is ever re-fetched. Journaling changes no
 provider-call volume; savings come from using `history recall` instead of

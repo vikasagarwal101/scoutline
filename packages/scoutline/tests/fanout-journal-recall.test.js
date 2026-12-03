@@ -161,10 +161,27 @@ for (const { command, first, second, fanout, firstEndpoint, secondEndpoint, cred
     assert.equal(afterRepeat.length, 4);
     assert.equal(afterRepeat[3].repeatOf, mergedEntry.requestId);
     assert.equal(afterRepeat[3].skeleton, undefined);
+
+    const pinnedAfterFanout = search(first);
+    assert.deepEqual(searchRequests(pinnedAfterFanout), []);
+    assert.deepEqual(pinnedAfterFanout.data, pinned.data);
+    const afterPinned = entries();
+    assert.equal(afterPinned.length, 5);
+    assert.equal(afterPinned[4].repeatOf, pinnedEntry.requestId);
+    const recalledAfterPinned = run(["history", "recall", query], { offline: true });
+    assert.deepEqual(recalledAfterPinned.requests, []);
+    const byId = new Map(recalledAfterPinned.data.results.map((row) => [row.requestId, row]));
+    assert.equal(byId.get(mergedEntry.requestId)?.lastAsked, afterRepeat[3].timestamp);
+    assert.deepEqual(byId.get(mergedEntry.requestId)?.results, expected);
+    assert.equal(byId.get(pinnedEntry.requestId)?.lastAsked, afterPinned[4].timestamp);
+    assert.deepEqual(byId.get(pinnedEntry.requestId)?.results, pinnedEntry.skeleton.results);
   });
 }
 
-for (const { label, priorProvider, priorResults, repeats } of [
+const openalex = { mode: "single", effective: "openalex" };
+const openalexCrossref = { mode: "fanout", arms: ["openalex", "crossref"] };
+
+for (const { label, priorProvider, priorResults, priorIdentity, currentProvider = openalexCrossref, repeats } of [
   {
     label: "legacy incomplete skeleton",
     priorProvider: { mode: "fanout", arms: ["openalex", "crossref"] },
@@ -182,12 +199,49 @@ for (const { label, priorProvider, priorResults, repeats } of [
     repeats: false,
   },
   {
+    label: "different capability",
+    priorIdentity: { capability: "search" },
+    priorProvider: { mode: "fanout", arms: ["openalex", "crossref"] },
+    repeats: false,
+  },
+  {
+    label: "different query",
+    priorIdentity: { query: "different original search" },
+    priorProvider: { mode: "fanout", arms: ["openalex", "crossref"] },
+    repeats: false,
+  },
+  {
     label: "same suppliers in a different order",
     priorProvider: { mode: "fanout", arms: ["crossref", "openalex"] },
     repeats: true,
   },
+  {
+    label: "pinned search with only a merged entry",
+    priorProvider: openalexCrossref,
+    currentProvider: openalex,
+    repeats: false,
+  },
+  {
+    label: "pinned search with a same-key entry from another supplier",
+    priorProvider: { mode: "single", effective: "crossref" },
+    currentProvider: openalex,
+    repeats: false,
+  },
+  {
+    label: "pinned search with a same-key entry for another capability",
+    priorProvider: openalex,
+    priorIdentity: { capability: "search" },
+    currentProvider: openalex,
+    repeats: false,
+  },
+  {
+    label: "pinned search with a legacy entry lacking cache provenance",
+    priorProvider: openalex,
+    currentProvider: { ...openalex, servedFrom: "cache" },
+    repeats: true,
+  },
 ]) {
-  test(`fan-out repeat selection with ${label}`, async (t) => {
+  test(`journal repeat selection with ${label}`, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "scoutline-fanout-target-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const results = [
@@ -197,13 +251,14 @@ for (const { label, priorProvider, priorResults, repeats } of [
     const shared = { capability: "science", query, cacheKey: "shared-first-arm-key" };
     const prior = buildJournalEntry({
       ...shared,
+      ...priorIdentity,
       provider: priorProvider,
       skeleton: { results: priorResults ?? results },
       now: () => 1800000000000,
     });
     const current = buildJournalEntry({
       ...shared,
-      provider: { mode: "fanout", arms: ["openalex", "crossref"] },
+      provider: currentProvider,
       skeleton: { results },
       now: () => 1800000001000,
     });

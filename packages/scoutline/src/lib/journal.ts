@@ -596,9 +596,10 @@ export function remintRequestId(
 
 /**
  * Append under the write lock, but ATOMICALLY decide whether to write a
- * full entry or a tiny repeat marker using the latest full entry with
- * the same cacheKey. A search fan-out key identifies only one arm, so
- * the candidate must also represent the same merged journal result.
+ * full entry or a tiny repeat marker using a prior full entry with
+ * the same cacheKey. A web or science fan-out key identifies one arm.
+ * Fan-out repeats validate the latest entry's merged result, while
+ * pinned searches use the latest single entry for their supplier.
  *
  * The read-check-append runs as one critical section under the
  * artifacts-write lock — two concurrent cache hits after `history clear`
@@ -615,11 +616,20 @@ export async function appendJournalEntryMaybeRepeat(
     (current) => {
       let repeatOf: string | undefined;
       const { provider, cacheKey, capability } = fullEntry;
-      if (cacheKey && provider.mode === "fanout" && (capability === "search" || capability === "science")) {
+      if (cacheKey && (capability === "search" || capability === "science")) {
         const entries = current.log.entries as readonly (SaveLogEntry | JournalLogEntry | JournalRepeatMarker)[];
         for (let index = entries.length - 1; index >= 0; index -= 1) {
           const prior = entries[index];
           if (prior?.kind !== "journal" || !("cacheKey" in prior) || prior.cacheKey !== cacheKey) continue;
+          if (provider.mode === "single") {
+            if (
+              prior.capability !== capability ||
+              prior.provider.mode !== "single" ||
+              prior.provider.effective !== provider.effective
+            ) continue;
+            repeatOf = prior.requestId;
+            break;
+          }
           if (
             prior.capability === capability &&
             prior.query === fullEntry.query &&

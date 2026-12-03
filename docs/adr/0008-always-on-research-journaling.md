@@ -24,6 +24,8 @@ journal is a user-serving feature, not a tracker; the store is local-only,
   marker (`repeatOf` + timestamp); journal-cold-but-cache-warm → full
   entry once. Warm web and science fan-out also write a full entry when
   the prior full entry differs in merged journal results or supplier routing.
+  Warm pinned web and science repeats target a full single-provider entry
+  with the same cache key, capability, and effective supplier.
   An in-place counter bump was rejected — it breaks the
   append-only store contract and loses per-ask timestamps.
 - Journaling changes NO provider-call volume. The response cache alone

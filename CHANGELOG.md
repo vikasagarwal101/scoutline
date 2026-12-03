@@ -27,6 +27,17 @@
   staging directory that does not block later acquisitions.
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
+- **Shipped skill and package README links (#477):** the investigation-judge
+  guide links in `skills/scoutline/SKILL.md`,
+  `skills/scoutline/references/advanced.md` and the package `README.md` were
+  repository-relative, so they resolved only inside a repository checkout and
+  dead-ended in the npm tarball and in every deployed agent home. They now use
+  the absolute repository guide URL, the same form as the existing
+  process-isolation links. A new offline link check
+  (`tests/shipped-links.test.js`) builds the packed layout and deploys the
+  skill into every documented agent home, then requires every relative path
+  to resolve inside that layout, and every fragment and repository URL to
+  name an existing heading or path.
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

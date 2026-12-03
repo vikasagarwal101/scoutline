@@ -658,7 +658,7 @@ profiles are metadata-pinned and offline-tested; live compatibility is unverifie
 The selected route needs its own credential
 and explicit transmission consent; keys alone are inert. Without consent,
 deterministic evaluation remains and semantic fields may remain unresolved.
-No selected-route/model fallback occurs. See [judge configuration](../../docs/configuration.md#investigation-judge).
+No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:
 executable bounded-transport supplier subset (tavily, exa, firecrawl,

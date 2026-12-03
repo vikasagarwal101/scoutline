@@ -23,6 +23,7 @@ import * as pathMod from "node:path";
 import { main, findUnknownStrictFlag, STRICT_FLAG_ALLOWLIST } from "../dist/index.js";
 import { useTempConfigDir } from "./helpers/config-dir-pin.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
+import { runProcess } from "./helpers/run-process.js";
 
 useTempConfigDir();
 
@@ -386,6 +387,16 @@ describe("findUnknownStrictFlag (pure)", () => {
       assert.strictEqual(findUnknownStrictFlag("archive", argv), undefined, argv.join(" "));
     }
   });
+
+  it("an unknown command scans nothing, including a name inherited from Object.prototype (#431)", () => {
+    // `command` is user input and indexes the allowlist. The lookup used to
+    // read `constructor` and `toString` off the prototype chain and throw on
+    // `.has` instead of leaving the name to the dispatcher.
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      assert.strictEqual(findUnknownStrictFlag(name, ["--frobnicate"]), undefined, name);
+    }
+    assert.strictEqual(findUnknownStrictFlag("frobnicate", ["--frobnicate"]), undefined);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -459,6 +470,111 @@ describe("SCOUTLINE_STRICT_FLAGS wiring through main()", () => {
       const status = await main(["cache", "stats", "--frobnicate"], deps);
       assert.strictEqual(status, 0);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Compiled CLI: strict mode on a command that is not dispatched (#431)
+// ---------------------------------------------------------------------------
+
+describe("compiled CLI: strict mode on a command that is not dispatched (#431)", () => {
+  const strict = { env: { SCOUTLINE_STRICT_FLAGS: "1" } };
+  const lenient = { env: { SCOUTLINE_STRICT_FLAGS: undefined } };
+  const PAGE = "https://example.com/";
+
+  // The gate indexes the allowlist with the command name. A name inherited
+  // from Object.prototype read a function, or the prototype itself, off the
+  // chain, and `.has` threw: exit 1 with LOAD_ERROR and a rebuild hint
+  // instead of the unknown-command error the dispatcher prints.
+  for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+    it(`strict: ${name} followed by a flag gets the unknown-command error`, async () => {
+      const { stdout, stderr, code } = await runProcess([name, "--frobnicate"], strict);
+      assert.strictEqual(code, 1);
+      const { error, code: errorCode } = JSON.parse(stderr);
+      assert.strictEqual(errorCode, "VALIDATION_ERROR");
+      assert.strictEqual(error, `Unknown command: ${name}`);
+      assert.strictEqual(stdout, "");
+    });
+  }
+
+  it("strict: an ordinary unknown command gets the same error", async () => {
+    const { stdout, stderr, code } = await runProcess(["frobnicate", "--frobnicate"], strict);
+    assert.strictEqual(code, 1);
+    const { error, code: errorCode } = JSON.parse(stderr);
+    assert.strictEqual(errorCode, "VALIDATION_ERROR");
+    assert.strictEqual(error, "Unknown command: frobnicate");
+    assert.strictEqual(stdout, "");
+  });
+
+  it("strict: an inherited name followed by --help is still an unknown command", async () => {
+    const { stdout, stderr, code } = await runProcess(["constructor", "--help"], strict);
+    assert.strictEqual(code, 1);
+    const { error, code: errorCode } = JSON.parse(stderr);
+    assert.strictEqual(errorCode, "VALIDATION_ERROR");
+    assert.strictEqual(error, "Unknown command: constructor");
+    assert.strictEqual(stdout, "");
+  });
+
+  it("strict: a dispatched command still rejects a flag it does not read", async () => {
+    const { stdout, stderr, code } = await runProcess(["cache", "stats", "--frobnicate"], strict);
+    assert.strictEqual(code, 1);
+    const { error, code: errorCode } = JSON.parse(stderr);
+    assert.strictEqual(errorCode, "VALIDATION_ERROR");
+    assert.strictEqual(error, 'unknown flag "--frobnicate" for command "cache" (SCOUTLINE_STRICT_FLAGS is enabled)');
+    assert.strictEqual(stdout, "");
+  });
+
+  it("strict: a dispatched command still runs with a flag it reads", async () => {
+    const { stdout, code } = await runProcess(["cache", "stats", "--capability", "search"], strict);
+    assert.strictEqual(code, 0);
+    assert.notStrictEqual(stdout, "");
+  });
+
+  it("default mode: an inherited name followed by a flag gets the unknown-command error", async () => {
+    const { stdout, stderr, code } = await runProcess(["constructor", "--frobnicate"], lenient);
+    assert.strictEqual(code, 1);
+    const { error, code: errorCode } = JSON.parse(stderr);
+    assert.strictEqual(errorCode, "VALIDATION_ERROR");
+    assert.strictEqual(error, "Unknown command: constructor");
+    assert.strictEqual(stdout, "");
+  });
+
+  it("strict: help stays reachable", async () => {
+    // Bare help returns before the gate; the other two pass it on a command
+    // row and on the archive union row.
+    for (const argv of [["--help"], ["search", "--help"], ["archive", "--help"]]) {
+      const { stdout, code } = await runProcess(argv, strict);
+      assert.strictEqual(code, 0, argv.join(" "));
+      assert.notStrictEqual(stdout, "", argv.join(" "));
+    }
+  });
+
+  it("strict: archive still checks a flag against the subcommand it selects (#410)", async () => {
+    for (const [argv, flag] of [
+      [["cdx", PAGE, "--at", "banana"], "--at"],
+      [["get", PAGE, "--limit", "banana"], "--limit"],
+    ]) {
+      const { stdout, stderr, code } = await runProcess(["archive", ...argv], strict);
+      assert.strictEqual(code, 1, argv.join(" "));
+      const { error, code: errorCode } = JSON.parse(stderr);
+      assert.strictEqual(errorCode, "VALIDATION_ERROR", argv.join(" "));
+      assert.strictEqual(
+        error,
+        `unknown flag "${flag}" for command "archive" (SCOUTLINE_STRICT_FLAGS is enabled)`,
+        argv.join(" "),
+      );
+      assert.strictEqual(stdout, "", argv.join(" "));
+    }
+  });
+
+  it("strict: an archive flag the selected subcommand reads passes the gate", async () => {
+    // Same flag as the cdx row above, which the gate rejects.
+    const { stdout, stderr, code } = await runProcess(["archive", "get", PAGE, "--at", "banana"], strict);
+    assert.strictEqual(code, 1);
+    const { error, code: errorCode } = JSON.parse(stderr);
+    assert.strictEqual(errorCode, "VALIDATION_ERROR");
+    assert.strictEqual(error, 'Invalid --at timestamp: "banana".');
+    assert.strictEqual(stdout, "");
   });
 });
 

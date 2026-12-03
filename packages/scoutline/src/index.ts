@@ -781,8 +781,11 @@ export function findUnknownStrictFlag(
   // subcommand the way dispatch does. With none selected, or an unknown
   // one, the union row applies.
   const route = command === "archive" ? parseArchiveTokens(args).subcommand : undefined;
+  // `command` is user input, so the row must be an own property: a plain
+  // read finds `constructor` and `toString` on the prototype chain (#431).
   const allowed =
-    (route === undefined ? undefined : ARCHIVE_STRICT_FLAGS.get(route)) ?? STRICT_FLAG_ALLOWLIST[command];
+    (route === undefined ? undefined : ARCHIVE_STRICT_FLAGS.get(route)) ??
+    (Object.hasOwn(STRICT_FLAG_ALLOWLIST, command) ? STRICT_FLAG_ALLOWLIST[command] : undefined);
   if (allowed === undefined) return undefined;
   for (const arg of args) {
     if (typeof arg !== "string" || !arg.startsWith("-") || arg.length < 2) continue;

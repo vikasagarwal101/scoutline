@@ -74,6 +74,8 @@ for (const { command, first, second, fanout, firstEndpoint, secondEndpoint, cred
     const preload = join(dir, "fetch.mjs");
     const trace = join(dir, "trace");
     const quotaEndpoint = "https://api.tavily.com/usage";
+    const refreshedTitle = "Refreshed fixture result";
+    let refreshed = false;
     writeFileSync(preload, `
       import { appendFileSync } from "node:fs";
       const fixtures = ${JSON.stringify(fixtures)};
@@ -88,7 +90,11 @@ for (const { command, first, second, fanout, firstEndpoint, secondEndpoint, cred
         if (process.env.FIXTURE_OFFLINE || !Object.hasOwn(fixtures, endpoint)) {
           throw new Error("Unexpected transport: " + endpoint);
         }
-        return Response.json(fixtures[endpoint]);
+        const payload = fixtures[endpoint];
+        if (process.env.FIXTURE_REFRESH && endpoint === ${JSON.stringify(firstEndpoint)}) {
+          payload.results[0].title = ${JSON.stringify(refreshedTitle)};
+        }
+        return Response.json(payload);
       };
     `);
     const artifacts = join(dir, "artifacts");
@@ -102,6 +108,7 @@ for (const { command, first, second, fanout, firstEndpoint, secondEndpoint, cred
           SCOUTLINE_CONFIG_DIR: join(dir, "config"),
           SCOUTLINE_CACHE_DIR: join(dir, "cache"),
           SCOUTLINE_ARTIFACTS_DIR: artifacts,
+          ...(refreshed ? { FIXTURE_REFRESH: "1" } : {}),
           ...(offline ? { FIXTURE_OFFLINE: "1" } : credentials),
         },
       });
@@ -175,11 +182,62 @@ for (const { command, first, second, fanout, firstEndpoint, secondEndpoint, cred
     assert.deepEqual(byId.get(mergedEntry.requestId)?.results, expected);
     assert.equal(byId.get(pinnedEntry.requestId)?.lastAsked, afterPinned[4].timestamp);
     assert.deepEqual(byId.get(pinnedEntry.requestId)?.results, pinnedEntry.skeleton.results);
+
+    // Refill the same supplier cache keys without updating journal history.
+    run(["cache", "clear"], { offline: true });
+    refreshed = true;
+    const refill = search(fanout, "--no-journal");
+    assert.deepEqual(searchRequests(refill).sort(), [
+      firstEndpoint, secondEndpoint, ...Object.values(emptySuppliers),
+    ].sort());
+    assert.equal(entries().length, afterPinned.length);
+    const warmRefreshed = search(fanout);
+    assert.deepEqual(searchRequests(warmRefreshed), []);
+    assert.deepEqual(warmRefreshed.data, refill.data);
+    assert.ok(warmRefreshed.data.some((row) => row.title === refreshedTitle));
+    const refreshedMergedEntry = entries().at(-1);
+    assert.equal(refreshedMergedEntry.provider.mode, "fanout");
+    assert.ok(refreshedMergedEntry.requestId);
+    assert.equal(refreshedMergedEntry.cacheKey, pinnedEntry.cacheKey);
+
+    const pinnedRefreshed = search(first);
+    assert.deepEqual(searchRequests(pinnedRefreshed), []);
+    assert.equal(pinnedRefreshed.data[0].title, refreshedTitle);
+    const recalledRefreshed = run(["history", "recall", query], { offline: true });
+    assert.deepEqual(recalledRefreshed.requests, []);
+    const refreshedRows = new Map(recalledRefreshed.data.results.map((row) => [row.requestId, row]));
+    const refreshedSingleRows = recalledRefreshed.data.results.filter((row) =>
+      row.results.length === 1 && row.results[0].title === refreshedTitle,
+    );
+    assert.deepEqual({
+      oldLastAsked: refreshedRows.get(pinnedEntry.requestId)?.lastAsked,
+      mergedLastAsked: refreshedRows.get(refreshedMergedEntry.requestId)?.lastAsked,
+      refreshedSingleCount: refreshedSingleRows.length,
+    }, {
+      oldLastAsked: afterPinned[4].timestamp,
+      mergedLastAsked: refreshedMergedEntry.timestamp,
+      refreshedSingleCount: 1,
+    });
+    const refreshedPinnedEntry = entries().at(-1);
+    assert.equal(refreshedPinnedEntry.requestId, refreshedSingleRows[0].requestId);
+    assert.equal(refreshedPinnedEntry.cacheKey, pinnedEntry.cacheKey);
+    assert.equal(refreshedSingleRows[0].lastAsked, refreshedPinnedEntry.timestamp);
+    const { url, title, identifiers } = pinnedRefreshed.data[0];
+    assert.deepEqual(refreshedSingleRows[0].results, [{ url, title, ...(identifiers ? { identifiers } : {}) }]);
+
+    const refreshedRepeat = search(first);
+    assert.deepEqual(searchRequests(refreshedRepeat), []);
+    assert.deepEqual(refreshedRepeat.data, pinnedRefreshed.data);
+    assert.equal(entries().at(-1).repeatOf, refreshedPinnedEntry.requestId);
   });
 }
 
 const openalex = { mode: "single", effective: "openalex" };
 const openalexCrossref = { mode: "fanout", arms: ["openalex", "crossref"] };
+const results = [
+  { title: "First paper", url: "https://example.test/first" },
+  { title: "Second paper", url: "https://example.test/second" },
+];
 
 for (const { label, priorProvider, priorResults, priorIdentity, currentProvider = openalexCrossref, repeats } of [
   {
@@ -235,6 +293,19 @@ for (const { label, priorProvider, priorResults, priorIdentity, currentProvider 
     repeats: false,
   },
   {
+    label: "same fan-out routing with reversed result order",
+    priorProvider: openalexCrossref,
+    priorResults: results.toReversed(),
+    repeats: false,
+  },
+  {
+    label: "pinned search with a same-key entry for another recorded query",
+    priorProvider: openalex,
+    priorIdentity: { query: "different original search" },
+    currentProvider: openalex,
+    repeats: false,
+  },
+  {
     label: "pinned search with a legacy entry lacking cache provenance",
     priorProvider: openalex,
     currentProvider: { ...openalex, servedFrom: "cache" },
@@ -244,10 +315,6 @@ for (const { label, priorProvider, priorResults, priorIdentity, currentProvider 
   test(`journal repeat selection with ${label}`, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "scoutline-fanout-target-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const results = [
-      { title: "First paper", url: "https://example.test/first" },
-      { title: "Second paper", url: "https://example.test/second" },
-    ];
     const shared = { capability: "science", query, cacheKey: "shared-first-arm-key" };
     const prior = buildJournalEntry({
       ...shared,

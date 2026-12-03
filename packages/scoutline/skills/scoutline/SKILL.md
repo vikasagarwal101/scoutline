@@ -281,11 +281,12 @@ records a thin journal entry (skeleton: query, provider, url+title
 identity, content hash) into the same store, permanently and locally
 (0600, never uploaded, secrets redacted). A warm cache hit records a tiny
 repeat marker when it has a compatible full entry under the same cache key.
-For web and science fan-out, the latest full entry with that key must match
-the capability, recorded query, fan-out mode, supplier set, and ordered
-journal results. A warm pinned web or science search uses the latest
-compatible single-provider entry. When the journal has no eligible target,
-the search records a full entry.
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
 **Prefer `history recall` over re-running a
 similar search**: it scores past queries and skeletons offline — no
 provider call, no network — and `--as-of <date>` answers "what did the

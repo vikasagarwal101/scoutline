@@ -597,9 +597,12 @@ export function remintRequestId(
 /**
  * Append under the write lock, but ATOMICALLY decide whether to write a
  * full entry or a tiny repeat marker using a prior full entry with
- * the same cacheKey. A web or science fan-out key identifies one arm.
- * Fan-out repeats validate the latest entry's merged result, while
- * pinned searches use the latest single entry for their supplier.
+ * the same cacheKey. Web and science fan-out validate the latest
+ * same-key full entry for matching capability, recorded query, fan-out
+ * mode, supplier set and ordered journal results. Single-provider
+ * searches select the latest same-key full single entry for the same
+ * capability and effective supplier, then check its recorded query
+ * and ordered results. Either path writes a full entry without a match.
  *
  * The read-check-append runs as one critical section under the
  * artifacts-write lock — two concurrent cache hits after `history clear`
@@ -621,20 +624,21 @@ export async function appendJournalEntryMaybeRepeat(
         for (let index = entries.length - 1; index >= 0; index -= 1) {
           const prior = entries[index];
           if (prior?.kind !== "journal" || !("cacheKey" in prior) || prior.cacheKey !== cacheKey) continue;
-          if (provider.mode === "single") {
-            if (
+          if (
+            provider.mode === "single" && (
               prior.capability !== capability ||
               prior.provider.mode !== "single" ||
               prior.provider.effective !== provider.effective
-            ) continue;
-            repeatOf = prior.requestId;
-            break;
-          }
+            )
+          ) continue;
           if (
             prior.capability === capability &&
             prior.query === fullEntry.query &&
-            prior.provider.mode === "fanout" &&
-            isDeepStrictEqual(new Set(prior.provider.arms), new Set(provider.arms)) &&
+            (
+              provider.mode === "single" ||
+              (prior.provider.mode === "fanout" &&
+                isDeepStrictEqual(new Set(prior.provider.arms), new Set(provider.arms)))
+            ) &&
             isDeepStrictEqual(prior.skeleton.results, fullEntry.skeleton.results)
           ) {
             repeatOf = prior.requestId;

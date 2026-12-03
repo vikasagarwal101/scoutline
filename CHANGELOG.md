@@ -6,6 +6,7 @@
 
 - First-run search and investigation errors now give one actionable provider setup hint; doctor keeps its diagnostic matrix and adds the hint (#472).
 
+- **Vision MCP tool-cache profile isolation & env enablement (#465):** Tool-discovery cache entries (`tools/` under the cache root) now key enabled-vision catalogs by the effective vision server command, parsed arguments, and working directory (`Z_AI_VISION_MCP_CWD` or the process working directory, preserving raw symlink/`..` paths and adding `baseCwd` for relative `cwd`s), while binding cache reads and writes on a live `ZaiMcpClient` instance to the profile actually registered until `close()`. Pre-fix un-profiled enabled-vision entries miss cleanly without being reused, legacy `v1` entries found at the active profile key path unlink on miss, and `--no-vision` / `Z_AI_VISION_MCP=0|false` retain warm reuse across vision profile changes. Ordinary (non-TypeScript) `scoutline tools`, `scoutline tool`, and `scoutline call` now leave `--vision`/`--no-vision` unset as `undefined` so `Z_AI_VISION_MCP=0|false` disables the vision server as documented unless `--vision` is passed explicitly (`tools --typescript` keeps its existing behavior).
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
 - Warm web and science searches append a repeat marker only for a matching
@@ -15,6 +16,7 @@
   of the latest single-provider entry for the same capability and effective
   supplier. Without a match, the search records a full entry so offline
   `history recall` can recover the returned results (#458).
+- **TypeScript tool discovery name filter (#466):** `scoutline tools --typescript --filter <text>` now limits the generated interfaces to tools whose dotted public name (`scoutline.zai.search…`) or generated TypeScript access name (`scoutline_zai.search_…`) contains the text, case-insensitively. Plain `tools --filter` matches only dotted public names, so TypeScript mode accepts that superset. A no-match filter yields only the generated header, and unfiltered output is unchanged. `--no-vision` still excludes vision discovery, and catalog-wide guest-name collision validation still runs before the filter selects interfaces.
 - **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
 - **Save-force value rejection (#436):** Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
 - **Investigation Reader fallback opt-outs (#437):** `scoutline investigate` (including `--verify`) now honors `--no-fallback`, `SCOUTLINE_NO_FALLBACK`, and persisted `config.fallbackEnabled: false` in its per-source Reader loop, and filters Reader suppliers to configured `reader`-capable providers before reading so unconfigured entries do not preempt the initial Reader. When fallback is disabled, a failed initial Reader records the source in `coverage.unread` without calling secondary Readers while preserving initial Reader selection (independent of the search `--provider` pin), default cross-provider Reader fallback, same-provider retries, and readable sources in the EvidencePack.
@@ -48,6 +50,8 @@
   skill into every documented agent home, then requires every relative path
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
+- **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

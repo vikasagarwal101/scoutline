@@ -565,7 +565,10 @@ export class ZaiMcpClient {
    */
   private async discoverTools(refresh: boolean = false): Promise<Tool[]> {
     if (!refresh) {
-      const cached = await readToolCache(this.getToolCacheConfig(), this.options.env);
+      const cached = await readToolCache(
+        this.registeredToolCacheConfig ?? this.getToolCacheConfig(),
+        this.options.env,
+      );
       if (cached) {
         return cached;
       }

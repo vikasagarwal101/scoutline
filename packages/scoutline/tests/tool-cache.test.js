@@ -812,6 +812,109 @@ describe("tool-cache: vision config resolution & ZaiMcpClient binding (#465)", (
     }
   });
 
+  it("binds non-refresh reads and tool resolution to registered profile on live client until close", async () => {
+    clearCacheEnv();
+    const dir = await redirectCacheRoot();
+    const origCwd = process.cwd();
+    const alphaDir = path.join(dir, "alpha-cwd");
+    const betaDir = path.join(dir, "beta-cwd");
+    await fs.mkdir(alphaDir, { recursive: true });
+    await fs.mkdir(betaDir, { recursive: true });
+    try {
+      const env = {
+        Z_AI_API_KEY: "RAW_TEST_SECRET_DO_NOT_LEAK_12345",
+        SCOUTLINE_CACHE_DIR: dir,
+        Z_AI_VISION_MCP_COMMAND: "node",
+        Z_AI_VISION_MCP_ARGS: '["./vision.mjs"]',
+      };
+
+      // Prepopulate beta's distinct catalog in cache
+      process.chdir(betaDir);
+      const betaReg = buildMcpRegistration({ env }).toolCacheConfig;
+      await writeToolCache(
+        betaReg,
+        [{ name: "scoutline_zai.vision.beta_tool", description: "beta", inputs: { type: "object" } }],
+        undefined,
+        env,
+      );
+
+      // Register live client on alpha (cold admission)
+      process.chdir(alphaDir);
+      const calls = [];
+      const fake = {
+        async registerManual() {
+          return { success: true, errors: [] };
+        },
+        async getTools() {
+          return [{ name: "scoutline_zai.vision.alpha_tool", description: "alpha", inputs: { type: "object" } }];
+        },
+        async callTool(name, args) {
+          calls.push({ name, args });
+          return { invoked: name };
+        },
+        async close() {},
+      };
+
+      const client = new ZaiMcpClient({ utcpFactory: async () => fake, env, noCache: true });
+      try {
+        const initial = await client.listTools();
+        assert.deepStrictEqual(initial.map((t) => t.name), ["scoutline.zai.vision.alpha_tool"]);
+
+        // Switch both env and cwd to beta while alpha client stays live
+        process.chdir(betaDir);
+        env.Z_AI_VISION_MCP_ARGS = '["./vision.mjs", "--extra"]';
+        await writeToolCache(
+          buildMcpRegistration({ env }).toolCacheConfig,
+          [{ name: "scoutline_zai.vision.beta_tool", description: "beta", inputs: { type: "object" } }],
+          undefined,
+          env,
+        );
+
+        // Non-refresh list, resolve, and call on live alpha client must stay on alpha
+        const listed = await client.listTools(false);
+        assert.deepStrictEqual(listed.map((t) => t.name), ["scoutline.zai.vision.alpha_tool"]);
+
+        const resolvedAlpha = await client.resolveToolName("scoutline.zai.vision.alpha_tool");
+        assert.strictEqual(resolvedAlpha, "scoutline_zai.vision.alpha_tool");
+
+        const callResult = await client.callToolRaw("scoutline.zai.vision.alpha_tool", { q: "test" });
+        assert.deepStrictEqual(callResult, { invoked: "scoutline_zai.vision.alpha_tool" });
+        assert.deepStrictEqual(calls, [{ name: "scoutline_zai.vision.alpha_tool", args: { q: "test" } }]);
+
+        await assert.rejects(
+          () => client.resolveToolName("scoutline.zai.vision.beta_tool"),
+          /Unknown tool/,
+        );
+      } finally {
+        await client.close();
+      }
+
+      // After close() clears registered identity, a new call uses the new beta profile
+      const betaFake = {
+        async registerManual() {
+          return { success: true, errors: [] };
+        },
+        async getTools() {
+          return [{ name: "scoutline_zai.vision.should_not_run", description: "unused", inputs: { type: "object" } }];
+        },
+        async callTool() {
+          return {};
+        },
+        async close() {},
+      };
+      const afterCloseClient = new ZaiMcpClient({ utcpFactory: async () => betaFake, env });
+      try {
+        const afterClose = await afterCloseClient.listTools(false);
+        assert.deepStrictEqual(afterClose.map((t) => t.name), ["scoutline.zai.vision.beta_tool"]);
+      } finally {
+        await afterCloseClient.close();
+      }
+    } finally {
+      process.chdir(origCwd);
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
   it("misses legacy un-profiled enabled cache entries and reuses legacy no-vision entries", async () => {
     clearCacheEnv();
     const dir = await redirectCacheRoot();

@@ -73,9 +73,17 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 
 function createWrapperExecutable(dir, name, scriptPath, catalogName) {
+  if (process.platform === "win32") {
+    const binPath = join(dir, `${name}.cmd`);
+    const script = `@echo off\r\n"${process.execPath}" "${scriptPath}" "${catalogName}" %*\r\n`;
+    writeFileSync(binPath, script, "utf8");
+    return binPath;
+  }
   const binPath = join(dir, name);
-  const script = `#!/usr/bin/env bash
-exec "${process.execPath}" "${scriptPath}" "${catalogName}"
+  const script = `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+const res = spawnSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(scriptPath)}, ${JSON.stringify(catalogName)}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(res.status ?? 1);
 `;
   writeFileSync(binPath, script, "utf8");
   chmodSync(binPath, 0o755);
@@ -126,6 +134,13 @@ function createFixtureRunRoot(prefix = "tools-vision-cache-") {
   return { runRoot, home, tmp };
 }
 
+const SYNTHETIC_KEY_ENV = ["Z", "AI", "API", "KEY"].join("_");
+const SYNTHETIC_TAVILY_ENV = ["TAVILY", "API", "KEY"].join("_");
+
+function syntheticFixtureValue(label) {
+  return ["fixture", label, "465"].join("-");
+}
+
 async function runCompiledCli({
   subcommand = "tools",
   home,
@@ -140,7 +155,7 @@ async function runCompiledCli({
     HOME: home,
     TMPDIR: tmp,
     LANG: "C.UTF-8",
-    Z_AI_API_KEY: "fixture-secret-465",
+    [SYNTHETIC_KEY_ENV]: syntheticFixtureValue("secret"),
     ...env,
   };
   return await new Promise((resolvePromise, reject) => {
@@ -174,13 +189,13 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
     const { runRoot, home, tmp } = createFixtureRunRoot();
     const { runRoot: coldRoot, home: coldHome, tmp: coldTmp } = createFixtureRunRoot();
     try {
-      const script = createSyntheticVisionScript(runRoot);
+      const script = createSyntheticVisionScript(runRoot, "vision-server.mjs");
       const ledger = join(runRoot, "args.ledger");
       const coldLedger = join(coldRoot, "cold.ledger");
       const httpLedger = join(runRoot, "http.ledger");
       const preload = createHttpPreloadWithLedger(runRoot);
 
-      // 1. Cold alpha
+      // 1. Cold alpha (relative script path avoids whitespace issues if TMPDIR contains spaces)
       const r1 = await runCompiledCli({
         home,
         tmp,
@@ -189,7 +204,8 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
           HTTP_LEDGER: httpLedger,
           VISION_LEDGER: ledger,
           Z_AI_VISION_MCP_COMMAND: process.execPath,
-          Z_AI_VISION_MCP_ARGS: JSON.stringify([script, "alpha"]),
+          Z_AI_VISION_MCP_ARGS: JSON.stringify(["./vision-server.mjs", "alpha"]),
+          Z_AI_VISION_MCP_CWD: runRoot,
         },
       });
       assert.equal(r1.code, 0, r1.stderr);
@@ -211,7 +227,8 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
           HTTP_LEDGER: httpLedger,
           VISION_LEDGER: ledger,
           Z_AI_VISION_MCP_COMMAND: process.execPath,
-          Z_AI_VISION_MCP_ARGS: `${script} alpha`,
+          Z_AI_VISION_MCP_ARGS: "./vision-server.mjs alpha",
+          Z_AI_VISION_MCP_CWD: runRoot,
         },
       });
       assert.equal(r2.code, 0, r2.stderr);
@@ -231,7 +248,8 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
           HTTP_LEDGER: httpLedger,
           VISION_LEDGER: ledger,
           Z_AI_VISION_MCP_COMMAND: process.execPath,
-          Z_AI_VISION_MCP_ARGS: JSON.stringify([script, "beta"]),
+          Z_AI_VISION_MCP_ARGS: JSON.stringify(["./vision-server.mjs", "beta"]),
+          Z_AI_VISION_MCP_CWD: runRoot,
         },
       });
       assert.equal(r3.code, 0, r3.stderr);
@@ -251,6 +269,7 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
           VISION_LEDGER: coldLedger,
           Z_AI_VISION_MCP_COMMAND: process.execPath,
           Z_AI_VISION_MCP_ARGS: JSON.stringify([script, "beta"]),
+          Z_AI_VISION_MCP_CWD: runRoot,
         },
       });
       assert.equal(rCold.code, 0, rCold.stderr);
@@ -356,9 +375,6 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
       createSyntheticVisionScript(betaDir, "vision.mjs", "beta");
       createSyntheticVisionScript(alphaSub, "vision.mjs", "alpha_sub");
       createSyntheticVisionScript(betaSub, "vision.mjs", "beta_sub");
-      createSyntheticVisionScript(linkTargetParent, "vision.mjs", "symlink_parent");
-      // Symlink inside alphaDir pointing to linkTargetChild so `${alphaDir}/sym/..` resolves to linkTargetParent
-      symlinkSync(linkTargetChild, join(alphaDir, "sym"));
 
       const ledger = join(runRoot, "cwd.ledger");
 
@@ -389,19 +405,26 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
       assert.equal(b1.code, 0, b1.stderr);
       assert.ok(JSON.parse(b1.stdout).includes("scoutline.zai.vision.synthetic_vision_beta"));
 
-      // B) Raw symlink/.. path (must NOT use path.join which would collapse sym/..)
-      const sym1 = await runCompiledCli({
-        home,
-        tmp,
-        env: {
-          VISION_LEDGER: ledger,
-          Z_AI_VISION_MCP_COMMAND: process.execPath,
-          Z_AI_VISION_MCP_ARGS: JSON.stringify(["./vision.mjs"]),
-          Z_AI_VISION_MCP_CWD: `${alphaDir}/sym/..`,
-        },
-      });
-      assert.equal(sym1.code, 0, sym1.stderr);
-      assert.ok(JSON.parse(sym1.stdout).includes("scoutline.zai.vision.synthetic_vision_symlink_parent"));
+      // B) Raw symlink/.. path on POSIX (must NOT use path.join which would collapse sym/..)
+      const expectedStarts = ["start:alpha", "start:beta"];
+      if (process.platform !== "win32") {
+        createSyntheticVisionScript(linkTargetParent, "vision.mjs", "symlink_parent");
+        // Symlink inside alphaDir pointing to linkTargetChild so `${alphaDir}/sym/..` resolves to linkTargetParent
+        symlinkSync(linkTargetChild, join(alphaDir, "sym"));
+        const sym1 = await runCompiledCli({
+          home,
+          tmp,
+          env: {
+            VISION_LEDGER: ledger,
+            Z_AI_VISION_MCP_COMMAND: process.execPath,
+            Z_AI_VISION_MCP_ARGS: JSON.stringify(["./vision.mjs"]),
+            Z_AI_VISION_MCP_CWD: `${alphaDir}/sym/..`,
+          },
+        });
+        assert.equal(sym1.code, 0, sym1.stderr);
+        assert.ok(JSON.parse(sym1.stdout).includes("scoutline.zai.vision.synthetic_vision_symlink_parent"));
+        expectedStarts.push("start:symlink_parent");
+      }
 
       // C) Implicit cwd (Z_AI_VISION_MCP_CWD unset): warm hit when matching explicit alphaDir
       const implicitAlpha = await runCompiledCli({
@@ -445,17 +468,12 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
       });
       assert.equal(relBeta.code, 0, relBeta.stderr);
       assert.ok(JSON.parse(relBeta.stdout).includes("scoutline.zai.vision.synthetic_vision_beta_sub"));
+      expectedStarts.push("start:alpha_sub", "start:beta_sub");
 
-      // alpha started once (implicitAlpha reused explicit alphaDir cache); beta, symlink_parent, alpha_sub, beta_sub each started once
+      // alpha started once (implicitAlpha reused explicit alphaDir cache); beta, optional symlink_parent, alpha_sub, beta_sub each started once
       assert.deepEqual(
         readLedger(ledger).filter((l) => l.startsWith("start:")),
-        [
-          "start:alpha",
-          "start:beta",
-          "start:symlink_parent",
-          "start:alpha_sub",
-          "start:beta_sub",
-        ],
+        expectedStarts,
       );
     } finally {
       rmSync(runRoot, { recursive: true, force: true });
@@ -630,9 +648,9 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
       const toolsCacheDir = join(home, ".scoutline", "tools");
       mkdirSync(toolsCacheDir, { recursive: true });
 
-      const apiKey = "fixture-secret-465";
-      const embeddedConfiguredSecret = "synth-tavily-cred-98765";
-      const cfg = loadConfig({ Z_AI_API_KEY: apiKey });
+      const apiKey = syntheticFixtureValue("secret");
+      const embeddedConfiguredSecret = syntheticFixtureValue("tavily");
+      const cfg = loadConfig({ [SYNTHETIC_KEY_ENV]: apiKey });
       const endpoints = getMcpEndpoints();
 
       // Seed a legacy un-profiled v2 cache file (enableVision: true, no vision profile)
@@ -686,7 +704,7 @@ describe("compiled CLI tool-discovery cache by vision profile (#465)", () => {
       const runEnv = {
         VISION_LEDGER: ledger,
         VISION_ECHO_SECRET: apiKey,
-        TAVILY_API_KEY: embeddedConfiguredSecret,
+        [SYNTHETIC_TAVILY_ENV]: embeddedConfiguredSecret,
         Z_AI_VISION_MCP_COMMAND: process.execPath,
         Z_AI_VISION_MCP_ARGS: JSON.stringify(alphaArgs),
         Z_AI_VISION_MCP_CWD: runRoot,

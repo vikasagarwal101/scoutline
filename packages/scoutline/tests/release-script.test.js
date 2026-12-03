@@ -437,6 +437,14 @@ function assertNoShip(calls) {
     !calls.some((c) => c.cmd === "git" && c.args.some((a) => ["commit", "push"].includes(a))),
     "no commit or push may run",
   );
+  assert.ok(
+    !calls.some(
+      (c) =>
+        (c.cmd === "fnm" && c.args.includes("publish")) ||
+        (c.cmd === "npm" && c.args[0] === "publish"),
+    ),
+    "no npm publish may run",
+  );
 }
 
 function assertNoMutationOrSideEffects(before, after, calls) {
@@ -1405,6 +1413,39 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
       assertNoShip(await readCalls(fx.logPath));
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("anchors a relative TMPDIR so the snapshot survives the repo-root cd", async () => {
+    for (const args of [
+      ["0.25.0", "--notes-file", "notes.md", "--dry-run"],
+      ["0.25.0", "--dry-run"],
+    ]) {
+      const fx = await createSyntheticFixture();
+      try {
+        await fs.mkdir(path.join(fx.baseDir, "reltmp"), { recursive: true });
+        await fs.writeFile(
+          path.join(fx.baseDir, "notes.md"),
+          "## What's new\n\n- Relative TMPDIR note.\n",
+          "utf8",
+        );
+        const env = { ...fx.env, TMPDIR: "reltmp" };
+        const res = await runCmd("bash", [releaseScript(fx), ...args], {
+          cwd: fx.baseDir,
+          env,
+        });
+        assert.equal(
+          res.code,
+          0,
+          `expected success for ${args.join(" ")}; stderr=${res.stderr}\nstdout=${res.stdout}`,
+        );
+        const leftovers = (await fs.readdir(path.join(fx.baseDir, "reltmp"))).filter((name) =>
+          name.startsWith("scoutline-release-notes."),
+        );
+        assert.deepEqual(leftovers, [], "the snapshot must be cleaned up under a relative TMPDIR");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
     }
   });
 

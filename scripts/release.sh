@@ -87,6 +87,15 @@ sys.exit(0 if any(unicodedata.category(ch)[0] in "LNPS" for ch in text) else 1)
 PYEOF
 }
 
+# Anchor TMPDIR to the caller's cwd once. A relative TMPDIR would otherwise be
+# resolved against different directories before and after the `cd`, so the
+# snapshot would be written in one place and validated/unlinked in another.
+NOTES_TMPDIR="${TMPDIR:-/tmp}"
+case "$NOTES_TMPDIR" in
+  /*) ;;
+  *) NOTES_TMPDIR="$PWD/$NOTES_TMPDIR" ;;
+esac
+
 NOTES_FILE=""
 NOTES_TEMP=""
 PRECONDITIONS_PASSED=0
@@ -115,7 +124,7 @@ if [ -n "$NOTES_SOURCE" ]; then
   [ -e "$NOTES_SOURCE" ] || { echo "release notes file not found: $NOTES_SOURCE" >&2; exit 1; }
   [ -f "$NOTES_SOURCE" ] || { echo "release notes path is not a regular file: $NOTES_SOURCE" >&2; exit 1; }
   [ -r "$NOTES_SOURCE" ] || { echo "release notes file is not readable: $NOTES_SOURCE" >&2; exit 1; }
-  NOTES_TEMP="$(mktemp "${TMPDIR:-/tmp}/scoutline-release-notes.XXXXXX")"
+  NOTES_TEMP="$(mktemp "$NOTES_TMPDIR/scoutline-release-notes.XXXXXX")"
   NOTES_FILE="$NOTES_TEMP"
   cp -- "$NOTES_SOURCE" "$NOTES_FILE" || {
     echo "failed to read release notes file: $NOTES_SOURCE" >&2
@@ -216,7 +225,7 @@ done <<< "$PUSH_URLS"
 # content the post-retitle gate re-checks (#445). Curated notes skip this:
 # their own path/content is validated at argument parsing.
 if [ -z "$NOTES_SOURCE" ]; then
-  NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/scoutline-release-notes.XXXXXX")"
+  NOTES_FILE="$(mktemp "$NOTES_TMPDIR/scoutline-release-notes.XXXXXX")"
   NOTES_TEMP="$NOTES_FILE"
   awk 'index($0, "## [Unreleased]")==1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > "$NOTES_FILE"
   has_meaningful_text "$NOTES_FILE" || {

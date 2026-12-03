@@ -1201,6 +1201,11 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
       changelog:
         "# Changelog\n\n## [Unreleased]\n\u00a0\u3000\u2003\n\n## [0.24.2] - 2026-11-01\n",
     },
+    {
+      name: "a zero-width-format-only successor",
+      changelog:
+        "# Changelog\n\n## [Unreleased]\n\u200b\u200c\u200d\ufeff\u00ad\n\n## [0.24.2] - 2026-11-01\n",
+    },
   ];
 
   for (const tc of blankNotesCases) {
@@ -1378,21 +1383,26 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     }
   });
 
-  it("accepts Unicode spaces when real text is present", async () => {
-    const fx = await createSyntheticFixture();
-    try {
-      const notesPath = path.join(fx.baseDir, "unicode-notes.md");
-      await fs.writeFile(notesPath, "\u00a0\n## What's new\n\u3000\n- Real note.\n", "utf8");
-      const res = await runCmd(
-        "bash",
-        [releaseScript(fx), "0.25.0", "--notes-file", notesPath, "--dry-run"],
-        { cwd: fx.repoDir, env: fx.env },
-      );
-      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
-      const calls = await readCalls(fx.logPath);
-      assert.ok(!calls.some((c) => c.cmd === "gh"), "dry-run must not create a GitHub release");
-    } finally {
-      await fs.rm(fx.baseDir, { recursive: true, force: true });
+  it("accepts Unicode spaces around text and emoji-only notes", async () => {
+    for (const content of [
+      "\u00a0\n## What's new\n\u3000\n- Real note.\n",
+      "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\n",
+    ]) {
+      const fx = await createSyntheticFixture();
+      try {
+        const notesPath = path.join(fx.baseDir, "unicode-notes.md");
+        await fs.writeFile(notesPath, content, "utf8");
+        const res = await runCmd(
+          "bash",
+          [releaseScript(fx), "0.25.0", "--notes-file", notesPath, "--dry-run"],
+          { cwd: fx.repoDir, env: fx.env },
+        );
+        assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+        const calls = await readCalls(fx.logPath);
+        assert.ok(!calls.some((c) => c.cmd === "gh"), "dry-run must not create a GitHub release");
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -1466,6 +1476,11 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     {
       name: "a BOM-and-zero-width-only notes file",
       prepare: async () => ({ content: "\ufeff\u200b\u2060\n" }),
+      expectedErr: /no meaningful content \(whitespace-only\)/,
+    },
+    {
+      name: "a zero-width-joiner-and-soft-hyphen-only notes file",
+      prepare: async () => ({ content: "\u200d\u200c\u00ad\u180e\n" }),
       expectedErr: /no meaningful content \(whitespace-only\)/,
     },
     {

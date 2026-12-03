@@ -11,9 +11,9 @@
   file cannot change what ships; the caller's file is never modified or
   deleted. Without the flag, the retitled CHANGELOG section remains the
   fallback body.
-- A missing, unreadable, directory, empty, or whitespace-only notes body now
-  aborts the release. Curated and extracted notes share one Unicode-aware
-  gate; the fallback validates the existing `## [Unreleased]` body before
+- A missing, unreadable, directory, empty, whitespace-only, or invisible-only
+  (zero-width/format characters, lone combining marks) notes body now aborts
+  the release. Curated and extracted notes share one Unicode-aware gate; the fallback validates the existing `## [Unreleased]` body before
   retitling it (the blank successor written afterwards is never release
   notes), so the abort lands before the version bump, commit, tag, push, or
   GitHub release. The driver-owned snapshot is removed on every exit path.

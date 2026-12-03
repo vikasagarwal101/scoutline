@@ -65,13 +65,15 @@ done
 step() { echo "== $* =="; }
 
 # Shared meaningful-content gate (#445): blank lines and whitespace are not
-# release notes. Python's Unicode whitespace table catches non-ASCII blanks
-# (NBSP, ideographic space) that a C-locale grep byte class misses, plus the
-# BOM / zero-width characters a blank file can carry. Undecodable bytes count
-# as content, never as blank.
+# release notes. "Meaningful" means at least one letter, number, punctuation,
+# or symbol (Unicode categories L/N/P/S). That rejects ASCII and Unicode
+# whitespace (NBSP, ideographic space), controls and format characters (ZWJ,
+# ZWNJ, BOM, soft hyphen), and lone combining marks, all of which render as a
+# blank body but are not `isspace()`. Undecodable bytes count as content.
 has_meaningful_text() {
   python3 - "$1" <<'PYEOF'
 import sys
+import unicodedata
 
 try:
     data = open(sys.argv[1], "rb").read()
@@ -81,8 +83,7 @@ try:
     text = data.decode("utf-8")
 except UnicodeDecodeError:
     sys.exit(0)
-zero_width = {"\ufeff", "\u200b", "\u2060"}
-sys.exit(0 if any(not ch.isspace() and ch not in zero_width for ch in text) else 1)
+sys.exit(0 if any(unicodedata.category(ch)[0] in "LNPS" for ch in text) else 1)
 PYEOF
 }
 

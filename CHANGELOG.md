@@ -49,6 +49,7 @@
   to resolve inside that layout, and every fragment and repository URL to
   name an existing heading or path.
 - **Science fan-out arm notices (#454):** a partial `science search` fan-out now redacts the invocation's configured credentials from the per-arm stderr failure notice, using the same invocation policy as the `search` and `investigate` arm notices (#408). The arm label, non-secret error context and partial-success behavior are unchanged.
+- **Strict flags on an unknown command (#431):** with `SCOUTLINE_STRICT_FLAGS` set, an unrecognized command whose name is an inherited object property (`constructor`, `toString`, `__proto__`, …) followed by a flag exited 1 with `LOAD_ERROR` and `allowed.has is not a function`, with a rebuild hint. It now exits 1 with the standard `VALIDATION_ERROR` and `Unknown command` message. Dispatched commands keep their own flag validation.
 
 ### Release notes selection and blank-note gate (#445, #481)
 

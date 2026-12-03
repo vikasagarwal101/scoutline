@@ -117,9 +117,11 @@ for (const mode of MODES) {
   });
 }
 
-test("investigate --workflow - (#467) an interrupt delivered before the read is USER_CANCELLED/130", { timeout: 2000 }, async () => {
-  let reads = 0;
-  const run = harness((signal) => { reads += 1; return blockedStdin(signal); }, { atRegistration: true });
-  assertCancelled(run, await run.start(["--workflow", "-"]));
-  assert.equal(reads, 0, "the interrupt settles before the input read starts");
-});
+for (const mode of MODES) {
+  test(`investigate ${mode} - (#467) an interrupt delivered before the read is USER_CANCELLED/130`, { timeout: 2000 }, async () => {
+    let reads = 0;
+    const run = harness((signal) => { reads += 1; return blockedStdin(signal); }, { atRegistration: true });
+    assertCancelled(run, await run.start([mode, "-"]));
+    assert.equal(reads, 0, "the interrupt settles before the input read starts");
+  });
+}

@@ -793,6 +793,7 @@ export async function handleInvestigateRequirements(
   const owned = beginOwnedInterruption(deps);
   const inputOwned = inputInterruption(owned, "requirements investigation");
   try {
+    inputOwned.settle();
     // Pending input (final boundary repair, root 3): the read carries
     // the owned signal so a cancellable source disposes its
     // subscription; the race makes the settle prompt even for a source

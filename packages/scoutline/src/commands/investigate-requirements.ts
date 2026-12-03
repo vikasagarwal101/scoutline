@@ -795,8 +795,15 @@ export async function handleInvestigateRequirements(
     owned.settle();
 
     const runHost = host ?? {};
-    if (host?.providerDescriptors !== undefined) {
-      requireSearchSetup(host.env ?? {}, host.providerDescriptors, host.provider);
+    // Only the production runtime has a known descriptor/environment basis.
+    // An omitted environment or an injected runtime cannot establish that
+    // its acquisition suppliers are unconfigured.
+    if (
+      host?.providerDescriptors !== undefined &&
+      host.env !== undefined &&
+      deps.requirementsRuntime === undefined
+    ) {
+      requireSearchSetup(host.env, host.providerDescriptors, host.provider);
     }
     const result = await runWithRuntime(input, deps, runHost, owned);
     owned.settle();

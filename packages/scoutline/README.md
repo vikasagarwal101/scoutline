@@ -92,9 +92,11 @@ to 50. Domain and recency use query operators; location, content-size, and
 video are unsupported. Reader returns Markdown. See the
 [DeepSeek guide](https://github.com/vikasagarwal101/scoutline/blob/main/docs/deepseek.md).
 
-When no search provider is configured, `search` and `investigate` report a
-setup hint before dispatch. Run `scoutline init` or set a provider API key;
-`doctor --no-tools` retains its provider matrix and shows the same hint.
+When no search provider is configured and neither `--provider` nor
+`SCOUTLINE_PROVIDER` is set, `search` and plain or requirements-mode
+`investigate` report a setup hint before dispatch. Run `scoutline init` or set
+a provider API key. Under the same conditions, `doctor` shows the hint and
+retains its provider matrix, with or without `--no-tools`.
 
 ### Interactive Onboarding (`scoutline init`)
 

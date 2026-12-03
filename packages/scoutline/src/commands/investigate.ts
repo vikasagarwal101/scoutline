@@ -527,6 +527,8 @@ export interface InvestigateExecutionDependencies {
    * tests can pin the pool shape without timers.
    */
   readConcurrency?: number;
+  /** Optional command-boundary admission after input planning. */
+  beforeAcquisition?(): void;
   /** Injected context reader (production: readContextSource-shaped). */
   loadContextText(filePath: string): Promise<string>;
   /**
@@ -854,6 +856,7 @@ export async function investigate(
   // untouched else-branch (byte-identity pin).
   let subQueries: string[];
   let verifyClaims: string[] | undefined;
+  let planNotice: string | undefined;
   if (options.verify === true) {
     verifyClaims = splitClaims(question);
     if (verifyClaims.length === 0) {
@@ -883,9 +886,11 @@ export async function investigate(
     // --context it would be a misleading stderr line on every pipe
     // question.
     if (plan.notice !== undefined && options.contextFile !== undefined) {
-      context?.notice(plan.notice);
+      planNotice = plan.notice;
     }
   }
+  deps.beforeAcquisition?.();
+  if (planNotice !== undefined) context?.notice(planNotice);
   const N = subQueries.length;
 
   // 2. resolveFanoutPlan over the resolved provider pin (AC-1 tiers,

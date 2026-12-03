@@ -2028,8 +2028,6 @@ async function handleSearch(
   // When fan-out is active there is no single effective provider: the
   // plan itself carries the ordered arm list, and `providerId` is never
   // consulted on the fan-out path.
-  requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
-
   const configFanout = deps.configFanout === true;
   const fanoutPlan = resolveFanoutPlan({
     explicitProviderRaw: deps.provider,
@@ -2202,6 +2200,7 @@ async function handleSearch(
           readFile: (filePath) => fs.readFile(filePath),
           readStdin: (maxBytes) => context.readStdin(maxBytes),
         });
+        requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
         const parsed = parseContextText(content.text);
         const derived = parsed.subQueries;
         // Drop notice (D2.4/D7): the parser caps the stream at
@@ -2261,6 +2260,10 @@ async function handleSearch(
           },
         };
       }
+      if (contextKind === undefined) {
+        requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
+      }
+
       // Flags-gated wrapper (D7): under `--context` (only then) the
       // dispatch result's DATA payload is wrapped as
       // `{context: {...}, results: [...]}`; text-mode presentations
@@ -5684,7 +5687,6 @@ async function handleInvestigate(
   const maxChars = parseMaxCharsFlag(flags);
 
   const question = positional.join(" ");
-  requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
 
   // Resolve the fan-out activation plan once HERE (pure — the same
   // inputs handleSearch passes) so the journal hook can stamp per-arm
@@ -5783,6 +5785,7 @@ async function handleInvestigate(
           descriptors: deps.providerDescriptors,
           env: deps.env,
           configFanout: deps.configFanout === true,
+          beforeAcquisition: () => requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider),
           fallbackEnabled: deps.fallbackEnabled,
           ...(deps.routing !== undefined ? { routing: deps.routing } : {}),
           // One shared cache for the search arms AND the reads — the

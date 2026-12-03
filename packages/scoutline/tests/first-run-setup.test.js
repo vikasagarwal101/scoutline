@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,4 +63,75 @@ test('configured but incapable supplier does not trigger first-run setup', async
   assert.equal(await main(['search', 'test', '--no-fallback'], deps), 1);
   assert.equal(JSON.parse(stderr.join('')).code, 'UNSUPPORTED_CAPABILITY');
   assert.doesNotMatch(stderr.join(''), /scoutline init/);
+});
+
+test('first-run preserves question, verify and context validation', () => {
+  const root=mkdtempSync(join(tmpdir(),'scoutline-first-run-input-'));
+  try {
+    const binary=join(root,'binary'); const large=join(root,'large'); const valid=join(root,'valid');
+    writeFileSync(binary,Buffer.from([0,1,2])); writeFileSync(large,Buffer.alloc(262145,65));
+    writeFileSync(valid,'# Notes\nWhich version?');
+    const nine=Array.from({length:9},(_,i)=>`Claim ${i}.`).join(' ');
+    for (const [args,code] of [
+      [['investigate','   '],'VALIDATION_ERROR'],
+      [['investigate','   ','--verify'],'VALIDATION_ERROR'],
+      [['investigate',nine,'--verify'],'VALIDATION_ERROR'],
+      [['search','test','--context',join(root,'missing')],'FILE_ERROR'],
+      [['investigate','test','--context',join(root,'missing')],'FILE_ERROR'],
+      [['search','test','--context',binary],'FILE_ERROR'],
+      [['investigate','test','--context',large],'VALIDATION_ERROR'],
+    ]) {
+      const result=run(args); assert.equal(result.status,1,result.stderr);
+      assert.equal(JSON.parse(result.stderr).code,code,result.stderr);
+    }
+    for (const command of ['search','investigate']) {
+      const result=run([command,'test','--context',valid]);
+      assert.equal(result.status,3,result.stderr);
+      assert.equal(result.stderr.trim().split('\n').length,1,result.stderr);
+      assert.equal(JSON.parse(result.stderr).code,'CONFIGURATION_ERROR');
+    }
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('keyless non-search readiness does not suppress setup guidance', async () => {
+  const { main } = await import('../dist/index.js');
+  const { hermeticMainDeps } = await import('./helpers/hermetic-main.js');
+  const stderr=[]; const capabilities=[];
+  const descriptor={id:'zai',isConfigured:(_env,capability)=>{capabilities.push(capability);return capability !== 'search';},capabilities:()=>new Set(['reader']),create:()=>{throw Error('must not create');}};
+  const deps=hermeticMainDeps({env:{},providerDescriptors:[descriptor],invocation:{stdoutIsTTY:false,stdinIsTTY:false,environmentOutputMode:'data',writeStdout:()=>{},writeStderr:s=>stderr.push(s),runQuietly:fn=>fn(),setExitCode:()=>{}}});
+  assert.equal(await main(['search','test'],deps),3);
+  assert.equal(JSON.parse(stderr.join('')).code,'CONFIGURATION_ERROR');
+  assert.ok(capabilities.includes('search'));
+});
+
+test('requirements injected runtime and unknown env are not presumed unconfigured', async () => {
+  const { handleInvestigateRequirements } = await import('../dist/commands/investigate-requirements.js');
+  const sentinel=new Error('runtime reached');
+  const descriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set(['search']),create:()=>{throw Error('must not create');}};
+  const source={kind:'inline',value:contract};
+  for (const host of [{providerDescriptors:[descriptor]}, {providerDescriptors:[descriptor],env:{}}]) {
+    await assert.rejects(handleInvestigateRequirements({source},{now:()=>0,requirementsRuntime:()=>{throw sentinel;}},host),error=>error===sentinel);
+  }
+  await assert.rejects(handleInvestigateRequirements({source},{now:()=>0},{providerDescriptors:[descriptor]}), error=>error.code === 'VALIDATION_ERROR');
+  await assert.rejects(handleInvestigateRequirements({source},{now:()=>0},{providerDescriptors:[descriptor],env:{}}), error=>error.code === 'CONFIGURATION_ERROR');
+});
+
+test('unreadable context reports a file error before setup', {skip: process.getuid?.() === 0 ? 'requires an unprivileged user' : false}, () => {
+  const root=mkdtempSync(join(tmpdir(),'scoutline-first-run-permission-'));
+  try {
+    const file=join(root,'unreadable'); writeFileSync(file,'notes'); chmodSync(file,0);
+    const result=run(['search','test','--context',file]);
+    assert.equal(result.status,1,result.stderr);
+    assert.equal(JSON.parse(result.stderr).code,'FILE_ERROR');
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('investigation admission follows one context read', async () => {
+  const { investigate }=await import('../dist/commands/investigate.js');
+  let reads=0; const sentinel=new Error('admission reached');
+  await assert.rejects(investigate('test',{contextFile:'notes'}, {
+    loadContextText:async()=>{reads++; return '# Notes\nWhich version?';},
+    beforeAcquisition:()=>{throw sentinel;},
+  }),error=>error===sentinel);
+  assert.equal(reads,1);
 });

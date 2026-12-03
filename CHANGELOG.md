@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
+
 - **Shipped skill and package README links (#477):** the investigation-judge
   guide links in `skills/scoutline/SKILL.md`,
   `skills/scoutline/references/advanced.md` and the package `README.md` were

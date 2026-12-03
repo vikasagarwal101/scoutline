@@ -147,7 +147,8 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #437: Investigation section documents per-source Reader selection and fallback opt-outs.
 // Also covers served archive capture identity and cutoff, save-force aliases,
 // and whole-second timeout operands for Reader and Research.
-const SKILL_BODY_SHA256 = "5470bbbd3f6b2e265d15f632685da87b537a8bc62a584e020b16d05865d5dbf6";
+// Rebaselined at #458 for web and science fan-out and pinned journal repeat eligibility.
+const SKILL_BODY_SHA256 = "1b8630e210a17b4f54581a38709dbc309e7d6b587e0939891c3a0a4851e0aa48";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

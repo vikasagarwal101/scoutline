@@ -372,14 +372,18 @@ never recorded — they live in the 24h response cache or in an explicit
 `--save` artifact — and a warm repeat (cache hit) appends only a tiny
 **repeat marker**, unless the journal holds no prior full entry under
 that cache key (journal-cold, e.g. after `history clear`), in which case
-the hit records a full entry instead. Warm web and science fan-out also
-require matching merged journal results and supplier routing. A warm pinned
-web or science search repeats a compatible single-provider entry or records
-a full entry. Entries are self-contained forever:
+the hit records a full entry instead. Entries are self-contained forever:
 `cache clear` never
 touches them and nothing is ever re-fetched. Journaling changes no
 provider-call volume; savings come from using `history recall` instead of
 re-running searches.
+
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
 
 ```bash
 scoutline history recall "rust async"              # offline re-find over skeletons

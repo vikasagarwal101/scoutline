@@ -573,7 +573,7 @@ describe("PR #111 cluster C: requestId collision remint under the log lock", () 
     }
   });
 
-  it("appendJournalEntryMaybeRepeat: MATCHING cacheKey → marker branch fires; markers carry no requestId, so the remint check never disturbs marker writes", async () => {
+  it("appendJournalEntryMaybeRepeat: compatible full entry → marker branch fires; markers carry no requestId, so the remint check never disturbs marker writes", async () => {
     const dir = makeTempDir("scoutline-journal-collision-mr-");
     try {
       const seeded = {
@@ -587,9 +587,9 @@ describe("PR #111 cluster C: requestId collision remint under the log lock", () 
         cacheKey: "key-first",
         skeleton: { results: [] },
       };
-      // Same cacheKey as the seeded entry → the marker branch fires,
+      // Same cache key, recorded query and results → the marker branch fires,
       // proving the remint check does not disturb marker writes.
-      const markerSource = collidingFullEntry({ cacheKey: "key-first" });
+      const markerSource = collidingFullEntry({ cacheKey: seeded.cacheKey, query: seeded.query });
       await seedLog(dir, [seeded]);
       await appendJournalEntryMaybeRepeat(dir, markerSource, (repeatOf) =>
         buildJournalRepeatMarker({

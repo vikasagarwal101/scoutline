@@ -806,9 +806,13 @@ Options:
           filters by command name; --kind narrows to save or journal
           entries; --repeats also lists warm-repeat markers (skipped
           by default — markers render as their own row naming the
-          entry they repeat). Warm web and science fan-out searches
-          record full entries when merged results or routing change.
-          The table's kind column marks each row.
+          entry they repeat). The table's kind column marks each row.
+          Warm web and science fan-out searches repeat the latest full
+          same-key entry if capability, recorded query, fan-out mode,
+          supplier set, and ordered merged results match. Pinned searches
+          check recorded query and ordered results against the latest
+          same-key single entry for the same capability and supplier.
+          If no eligible entry matches, the search writes a full entry.
   show    One saved run: the metadata record joined with the report
           content by requestId.
   stats   Counts by command, artifact format, and entry kind, plus the

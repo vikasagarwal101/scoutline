@@ -143,6 +143,8 @@ export const PROVIDER_CAPABILITIES = [
  */
 export interface ProviderContext {
   readonly env: NodeJS.ProcessEnv;
+  /** Advisory output for this invocation, when the caller supplies it. */
+  readonly writeStderr?: (value: string) => void;
 }
 
 /**

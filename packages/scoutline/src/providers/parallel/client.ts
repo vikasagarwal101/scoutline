@@ -7,7 +7,7 @@
 import pkg from "../../../package.json" with { type: "json" };
 import { ApiError, AuthError, NetworkError, QuotaError, TimeoutError, ValidationError } from "../../lib/errors.js";
 import type { ProviderQuotaFetchResponse } from "../types.js";
-import { clampTimeoutMs } from "../../lib/timeout.js";
+import { clampTimeoutMs, TIMEOUT_MS_MAX } from "../../lib/timeout.js";
 
 const { version: VERSION } = pkg;
 
@@ -232,7 +232,7 @@ export async function fetchParallelExtract(
   // before the AbortController fires.
   const clientTimeoutMs =
     options?.timeoutSeconds !== undefined
-      ? Math.max(timeoutMs, options.timeoutSeconds * 1000 + 5000)
+      ? Math.min(TIMEOUT_MS_MAX, Math.max(timeoutMs, options.timeoutSeconds * 1000 + 5000))
       : timeoutMs;
 
   const url = `${BASE_URL}/v1/extract`;

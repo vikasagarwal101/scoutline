@@ -54,14 +54,16 @@ test("ordinary metadata preserves enumeration, availability and diff selection",
     requested.push(request);
     if (request.includes("/cdx/")) return streamingResponse([cdx]).response;
     if (request.includes("/wayback/available")) return streamingResponse([availability]).response;
-    return new Response("<html><body>same</body></html>", { headers: { "content-type": "text/html" } });
+    const response = new Response("<html><body>same</body></html>", { headers: { "content-type": "text/html" } });
+    Object.defineProperty(response, "url", { value: request });
+    return response;
   };
   try {
     const enumeration = await executeArchiveCdx(url);
     assert.equal(enumeration.captures[0].timestamp, "20230101000000");
     const capture = await executeArchiveGet(url);
     assert.equal(capture.snapshotTimestamp, "20230101000000");
-    assert.equal(capture.archiveUrl, "https://archive.example/snapshot");
+    assert.equal(capture.archiveUrl, `https://web.archive.org/web/20230101000000/${url}`);
     const diff = await executeArchiveDiff(url, { since: "2024-01-01" });
     assert.equal(diff.snapshotTimestamp, "20230101000000");
     assert.ok(requested.some((request) => request.includes("limit=-100")));

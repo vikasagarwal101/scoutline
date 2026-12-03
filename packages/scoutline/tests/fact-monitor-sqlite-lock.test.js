@@ -309,7 +309,9 @@ test("claim is idempotent on the directory and refuses legacy files/symlinks", a
   const again = await claimTickLockDir(monitorDir, MONITOR);
   assert.equal(first, lockDir);
   assert.equal(again, lockDir);
-  assert.equal((await fs.lstat(lockDir)).isDirectory(), true);
+  const claimed = await fs.lstat(lockDir);
+  assert.equal(claimed.isDirectory(), true);
+  assert.deepEqual(await fs.readdir(lockDir), []);
   await fs.utimes(lockDir, new Date(0), new Date(0));
   await assert.rejects(
     () => withAsyncFileLock(monitorDir, `fact-monitor-${MONITOR}`, async () => assert.fail("legacy writer entered"), {
@@ -317,7 +319,12 @@ test("claim is idempotent on the directory and refuses legacy files/symlinks", a
     }),
     LockTimeoutError,
   );
-  assert.equal((await fs.lstat(lockDir)).isDirectory(), true);
+  const after = await fs.lstat(lockDir);
+  assert.deepEqual([after.dev, after.ino], [claimed.dev, claimed.ino]);
+  assert.deepEqual(await fs.readdir(lockDir), []);
+  assert.equal(await withAsyncFileLock(monitorDir, "ordinary", async () => "entered", {
+    timeoutMs: 30, staleMs: 8000, timeoutLabel: "ordinary lock",
+  }), "entered");
 
   // A legacy FILE at the name (live legacy holder or stale) is refused.
   const dir2 = await mkTmp(t);

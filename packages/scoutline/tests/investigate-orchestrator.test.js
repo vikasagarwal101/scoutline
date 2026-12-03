@@ -59,6 +59,7 @@ import { captureServingDescriptorsForOp } from "../dist/index.js";
 import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
 import {
   ApiError,
+  AuthError,
   ScoutlineError,
   UnsupportedCapabilityError,
   ValidationError,
@@ -911,5 +912,126 @@ describe("investigate: reader supplier fallback (registry order)", () => {
         ),
       (error) => error.code === "VALIDATION_ERROR" && /max-chars/.test(error.message),
     );
+  });
+});
+
+describe("investigate: reader fallback opt-out (#437)", () => {
+  it("fallbackEnabled: false stops after initial Reader failure, skips secondary Reader, records coverage.unread, preserves readable sources", async () => {
+    const grid = baseGrid();
+    const tavilyReader = makeReaderDescriptor("tavily", {
+      results: {
+        [URLS.s1]: { content: CONTENTS[URLS.s1], title: "s1 via tavily" },
+        [URLS.va]: { content: CONTENTS[URLS.va], title: "va via tavily" },
+        [URLS.s3]: { content: CONTENTS[URLS.s3], title: "s3 via tavily" },
+        [URLS.s2]: { content: CONTENTS[URLS.s2], title: "s2 via tavily" },
+      },
+      failures: { [URLS.b2]: new AuthError("tavily 401") },
+    });
+    const firecrawlReader = makeReaderDescriptor("firecrawl", {
+      results: { [URLS.b2]: { content: CONTENTS[URLS.b2], title: "b2 via firecrawl" } },
+    });
+    const { deps, sink } = makeDeps({ searchDescriptors: grid, readerDescriptor: tavilyReader });
+    deps.descriptors = [...deps.descriptors, firecrawlReader.descriptor];
+    deps.fallbackEnabled = false;
+
+    const result = await investigate(QUESTION, BASE_OPTIONS, deps, makeContext().context);
+    const pack = result.data;
+
+    assert.strictEqual(pack.coverage.sourcesRead, 4);
+    assert.deepEqual(pack.coverage.unread, [{ url: URLS.b2, reason: "reader-failed:AUTH_ERROR" }]);
+    assert.strictEqual(firecrawlReader.invokes.length, 0, "secondary Reader must not be invoked");
+    assert.ok(tavilyReader.invokes.includes(URLS.b2), "initial Reader attempted b2");
+    assert.strictEqual(sink.events.length, 9, "4 search + 5 initial reads, zero fallback attempts");
+  });
+
+  it("fallbackEnabled: false skips unconfigured Reader descriptors so initial configured Reader runs", async () => {
+    const grid = baseGrid();
+    const unconfiguredZai = {
+      id: "zai",
+      isConfigured: () => false,
+      capabilities: () => new Set(["reader"]),
+      create() {
+        throw new Error("unconfigured descriptor must not be constructed");
+      },
+    };
+    const tavilyReader = makeReaderDescriptor("tavily", {
+      results: Object.fromEntries(
+        [URLS.s1, URLS.va, URLS.s3, URLS.s2, URLS.b2].map((url) => [
+          url,
+          { content: CONTENTS[url], title: "via tavily" },
+        ]),
+      ),
+    });
+    const firecrawlReader = makeReaderDescriptor("firecrawl", { results: {} });
+    const { deps, sink } = makeDeps({ searchDescriptors: grid });
+    deps.descriptors = [...deps.descriptors, unconfiguredZai, tavilyReader.descriptor, firecrawlReader.descriptor];
+    deps.fallbackEnabled = false;
+
+    const result = await investigate(QUESTION, BASE_OPTIONS, deps, makeContext().context);
+    const pack = result.data;
+
+    assert.strictEqual(pack.coverage.sourcesRead, 5);
+    assert.deepEqual(pack.coverage.unread, []);
+    assert.strictEqual(tavilyReader.invokes.length, 5);
+    assert.strictEqual(firecrawlReader.invokes.length, 0);
+    assert.strictEqual(sink.events.length, 9);
+  });
+
+  it("fallbackEnabled: false preserves same-provider retry without falling through to secondary Reader", async () => {
+    const grid = baseGrid();
+    let attempts = 0;
+    const flakyTavily = {
+      id: "tavily",
+      isConfigured: () => true,
+      capabilities: () => new Set(["reader"]),
+      create: () => ({
+        id: "tavily",
+        reader: {
+          fetch: {
+            kind: "reader-fetch",
+            validate() {},
+            cacheIdentity(request) {
+              return {
+                provider: "tavily",
+                capability: "reader",
+                operation: "reader-fetch",
+                credentialFingerprint: "fp-tavily",
+                request,
+                legacyCandidates: [],
+              };
+            },
+            decodeCached: () => null,
+            async invoke(request) {
+              if (request.url === URLS.b2) {
+                attempts += 1;
+                if (attempts === 1) throw new ApiError("transient 500", 500);
+              }
+              return {
+                schemaVersion: 1,
+                url: request.url,
+                finalUrl: request.url,
+                title: "tavily recovered",
+                content: CONTENTS[request.url] ?? "alpha beta",
+                contentFormat: "markdown",
+              };
+            },
+          },
+        },
+      }),
+    };
+    const firecrawlReader = makeReaderDescriptor("firecrawl", {
+      results: { [URLS.b2]: { content: CONTENTS[URLS.b2], title: "b2 via firecrawl" } },
+    });
+    const { deps, sink } = makeDeps({ searchDescriptors: grid });
+    deps.descriptors = [...deps.descriptors, flakyTavily, firecrawlReader.descriptor];
+    deps.fallbackEnabled = false;
+    deps.retryPolicy = { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0 };
+
+    const result = await investigate(QUESTION, BASE_OPTIONS, deps, makeContext().context);
+    assert.strictEqual(attempts, 2, "same-provider retry executed");
+    assert.strictEqual(result.data.coverage.sourcesRead, 5);
+    assert.deepEqual(result.data.coverage.unread, []);
+    assert.strictEqual(firecrawlReader.invokes.length, 0, "secondary Reader must not be invoked");
+    assert.strictEqual(sink.events.filter((e) => e.capabilityId === "reader").length, 6);
   });
 });

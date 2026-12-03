@@ -615,8 +615,11 @@ a target instant; snapshot selection queries the CDX seam for the
 newest capture **at or before** that instant (strict, never
 nearest-after — the availability API cannot honor never-after); no
 qualifying capture is a `VALIDATION_ERROR` pointing at `archive cdx`.
-The snapshot replays through Wayback's `id_` verbatim mode for RAW
-bytes; the live side is a real bounded HTTP fetch
+The snapshot replays through Wayback's `id_` verbatim mode for raw bytes.
+The final replay URL must identify a full capture timestamp on the verbatim
+route. Diff reports that timestamp and rejects a replay beyond the inclusive
+cutoff. Get uses the same identity check and reports the served timestamp and
+archive URL for explicit and automatic selection. The live side is a real bounded HTTP fetch
 (`readBoundedResponseBody` discipline, manual redirect loop). Both
 sides enter the same engine — raw-vs-raw, one charset hint each.
 

@@ -256,7 +256,7 @@ wait_for_ci() {
       ci_fail "no $CI_WORKFLOW run for a $CI_EVENT to $CI_BRANCH was registered for $RELEASE_COMMIT after $CI_REGISTER_POLLS polls${CI_NOTE:+; $CI_NOTE}."
     fi
     echo "ci: run not registered yet (poll $poll of $CI_REGISTER_POLLS)"
-    sleep "$CI_REGISTER_INTERVAL"
+    sleep "$CI_REGISTER_INTERVAL" || ci_fail "CI registration poll delay failed (exit $?)."
   done
   run_id="$CI_RUN_ID"
   poll=0
@@ -265,7 +265,7 @@ wait_for_ci() {
       ci_fail "run $run_id is still $CI_RUN_STATUS after $CI_OUTCOME_POLLS polls."
     fi
     echo "ci: run $run_id $CI_RUN_STATUS (poll $poll of $CI_OUTCOME_POLLS)"
-    sleep "$CI_OUTCOME_INTERVAL"
+    sleep "$CI_OUTCOME_INTERVAL" || ci_fail "CI completion poll delay failed (exit $?)."
     poll=$((poll + 1))
     ci_lookup
     if [ "$CI_STATE" != "run" ]; then
@@ -527,8 +527,11 @@ if [ -n "$SKIP_CI_WAIT" ]; then
   step "CI wait skipped (--skip-ci-wait)"
   echo "WARNING: --skip-ci-wait given: publishing $RELEASE_COMMIT without a successful ci run."
 else
+  trap 'ci_fail "CI wait interrupted by SIGINT."' INT
+  trap 'ci_fail "CI wait interrupted by SIGTERM."' TERM
   step "wait for CI on the pushed commit (workflow ci, branch main, event push)"
   wait_for_ci
+  trap - INT TERM
 fi
 
 step "github release"

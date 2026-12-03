@@ -323,6 +323,12 @@ const logPath = process.env.RELEASE_STUB_LOG;
 const args = process.argv.slice(2);
 fs.appendFileSync(logPath, JSON.stringify({ cmd: ${JSON.stringify(cmdName)}, args }) + "\\n");
 
+if (${JSON.stringify(cmdName)} === "sleep" && state.ciSleepFailure) {
+  const failure = state.ciSleepFailure;
+  if (typeof failure === "number") process.exit(failure);
+  process.kill(process.ppid, failure);
+  process.kill(process.pid, failure);
+}
 if (${JSON.stringify(cmdName)} === "npm" && args[0] === "view") {
   process.stdout.write((state.registryVersion || "0.25.0") + "\\n");
 }
@@ -2101,6 +2107,30 @@ describe("CI wait before publishing (#482)", () => {
       }
     }
   });
+
+  for (const [phase, answer, interval] of [
+    ["registration", [], "10"],
+    ["completion", [ciRun({ status: "in_progress", conclusion: "" })], "60"],
+  ]) {
+    it(`reports recovery if the ${phase} interval fails or is interrupted`, async () => {
+      for (const failure of [127, "SIGINT", "SIGTERM"]) {
+        const fx = await createSyntheticFixture({ ciRuns: [answer], ciSleepFailure: failure });
+        try {
+          const { res, calls } = await runRelease(fx);
+          const reason = failure === 127
+            ? new RegExp(`CI ${phase} poll delay failed \\(exit 127\\)`)
+            : new RegExp(`CI wait interrupted by ${failure}`);
+          assertPushedNotPublished(res, calls, reason);
+          assert.deepEqual(sleepArgs(calls), [interval]);
+          assert.equal(calls.filter(isCiQuery).length, 1);
+          assert.equal(res.stderr.includes(CI_RUN_URL), phase === "completion");
+          assert.deepEqual(await fs.readdir(fx.env.TMPDIR), [], "the notes snapshot must be cleaned up");
+        } finally {
+          await fs.rm(fx.baseDir, { recursive: true, force: true });
+        }
+      }
+    });
+  }
 
   it("stops on a failed lookup, before the run is registered or during the wait", async () => {
     const failure = { error: "HTTP 502: Bad Gateway (https://api.github.example.invalid/repos/o/r/actions/runs)", exit: 1 };

@@ -9,17 +9,16 @@
  * then re-reads the state file and finds the first's persisted job ID
  * instead of creating (and billing) a second job.
  *
- * The lock uses an exclusive `wx`-create lockfile sibling to the state
- * file. A stale lock (holder crashed without releasing) is broken after
- * `staleMs`. While the critical section runs, the lock mtime is refreshed
- * periodically (issue #46/#48a) so a slow-but-live holder is never
- * displaced by the staleMs check.
+ * The lock is a directory published with a unique owner marker already
+ * inside it. The marker's mtime is the lease. A holder refreshes and
+ * removes only its own marker, even if it resumes after stale takeover.
  *
  * When `stateDir` is undefined (in-memory test mode), the lock is a no-op —
  * tests are single-process and need no cross-process serialization.
  */
 
 import * as fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { assertTestSafeWrite } from "./test-isolation.js";
 
@@ -30,6 +29,9 @@ import { assertTestSafeWrite } from "./test-isolation.js";
  */
 export const DEFAULT_LOCK_TIMEOUT_MS = 30000;
 export const DEFAULT_LOCK_STALE_MS = 10 * 60 * 1000;
+
+/** The lock paths permanently reserved by the SQLite tick lock. */
+export const TICK_LOCK_DIR_PREFIX = "fact-monitor-";
 
 /**
  * Options for {@link withAsyncFileLock}.
@@ -99,16 +101,8 @@ function isEnoentError(err: unknown): boolean {
 }
 
 /**
- * Ownership-safe stale-lock break (review fixup): unlink the lock at
- * `lockPath` ONLY if it still refers to the exact file that was statted
- * as stale — the statted `ino`/`dev`/`mtimeMs` triple. A naked
- * `fs.unlink(lockPath)` can race a second waiter that already broke the
- * same stale lock and re-acquired it: the newcomer's fresh lock would be
- * destroyed and two holders end up inside the critical section. The
- * re-stat narrows the race to the unavoidable unlink-by-name window
- * (Node has no unlink-by-inode); the statted-inode verification is what
- * keeps the common crash-recovery path from destroying a live
- * successor's lock.
+ * Legacy file recovery. The re-stat narrows the race with another
+ * legacy acquisition. Unlink can never remove a current directory lock.
  *
  * `mtimeMs` is part of the identity triple because some filesystems
  * (notably overlayfs on CI runners) REUSE inode numbers aggressively: an
@@ -140,15 +134,115 @@ export async function breakStaleLock(
   });
 }
 
+const ownerMarkerPattern = /^owner-[a-f0-9-]{36}$/;
+
+async function lockExists(lockPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(lockPath);
+    return true;
+  } catch (error) {
+    if (isEnoentError(error)) return false;
+    throw error;
+  }
+}
+
+async function publishLock(lockPath: string, owner: string): Promise<boolean> {
+  const stage = path.join(path.dirname(lockPath), `.scoutline-${owner}.lock`);
+  await fs.mkdir(stage, { mode: 0o700 });
+  const marker = path.join(stage, owner);
+  let published = false;
+  try {
+    // An inherited umask can mask owner traversal even for a private stage.
+    await fs.chmod(stage, 0o700);
+    await fs.writeFile(marker, "", { flag: "wx", mode: 0o600 });
+    for (let retriedVanished = false; ; retriedVanished = true) {
+      try {
+        // A live successor is nonempty from the instant of publication, so
+        // neither rename nor a delayed rmdir can displace it.
+        await fs.rename(stage, lockPath);
+        published = true;
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (isEexistError(error) || code === "ENOTEMPTY" || code === "ENOTDIR") return false;
+        // On Windows, EPERM can mean a destination existed at rename time.
+        // If it disappeared before inspection, retry once. A persistent
+        // permission failure without a destination still propagates.
+        if (process.platform !== "win32" || code !== "EPERM") throw error;
+        if (await lockExists(lockPath)) return false;
+        if (retriedVanished) throw error;
+      }
+    }
+  } finally {
+    if (!published) {
+      await fs.unlink(marker).catch(() => {});
+      await fs.rmdir(stage).catch(() => {});
+    }
+  }
+}
+
+async function removeOwner(lockPath: string, owner: string, strict = false): Promise<void> {
+  await fs.unlink(path.join(lockPath, owner)).catch((error: unknown) => {
+    if (strict && !isEnoentError(error)) throw error;
+  });
+  // A paused release/breaker can reach this after another owner publishes.
+  // Only an empty directory can be removed.
+  await fs.rmdir(lockPath).catch((error: NodeJS.ErrnoException) => {
+    if (strict && !isEnoentError(error) && error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+  });
+}
+
+async function reapContendedLock(lockPath: string, staleMs: number, strict = false): Promise<boolean> {
+  try {
+    const entry = await fs.lstat(lockPath);
+    if (!entry.isDirectory()) {
+      // Keep the previous stat error/age behavior for legacy lockfiles,
+      // including symlinks, without following a link to an owner marker.
+      const legacy = entry.isSymbolicLink() ? await fs.stat(lockPath) : entry;
+      if (Date.now() - legacy.mtimeMs <= staleMs) return false;
+      await breakStaleLock(lockPath, legacy, strict);
+      return true;
+    }
+
+    const entries = await fs.readdir(lockPath);
+    if (entries.length === 0) {
+      // A process can exit after removing its marker but before rmdir.
+      await fs.rmdir(lockPath).catch((error: NodeJS.ErrnoException) => {
+        if (strict && !isEnoentError(error) && error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+      });
+      return true;
+    }
+    const [owner] = entries;
+    if (entries.length !== 1 || owner === undefined || !ownerMarkerPattern.test(owner)) {
+      return false;
+    }
+    const marker = await fs.lstat(path.join(lockPath, owner));
+    if (!marker.isFile() || Date.now() - marker.mtimeMs <= staleMs) return false;
+    await removeOwner(lockPath, owner, strict);
+    return true;
+  } catch (error) {
+    // Either layout can disappear between the failed publication and its
+    // inspection. Back off on a dangling legacy symlink as well.
+    if (isEnoentError(error)) return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") {
+      const current = await fs.lstat(lockPath).catch((statError) => {
+        if (isEnoentError(statError)) return undefined;
+        throw statError;
+      });
+      if (current === undefined || !current.isDirectory()) return false;
+    }
+    throw error;
+  }
+}
+
 /**
- * Serialize a critical section via an exclusive lockfile.
+ * Serialize a critical section via an exclusive lease at
+ * `{stateDir}/{identityHash}.lock`.
  *
- * Creates `{stateDir}/{identityHash}.lock` with `wx` (exclusive create).
  * If the lock is held, retries with jittered exponential backoff until acquired or
- * `timeoutMs` elapses. A lock older than `staleMs` is broken (unlinked) and retried —
- * but only when its mtime is genuinely stale: while `fn()` runs, the
- * holder refreshes the lock mtime (issue #46/#48a), so a live holder is
- * never displaced no matter how long the critical section takes.
+ * `timeoutMs` elapses. While `fn()` runs, the holder refreshes its marker.
+ * Contenders can break the lock when the marker stops being refreshed for
+ * longer than `staleMs`. Takeover does not interrupt a displaced callback.
  *
  * When `stateDir` is undefined, the lock is a no-op — `fn()` runs directly.
  *
@@ -170,17 +264,16 @@ export async function withAsyncFileLock<T>(
 ): Promise<T> {
   if (stateDir === undefined) return fn();
   assertTestSafeWrite(stateDir, "withAsyncFileLock");
+  const lockPath = path.join(stateDir, `${identityHash}.lock`);
+  if (path.basename(lockPath).toLowerCase().startsWith(TICK_LOCK_DIR_PREFIX)) {
+    throw new LockTimeoutError(options.timeoutLabel, "lock is reserved for the SQLite monitor");
+  }
 
   const setT = options.setTimeout ?? setTimeout;
   const signal = options.signal;
   await fs.mkdir(stateDir, { recursive: true }).catch(() => {});
-  const lockPath = path.join(stateDir, `${identityHash}.lock`);
   const deadline = Date.now() + options.timeoutMs;
-  // Mtime-refresh cadence for the critical section (issue #46/#48a): half
-  // the stale window, so the worst-case mtime age a contender can observe
-  // is strictly below `staleMs`. Floored at 10ms for degenerate tiny
-  // staleMs values, capped at 5s so production holds (10-min staleMs)
-  // do not touch the file in a tight loop.
+  // Target half the stale window, with a 10ms floor and a 5s cap.
   const refreshIntervalMs = Math.min(Math.max(10, Math.floor(options.staleMs / 2)), 5000);
   const lockAborted = (): LockTimeoutError =>
     new LockTimeoutError(options.timeoutLabel, "create-lock wait aborted by signal");
@@ -218,46 +311,38 @@ export async function withAsyncFileLock<T>(
   let triedStaleNoWait = false;
   for (;;) {
     if (signal?.aborted) throw lockAborted();
-    let handle;
-    try {
-      handle = await fs.open(lockPath, "wx");
-    } catch (err) {
-      // Only EEXIST from the wx-create is a lock-contention signal.
-      // Errors from fn() (below) propagate directly without retry.
-      if (!isEexistError(err)) throw err;
+    if (options.noWait && await lockExists(lockPath)) {
+      if (!options.reapStaleOnNoWait || triedStaleNoWait) {
+        throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+      }
+      triedStaleNoWait = true;
+      if (await reapContendedLock(lockPath, options.staleMs, true)) continue;
+      throw new LockTimeoutError(options.timeoutLabel, "lock is held");
+    }
+    const owner = `owner-${randomUUID()}`;
+    const acquired = await publishLock(lockPath, owner);
+    if (signal?.aborted) {
+      if (acquired) await removeOwner(lockPath, owner);
+      throw lockAborted();
+    }
+    if (!acquired) {
       if (options.noWait) {
         if (!options.reapStaleOnNoWait || triedStaleNoWait) {
           throw new LockTimeoutError(options.timeoutLabel, "lock is held");
         }
         triedStaleNoWait = true;
+        if (await reapContendedLock(lockPath, options.staleMs, true)) continue;
+        throw new LockTimeoutError(options.timeoutLabel, "lock is held");
       }
-      if (!options.noWait && Date.now() > deadline) {
+      if (Date.now() > deadline) {
         throw lockDeadline();
       }
-      // Break a stale lock (the holder died without releasing). Only
-      // ENOENT counts as "no lock / fresh start" — the file vanished
-      // between the failed open and this stat (another holder released),
-      // so retry the open. Any other stat failure is a real I/O error
-      // and propagates verbatim (issue #46) instead of masquerading as
-      // contention.
-      let stat: Awaited<ReturnType<typeof fs.stat>>;
-      try {
-        stat = await fs.stat(lockPath);
-      } catch (statErr) {
-        if (isEnoentError(statErr)) continue;
-        throw statErr;
-      }
-      if (Date.now() - stat.mtimeMs > options.staleMs) {
-        // Ownership-safe break: only unlink while the path still holds
-        // the exact inode we deemed stale (see breakStaleLock).
-        await breakStaleLock(lockPath, stat, options.noWait === true);
-        if (options.noWait) continue;
-        // Back off after stale-break attempt to avoid a tight loop if
-        // the unlink failed or another waiter re-acquired immediately.
+      if (await reapContendedLock(lockPath, options.staleMs)) {
+        // Preserve one post-reap acquisition attempt. Continued contention
+        // still checks the original deadline before another reap or wait.
         await sleep(500);
         continue;
       }
-      if (options.noWait) throw new LockTimeoutError(options.timeoutLabel, "lock is held");
       attempt++;
       const backoffMs = Math.min(
         500,
@@ -272,14 +357,14 @@ export async function withAsyncFileLock<T>(
       continue;
     }
     // Lock acquired — run fn() and always clean up. While fn() runs, a
-    // self-re-arming timer keeps the lock mtime fresh so contenders
-    // never observe a live holder as stale (issue #46/#48a).
+    // self-re-arming timer refreshes only this acquisition's marker.
+    const markerPath = path.join(lockPath, owner);
     let refreshAlive = true;
     let refreshTimer: ReturnType<typeof setT> | undefined;
-    const refresh = (): void => {
+    const refresh = async (): Promise<void> => {
       if (!refreshAlive) return;
-      fs.utimes(lockPath, new Date(), new Date()).catch(() => {});
-      refreshTimer = setT(refresh, refreshIntervalMs);
+      await fs.utimes(markerPath, new Date(), new Date()).catch(() => {});
+      if (refreshAlive) refreshTimer = setT(refresh, refreshIntervalMs);
     };
     try {
       refreshTimer = setT(refresh, refreshIntervalMs);
@@ -287,8 +372,7 @@ export async function withAsyncFileLock<T>(
     } finally {
       refreshAlive = false;
       if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      await handle.close().catch(() => {});
-      await fs.unlink(lockPath).catch(() => {});
+      await removeOwner(lockPath, owner);
     }
   }
 }

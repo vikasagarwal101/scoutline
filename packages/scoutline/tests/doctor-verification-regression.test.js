@@ -98,13 +98,14 @@ test('doctor waits for an onboarding store publication before checking the key',
   await bounded(started, 'publication start');
   // Observe the contender actually finding the held lock before allowing
   // publication. This pins ordering without guessing how long it takes.
-  const originalOpen = fs.promises.open;
+  const originalRename = fs.promises.rename;
   let sawContention;
   const contended = new Promise(resolve => sawContention = resolve);
-  fs.promises.open = async (...args) => {
-    try { return await originalOpen(...args); }
+  fs.promises.rename = async (from, to) => {
+    try { return await originalRename(from, to); }
     catch (error) {
-      if (String(args[0]) === path.join(path.dirname(file), 'config-write.lock') && error.code === 'EEXIST') sawContention();
+      if (String(to) === path.join(path.dirname(file), 'config-write.lock') &&
+          ['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code)) sawContention();
       throw error;
     }
   };
@@ -114,7 +115,7 @@ test('doctor waits for an onboarding store publication before checking the key',
     promotion = createDefaultVerificationPromoter({ filePath: file }).promote('tavily', 100, keyA);
     await bounded(contended, 'lock contention');
   } finally {
-    fs.promises.open = originalOpen;
+    fs.promises.rename = originalRename;
     syncBuiltinESMExports();
     release();
   }

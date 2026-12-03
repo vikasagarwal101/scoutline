@@ -270,7 +270,8 @@ stdout unchanged. Masters live under `SCOUTLINE_ARTIFACTS_DIR` (default
 `~/.scoutline/artifacts/`) beside an `index.json` metadata log; report
 metadata (provider routing, redacted flags, versions) joins by request id.
 `--save-format markdown` renders human-readable; overwriting an existing
-export target requires `--save-force` (`FILE_ERROR` otherwise). Reports are
+export target requires `--save-force` (`FILE_ERROR` otherwise). The switch rejects `false` and attached `=0`, `=no`, or `=off`
+(case-insensitive); detached `0`, `no`, and `off` remain positional. Reports are
 redacted through the same seam as stdout and never touched by cache
 operations. `history list|show|stats` is the credential-free, fail-open
 inventory over that log.
@@ -326,7 +327,7 @@ wire count; DeepSeek caps it at 50.
 
 DeepSeek search uses `site:` and `after:` query operators, a 128-Unicode-character
 final-query limit, and a wire count capped at 50. It rejects location, content-size,
-and video controls. Reader returns Markdown and honors `--timeout`; text format,
+and video controls. Reader returns Markdown and honors `--timeout` in positive whole seconds; text format,
 image stripping, summaries, and formatting toggles are unsupported. Fetch reports
 no redirect destination, so `finalUrl` preserves the requested URL.
 
@@ -428,7 +429,13 @@ escape a literal pipe with `\|`) > `--context <path>` (local notes file,
 never leaves the machine) > deterministic templates of the question
 (original, key terms, overview/evidence/criticism; deduped, capped 5).
 Cost is pinned before any billable work: N sub-queries × M arms
-billable searches + up to K reads (default `--sources` 5).
+billable searches + up to K sources (reader retries and fallback
+attempts may bill more than one read; default `--sources` 5). `--provider`
+governs search arms only; per-source reads walk configured
+`reader`-capable suppliers in registry order and fall back across them
+on failure by default. `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or
+`config.fallbackEnabled: false` keeps only the initial Reader
+(preserving same-provider retries) in both plain and `--verify` modes.
 
 Sources surfaced but unread land in `coverage.unread` with a reason code
 (`no-reader-supplier`, `reader-failed:<code>`) — never silently dropped.
@@ -605,7 +612,7 @@ cat reqs.json | scoutline investigate --requirements -
 | watch | Keyless page monitoring (credential-free, stateful; rejected under `--isolated`) | `--help` for `add`/`list`/`remove`/`run`/`feed`; `run --timeout <ms>` sets the per-tick fetch timeout; `run` exits 0/1/2 |
 | crawl | Multi-page website traversal (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
 | map | URL-set discovery without fetching pages (Tavily, Firecrawl, or Spider.cloud) | `--help` for depth/breadth/filters |
-| research | Deep research with citations (seven providers; 4-250 credits) | `--help` for model/citation/timeout and local context |
+| research | Deep research with citations (seven providers; 4-250 credits) | `--timeout` takes positive whole seconds up to 2147483; `--help` for model/citation and local context |
 | investigate | Local investigation pipeline returning an EvidencePack (ADR-0013); `--verify` adds claim verdicts (cue-heuristic, hint-grade) | `--help` for planner tiers, controls, and cost |
 | repo | GitHub code search and reading (Z.AI) | `--help` for tree/search/read/brief |
 | quota | Provider-normalized plan usage dashboard | `--help` for `--all-providers` |
@@ -987,11 +994,15 @@ do not conflate with the tick contract.
 - `watch feed <name-or-id> [--format jsonl|rss]` — stdout IS the document: jsonl
   streams the change log verbatim; rss renders change/moved entries
   with guid `{targetId}:{gen}`
-- `archive diff <url> --since <date|duration>` — one-shot
-  snapshot-vs-live section diff; snapshot = newest CDX capture at or
-  before the instant (no capture <= T is a `VALIDATION_ERROR` pointing
-  at `archive cdx`); non-HTML degrades to hash-only; permanent move
-  reports `moved`
+- `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
+  URL of the capture served after redirects. Both archive replay commands
+  return `NETWORK_ERROR` if the final replay cannot identify the served capture.
+- `archive diff <url> --since <date|duration>` selects the newest CDX capture
+  at or before the instant and reports the served timestamp. Diff returns
+  `VALIDATION_ERROR` if Wayback serves a capture after the inclusive cutoff
+  or if no eligible CDX capture exists. Both errors point to `archive cdx`
+  for coverage. Non-HTML comparisons use hashes, and a permanent live URL
+  move sets `moved`.
 
 ## Output
 

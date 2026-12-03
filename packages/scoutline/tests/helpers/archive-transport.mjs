@@ -37,7 +37,9 @@ globalThis.fetch = async (raw) => {
   appendFileSync(process.env.SCOUTLINE_TEST_TRAFFIC, prefix + request + "\n");
   if (route !== undefined) return route();
   if (replay) {
-    return html("<html><body>archived</body></html>");
+    const response = html("<html><body>archived</body></html>");
+    Object.defineProperty(response, "url", { value: request });
+    return response;
   }
   throw new Error("unexpected synthetic transport request: " + request);
 };

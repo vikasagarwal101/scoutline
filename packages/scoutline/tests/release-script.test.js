@@ -1386,6 +1386,16 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         env: fx.env,
       });
       assert.notEqual(res.code, 0, "a failing gate must abort the release");
+      assert.match(
+        res.stdout,
+        /== gates \(offline \+ glob\) ==/,
+        "the run must reach the gate step, not abort earlier",
+      );
+      assert.doesNotMatch(
+        res.stdout,
+        /resolve release notes/,
+        "the abort must land at the gate, after the notes snapshot",
+      );
       assert.deepEqual(
         await fs.readFile(notesPath),
         curated,
@@ -1609,6 +1619,16 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         env: fx.env,
       });
       assert.notEqual(res.code, 0, "a failing gate must abort the release");
+      assert.match(
+        res.stdout,
+        /== gates \(offline \+ glob\) ==/,
+        "the run must reach the gate step, not abort earlier",
+      );
+      assert.doesNotMatch(
+        res.stdout,
+        /resolve release notes/,
+        "the abort must land at the gate, after extraction",
+      );
       assert.deepEqual(
         await listLeftoverNotesTemps(fx.baseDir),
         [],

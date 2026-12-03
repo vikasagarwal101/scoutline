@@ -302,12 +302,12 @@ export class ZaiCodeModeClient {
     }
   }
 
-  async getAllInterfaces(): Promise<string> {
+  async getAllInterfaces(filter?: string): Promise<string> {
     await this.init();
     if (!this.client) {
       throw new ApiError("Code Mode client not initialized", 500);
     }
-    return this.client.getAllToolsTypeScriptInterfaces();
+    return this.client.getAllToolsTypeScriptInterfaces(filter);
   }
 
   async close(timeoutMs?: number): Promise<void> {

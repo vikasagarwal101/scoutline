@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
 - **Save-force value rejection (#436):** Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
 - **Investigation Reader fallback opt-outs (#437):** `scoutline investigate` (including `--verify`) now honors `--no-fallback`, `SCOUTLINE_NO_FALLBACK`, and persisted `config.fallbackEnabled: false` in its per-source Reader loop, and filters Reader suppliers to configured `reader`-capable providers before reading so unconfigured entries do not preempt the initial Reader. When fallback is disabled, a failed initial Reader records the source in `coverage.unread` without calling secondary Readers while preserving initial Reader selection (independent of the search `--provider` pin), default cross-provider Reader fallback, same-provider retries, and readable sources in the EvidencePack.
@@ -26,6 +27,17 @@
   staging directory that does not block later acquisitions.
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
+- **Shipped skill and package README links (#477):** the investigation-judge
+  guide links in `skills/scoutline/SKILL.md`,
+  `skills/scoutline/references/advanced.md` and the package `README.md` were
+  repository-relative, so they resolved only inside a repository checkout and
+  dead-ended in the npm tarball and in every deployed agent home. They now use
+  the absolute repository guide URL, the same form as the existing
+  process-isolation links. A new offline link check
+  (`tests/shipped-links.test.js`) builds the packed layout and deploys the
+  skill into every documented agent home, then requires every relative path
+  to resolve inside that layout, and every fragment and repository URL to
+  name an existing heading or path.
 - **Impossible calendar dates in history cutoffs (#463):** `scoutline history recall --as-of` and `scoutline history export --since` now exit 1 with `VALIDATION_ERROR` for a year-first numeric date whose day does not exist, such as `2026-02-30`, `2026-02-29` outside a leap year, or the unpadded `2026-2-30`. `Date.parse` rolled such a day into the next month and silently moved the boundary to March 2 or March 1. Valid ISO dates and timestamps, epoch milliseconds and the inclusive boundary rules are unchanged. Other legacy spellings such as `2026/02/30`, `02/30/2026` and `Feb 30 2026` still go through V8's legacy parser unchecked.
 ### Release notes selection and blank-note gate (#445, #481)
 

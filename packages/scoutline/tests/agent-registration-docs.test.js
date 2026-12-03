@@ -147,7 +147,10 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #437: Investigation section documents per-source Reader selection and fallback opt-outs.
 // Also covers served archive capture identity and cutoff, save-force aliases,
 // and whole-second timeout operands for Reader and Research.
-const SKILL_BODY_SHA256 = "3bc37ffff537dece66a581ffdbed0e2d3194113f3780f33970461ceb7d3d97da";
+// Rebaselined at #477: the judge-guide link in the requirements-mode paragraph
+// became an absolute repository URL, because the relative path left the
+// shipped skill tree. No other body copy changed.
+const SKILL_BODY_SHA256 = "a7efb364d5c0d277340ea0f5ca1b9529d0005475a7ffb3beef0f9ebfbd2cbb56";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

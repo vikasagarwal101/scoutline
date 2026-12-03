@@ -8,7 +8,7 @@ gate.
 
 The default OpenRouter and optional direct TypeSafe judge routes are independent
 of acquisition Provider selection. Configure their credentials, consent and
-compatible models through [judge configuration](../../../../../docs/configuration.md#investigation-judge).
+compatible models through [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 OpenRouter keeps Jev 1.14 as default and adds explicit Liquid, Baseten, Nace
 and Perplexity decision profiles. Only the configured model is called; no
 automatic discovery, model fallback or new extraction operation is enabled.

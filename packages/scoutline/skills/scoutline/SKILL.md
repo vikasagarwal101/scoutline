@@ -514,7 +514,7 @@ Semantic judging defaults to OpenRouter Jev 1.14; direct TypeSafe is
 optional. The selected route needs its own key and explicit consent; a key
 alone is inert. Without consent deterministic evaluation remains, with semantic
 fields potentially unresolved. No route/model fallback occurs. See the
-[configuration guide](../../../../docs/configuration.md#investigation-judge).
+[configuration guide](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Executable bounded-transport
 suppliers only (tavily, exa, firecrawl, linkup, spider — search AND

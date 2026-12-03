@@ -144,7 +144,10 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Rebaselined at #326 for watch output-failure and stalled-consumer guidance.
 // Doctor verification documentation now describes credential matching and isolation.
 // Cache-clear documentation now describes best-effort removal and counts.
-const SKILL_BODY_SHA256 = "cd420dccc1c4bb8a252f559b71b87e35f4b52047f46ceaa2b57970b0c738aa6f";
+// Rebaselined at #477: the judge-guide link in the requirements-mode paragraph
+// became an absolute repository URL, because the relative path left the
+// shipped skill tree. No other body copy changed.
+const SKILL_BODY_SHA256 = "45e8a3d11cb6f17e08445fe0a55ba87863a79ba72014e79d6e78847fc412e7ff";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

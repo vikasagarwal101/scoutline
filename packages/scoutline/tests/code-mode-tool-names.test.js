@@ -108,6 +108,16 @@ test("tools --typescript --filter cannot hide a catalog collision", async t => {
   });
 });
 
+test("tools --typescript --filter selects a sanitized access name", async t => {
+  const child = await run(t, ["tools", "--typescript", "--filter", "scoutline_zai.search_foo_bar"], "foo-bar,plain");
+  assert.equal(child.code, 0, child.stdout + child.stderr);
+  const typed = JSON.parse(child.stdout);
+  assert.match(typed, /interface search_foo_barInput/);
+  assert.match(typed, /Access as: scoutline_zai\.search_foo_bar\(args\)/);
+  assert.doesNotMatch(typed, /search_plainInput/);
+  assert.deepEqual(child.requests, discovery);
+});
+
 test("the discovery failure redacts a credential embedded in a tool name", async t => {
   const child = await run(t, ["code", "interfaces"], `x-${apiKey},x_${apiKey}`);
   assert.equal(child.code, 1, child.stdout + child.stderr);

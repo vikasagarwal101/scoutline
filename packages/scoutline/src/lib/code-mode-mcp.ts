@@ -250,16 +250,16 @@ export class DirectCodeModeClient implements CodeModeClient {
    * leave the later registration answering for both, so discovery fails here
    * for interfaces and chains alike, before any guest code can run.
    */
-  private toolCatalog(): { name: string; publicName: string; metadata: CodeModeTool }[] {
+  private toolCatalog(): { name: string; publicName: string; accessName: string; metadata: CodeModeTool }[] {
     const entries = [...this.tools.values()].map(({ metadata, publicName }) => ({
       name: metadata.name,
       publicName,
+      accessName: toolAccessName(metadata.name).join("."),
       metadata,
     }));
     const access = new Map<string, string>();
-    for (const { name } of entries) {
-      const guest = toolAccessName(name).join(".");
-      const claimant = access.get(guest);
+    for (const { name, accessName } of entries) {
+      const claimant = access.get(accessName);
       if (claimant !== undefined) {
         // Name the tools as advertised. The public envelope redacts a
         // credential from that text, but not from its mapped guest name,
@@ -270,7 +270,7 @@ export class DirectCodeModeClient implements CodeModeClient {
           "Ask the MCP server operator to rename one of the conflicting tools. If the collision comes from a custom Vision server, disable it with Z_AI_VISION_MCP=0.",
         );
       }
-      access.set(guest, name);
+      access.set(accessName, name);
     }
     return entries;
   }
@@ -286,10 +286,12 @@ export class DirectCodeModeClient implements CodeModeClient {
     // appear valid on this surface alone.
     const catalog = this.toolCatalog();
     const needle = typeof filter === "string" && filter.length > 0 ? filter.toLowerCase() : undefined;
+    // Plain discovery matches the dotted public name. The TypeScript surface
+    // prints the sanitized access name instead, so accept both spellings.
     const selected = needle === undefined
       ? catalog
-      : catalog.filter(({ name, publicName }) =>
-        name.toLowerCase().includes(needle) || publicName.toLowerCase().includes(needle));
+      : catalog.filter(({ publicName, accessName }) =>
+        publicName.toLowerCase().includes(needle) || accessName.toLowerCase().includes(needle));
     return codeModeInterfaces(selected.map(({ metadata }) => codeModeToolInterface(metadata)));
   }
 

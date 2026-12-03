@@ -59,6 +59,9 @@ test('--typescript --filter constrains output to a case-insensitive public-name 
 
   const flattened = await probe(t, ['--typescript', '--filter', 'scoutline_zai.search']);
   assert.equal(flattened.typed, lower.typed, 'the guest namespace spelling names the same tools');
+
+  const access = await probe(t, ['--typescript', '--filter', 'scoutline_zai.search_synthetic_http']);
+  assert.equal(access.typed, lower.typed, 'the sanitized access spelling printed by TypeScript mode names the same tool');
 });
 
 test('--typescript --filter with no matches yields only the header', async t => {

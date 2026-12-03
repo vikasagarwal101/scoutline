@@ -42,9 +42,10 @@ are experimental, metadata-pinned and offline-tested; the
 observation on what was tested, not live-compatibility or calibrated-quality
 evidence. Perplexity V1.1 has no serving endpoint in the checked metadata and
 is not included. Chat models, Sonar, moving aliases and other authors are
-unsupported. Only text-based Noul classification and candidate judgments are
-integrated; extraction/locate and multimodal operations are not enabled. The
-unchanged trial thresholds are not calibrated per model.
+unsupported. The judge handles text-based Noul classification and candidate
+judgments. The `investigate --workflow` request kind `extraction` parses the
+retained manifest locally and sends candidate judgments through the authorized
+runtime judge. The shared trial thresholds are not calibrated per model.
 
 All these model authors are reached through the OpenRouter route and key;
 selecting a different model changes the underlying model provider. Route consent
@@ -111,7 +112,7 @@ was tested that day, under the trial band every profile shares (true at or
 above 0.9, false at or below 0.1, unknown between). It is not a guarantee for
 other inputs, later dates or other operations.
 
-| Route | Request model | Pinned response snapshot | Claim judgments (Noul classification, `investigate --requirements`) | Candidate judgments (`investigate --workflow`, `extraction`) |
+| Route | Request model | Pinned response snapshot | Claim judgments (Noul classification, `investigate --requirements`) | Candidate judgments (`investigate --workflow` request kind `extraction`) |
 | --- | --- | --- | --- | --- |
 | `openrouter` | `typesafe/jev-1.14` | `typesafe/jev-1.14-20261014` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
 | `typesafe` | `jev-1.14.0` | `jev-1.14.0` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
@@ -120,25 +121,21 @@ other inputs, later dates or other operations.
 | `openrouter` | `perplexity/pplx-decider-v1.2` | `perplexity/pplx-decider-v1.2-20261016` | 3 judgments, all true | Complete, values accepted |
 | `openrouter` | `baseten/joey-1` | `baseten/joey-1-20261029` | 3 judgments, all classifications `null` | Fail-closed: `support_unknown`, `rawSupport` 0.402 |
 
-Five outcomes are easy to confuse. Only the second is an answer the engine
-could not use.
-
 - **Accepted:** the judgment counted and its values were used.
-- **Indeterminate:** the profile answered, and its answer fell inside the
-  band, so the engine took no side from it. A `null` classification supports
-  neither side of the claim, and a candidate that is not accepted leaves its
-  field unresolved. The engine fails closed and never accepts an answer it does
-  not trust, and nothing falls back to another route or model. The receipt
-  reports both `support_unknown` results as reproduced across two runs each and
-  calls Baseten's all-`null` result a larger gap than a scale mismatch.
+- **Indeterminate:** a valid judgment can leave the claim or candidate field
+  unresolved. The two `support_unknown` results had scores inside the trial
+  band and each reproduced across two runs. Baseten also returned all-`null`
+  classifications, which provide no decision on either side of the claim. An
+  indeterminate judgment triggers no fallback to another route or model.
 - **Rejected response identity:** the response names a model other than the
   pinned snapshot. The whole response is refused and nothing in it is judged.
 - **Out of catalog:** a request ID outside the tables above is refused before
   transmission as an unsupported judge model. A stored setting that still names
   a retired profile gets the same refusal when an investigation resolves the
   judge.
-- **Unavailable operation:** extraction/locate and multimodal operations are
-  not enabled, so that run has no observation for them.
+- **Unavailable operation:** the judge has no standalone provider-native
+  extraction/locate or multimodal operation. The table covers candidate
+  judgments within the local `extraction` workflow.
 
 Retired profiles are history, not options. `liquid/d1` and `liquid/d1.1` were
 removed after OpenRouter stopped serving them (404), and

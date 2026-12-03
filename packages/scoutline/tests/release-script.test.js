@@ -1287,9 +1287,13 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
     try {
       const notesPath = path.join(fx.baseDir, "curated notes.md");
       // Exact bytes on purpose: internal double spaces, trailing spaces, no
-      // final newline. Any copy/re-encode/trim would change them.
-      const curated = "## What's new\n\n- Curated  note with  double spaces  \n- No final newline";
-      await fs.writeFile(notesPath, curated, "utf8");
+      // final newline, and multibyte UTF-8. Any copy/re-encode/trim would
+      // change the buffer.
+      const curated = Buffer.from(
+        "## What's new\n\n- Curated  note — 日本語  \n- No final newline",
+        "utf8",
+      );
+      await fs.writeFile(notesPath, curated);
 
       const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
         cwd: fx.repoDir,
@@ -1310,9 +1314,9 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
         "the frozen snapshot must be a driver-owned temporary file",
       );
 
-      const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
-      assert.equal(captured, curated, "curated bytes must reach gh unchanged");
-      assert.equal(await fs.readFile(notesPath, "utf8"), curated, "caller file must survive the run");
+      const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"));
+      assert.deepEqual(captured, curated, "curated bytes must reach gh unchanged");
+      assert.deepEqual(await fs.readFile(notesPath), curated, "caller file must survive the run");
       assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), []);
 
       // The curated path replaces the CHANGELOG body; the retitle still ran.
@@ -1345,6 +1349,30 @@ describe("release notes selection and meaningful-content gate (#445, #481)", () 
       assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
       const captured = await fs.readFile(path.join(fx.baseDir, "notes-captured.bin"), "utf8");
       assert.equal(captured, curated);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the caller's notes file untouched when a gate fails after validation", async () => {
+    const fx = await createSyntheticFixture({ failOn: "test:offline" });
+    try {
+      const notesPath = path.join(fx.baseDir, "curated-notes.md");
+      const curated = Buffer.from("## What's new\n\n- Never shipped — gate fails.\n", "utf8");
+      await fs.writeFile(notesPath, curated);
+      const res = await runCmd("bash", [releaseScript(fx), "0.25.0", "--notes-file", notesPath], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.notEqual(res.code, 0, "a failing gate must abort the release");
+      assert.deepEqual(
+        await fs.readFile(notesPath),
+        curated,
+        "the caller-owned notes file must survive a failed release",
+      );
+      assert.deepEqual(await listLeftoverNotesTemps(fx.baseDir), [], "snapshot must be removed");
+      const calls = await readCalls(fx.logPath);
+      assert.ok(!calls.some((c) => c.cmd === "gh"), "no GitHub release on gate failure");
     } finally {
       await fs.rm(fx.baseDir, { recursive: true, force: true });
     }

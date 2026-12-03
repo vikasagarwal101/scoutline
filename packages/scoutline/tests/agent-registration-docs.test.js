@@ -145,7 +145,8 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // Doctor verification documentation now describes credential matching and isolation.
 // Cache-clear documentation now describes best-effort removal and counts.
 // Rebaselined at #437: Investigation section documents per-source Reader selection and fallback opt-outs.
-// Archive replay documentation describes served capture identity and the cutoff.
+// Also covers served archive capture identity and cutoff, save-force aliases,
+// and whole-second timeout operands for Reader and Research.
 const SKILL_BODY_SHA256 = "3bc37ffff537dece66a581ffdbed0e2d3194113f3780f33970461ceb7d3d97da";
 
 // AC-10 budget: codex/qwen load name+description before any body

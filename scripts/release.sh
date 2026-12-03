@@ -115,7 +115,7 @@ trap cleanup EXIT
 # once into a driver-owned temporary file. The retitle and version bump rewrite
 # CHANGELOG.md and the package files before gh runs; snapshotting here means an
 # aliased path (CHANGELOG.md itself, a symlink, or a hard link) can never change
-# what gh reads, and the caller's file is only ever read.
+# what gh reads. Release-owned paths still undergo the usual retitle or bump.
 if [ -n "$NOTES_SOURCE" ]; then
   case "$NOTES_SOURCE" in
     /*) ;;

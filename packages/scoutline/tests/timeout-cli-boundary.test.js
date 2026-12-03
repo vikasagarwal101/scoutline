@@ -81,11 +81,16 @@ test('Parallel buffered reader timer stays representable without changing the wi
   }
 });
 
-test('Tavily buffered reader timer stays representable without changing the wire value', async () => {
+test('Tavily buffered reader timer stays representable at the synthetic Node timer boundary', async () => {
   for (const seconds of [2147478, 2147479]) {
     const result = await run('read', ['--timeout', String(seconds)], 'tavily');
     assert.equal(result.code ?? 0, 0, result.stderr);
     const row = result.rows.find(row => row.url === 'https://api.tavily.com/extract');
-    assert.equal(JSON.parse(row.body).timeout, seconds);
+    assert.ok(row, 'expected the delayed synthetic Tavily request');
   }
+  // Tavily documents 1–60 seconds for Extract. Check the wire contract at a supported value.
+  const valid = await run('read', ['--timeout', '60'], 'tavily');
+  assert.equal(valid.code ?? 0, 0, valid.stderr);
+  const request = valid.rows.find(row => row.url === 'https://api.tavily.com/extract');
+  assert.equal(JSON.parse(request.body).timeout, 60);
 });

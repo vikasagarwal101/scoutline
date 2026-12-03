@@ -7,7 +7,7 @@
  * layer. Two commands (archive, investigate) guarded locally with
  * per-command rejections; this seam replaces both: `--flag=value` is
  * EQUIVALENT to `--flag value` on every command, except that global
- * `--save-force=0|no|off` is rejected using its original token provenance.
+ * `--save-force=0|no|off` is rejected by extractGlobalOptions in index.ts using attachedSaveForceOptions.
  *
  * `main()` runs this over the full argv BEFORE extractGlobalOptions, the
  * strict-flag gate, and every handler's parse, so all downstream token
@@ -30,8 +30,8 @@
  *   - `--no-cache=1` → `--no-cache` `1`: the no-branch consumes nothing,
  *     so `1` becomes a positional — identical to the space form.
  *   - Short flags (`-O=json`) and non-flag tokens (`a=b`) are untouched:
- *     the contract is the long-flag equals form ≡ space form, nothing
- *     more. Under SCOUTLINE_STRICT_FLAGS a `-O=json` token still rejects
+ *     this normalizer produces the same tokens for long equals and space forms.
+ *     The global save-force parser separately checks their origins. Under SCOUTLINE_STRICT_FLAGS a `-O=json` token still rejects
  *     as unknown, same as before.
  */
 export function normalizeEqualsFormFlags(args: readonly string[]): string[] {

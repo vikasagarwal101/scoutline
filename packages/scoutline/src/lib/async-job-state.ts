@@ -201,7 +201,9 @@ export function assertAsyncJobStateKnobPair(
  *   saved record. If staging or renaming fails, the previous record is
  *   preserved and cleanup of the staging file is attempted.
  * - `remove()` deletes the file and ignores ENOENT.
- * - `atomicWrite` publishes staged bytes using an exclusive link.
+ * - `atomicWrite` publishes staged bytes using an exclusive link. The
+ *   `stagingDir` form stages on the same filesystem and links into an
+ *   existing destination directory without recreating it.
  * - Atomic writes and replacement sync the staged file before publication
  *   and the parent directory after publication on POSIX. With
  *   `onDirectorySyncFailure`, a parent-directory open, sync, or close failure
@@ -212,7 +214,7 @@ export function assertAsyncJobStateKnobPair(
 export function createProductionAsyncJobStateFile(
   dir: string,
   options: {
-    atomicWrite?: boolean;
+    atomicWrite?: boolean | { readonly stagingDir: string };
     strictRead?: boolean;
     onDirectorySyncFailure?: () => void;
   } = {},
@@ -226,7 +228,11 @@ export function createProductionAsyncJobStateFile(
     payload: string,
     exclusive: boolean,
   ): Promise<void> {
-    const temporary = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
+    const stagingDir = exclusive && typeof options.atomicWrite === "object"
+      ? options.atomicWrite.stagingDir
+      : dir;
+    assertTestSafeWrite(stagingDir, "async-job-state:stage");
+    const temporary = path.join(stagingDir, `${path.basename(file)}.tmp.${process.pid}.${crypto.randomUUID()}`);
     const handle = await fs.open(temporary, "wx", 0o600);
     try {
       try {
@@ -242,11 +248,14 @@ export function createProductionAsyncJobStateFile(
     }
     if (process.platform !== "win32") {
       try {
-        const directory = await fs.open(dir, "r");
-        try {
-          await directory.sync();
-        } finally {
-          await directory.close();
+        const dirs = stagingDir === dir ? [dir] : [dir, stagingDir];
+        for (const publishedDir of dirs) {
+          const directory = await fs.open(publishedDir, "r");
+          try {
+            await directory.sync();
+          } finally {
+            await directory.close();
+          }
         }
       } catch (error) {
         if (!options.onDirectorySyncFailure) throw error;
@@ -308,7 +317,7 @@ export function createProductionAsyncJobStateFile(
 
     async write(identityHash: string, state: AsyncJobState): Promise<void> {
       assertTestSafeWrite(dir, "async-job-state:write");
-      await fs.mkdir(dir, { recursive: true });
+      if (typeof options.atomicWrite !== "object") await fs.mkdir(dir, { recursive: true });
       const file = filePath(identityHash);
       const payload = JSON.stringify(state);
       // `{ flag: "wx" }` atomically creates the file only if it does not

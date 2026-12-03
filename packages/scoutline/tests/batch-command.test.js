@@ -33,7 +33,7 @@ import { batchOutputFixtureRoot, isExt4OutputFixture } from "./helpers/batch-out
  * carry `reason` and never stdout/stderr/output/outputWriteError, and
  * zero-eligible groups fail exactly as in a real run.
  *
- * Tests import dist/ per AGENTS.md (build before test). The descriptor
+ * Tests import dist/ per CONTRIBUTING.md (build before test). The descriptor
  * double pattern is reused from tests/search-fanout.test.js; that file
  * is untouched.
  */

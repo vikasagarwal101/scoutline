@@ -18,7 +18,7 @@
  * main()'s dispatch switch / parseBatchManifest, before credential
  * resolution, so exit 1 / VALIDATION_ERROR holds in every environment.
  *
- * Tests import dist/ per AGENTS.md (build before test). Nothing reads
+ * Tests import dist/ per CONTRIBUTING.md (build before test). Nothing reads
  * process.env; nothing touches ~/.scoutline (hermeticMainDeps defaults
  * SCOUTLINE_CACHE_DIR/ARTIFACTS_DIR into the INJECTED env — T3/T4 own the
  * ambient seam).

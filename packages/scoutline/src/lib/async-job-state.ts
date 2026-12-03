@@ -203,8 +203,10 @@ export function assertAsyncJobStateKnobPair(
  * - `remove()` deletes the file and ignores ENOENT.
  * - `atomicWrite` publishes staged bytes using an exclusive link.
  * - Atomic writes and replacement sync the staged file before publication
- *   and the parent directory after publication on POSIX. A caller can
- *   report a directory-sync failure separately with `onDirectorySyncFailure`.
+ *   and the parent directory after publication on POSIX. With
+ *   `onDirectorySyncFailure`, a parent-directory open, sync, or close failure
+ *   after publication is reported to the callback and the write resolves. A thrown
+ *   diagnostic is ignored. Failures before publication still reject.
  * - `strictRead` treats unreadable or invalid records as ownership errors.
  */
 export function createProductionAsyncJobStateFile(

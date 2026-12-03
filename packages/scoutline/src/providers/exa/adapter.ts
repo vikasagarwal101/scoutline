@@ -917,8 +917,9 @@ function isTransientPollError(err: unknown): boolean {
 interface ExaResearchCapabilityOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly transport?: ExaTransportDeps;
-  readonly researchStateFile: ReplaceableAsyncJobStateFile;
+  readonly researchStateFile?: ReplaceableAsyncJobStateFile;
   readonly researchStateDir: string;
+  readonly writeStderr?: ProviderContext["writeStderr"];
 }
 
 async function createResearchTask(
@@ -940,18 +941,20 @@ async function createResearchTask(
   };
 }
 
-const exaResearchStateOptions = {
-  atomicWrite: true,
-  strictRead: true,
-  onDirectorySyncFailure() {
-    process.stderr.write(
-      "Warning: Exa research state was published, but directory sync failed. A power loss may lose the saved run ID.\n",
-    );
-  },
-};
+function createExaResearchStateFile(dir: string, onDirectorySyncFailure: () => void) {
+  return createProductionAsyncJobStateFile(dir, {
+    atomicWrite: true,
+    strictRead: true,
+    onDirectorySyncFailure,
+  });
+}
 
-function createExaResearchReceipts(stateDir: string, identityHash: string) {
-  const receipts = createProductionAsyncJobStateFile(stateDir, exaResearchStateOptions);
+function createExaResearchReceipts(
+  stateDir: string,
+  identityHash: string,
+  onDirectorySyncFailure: () => void,
+) {
+  const receipts = createExaResearchStateFile(stateDir, onDirectorySyncFailure);
   const prefix = `${identityHash}.exa-accepted.`;
   const ownedName = new RegExp(`^${identityHash}\\.exa-accepted\\.[a-f0-9]{64}\\.json$`);
   const receiptKey = (predecessor: AsyncJobState): string => {
@@ -999,7 +1002,8 @@ function createExaResearchReceipts(stateDir: string, identityHash: string) {
 }
 
 function createExaResearchCapability(options: ExaResearchCapabilityOptions): ResearchCapability {
-  const { env, transport, researchStateFile, researchStateDir } = options;
+  const { env, transport, researchStateDir } = options;
+  const writeStderr = options.writeStderr ?? ((value: string) => process.stderr.write(value));
 
   const run: ResearchOperation = {
     kind: "research-fetch",
@@ -1048,6 +1052,16 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
 
       const pollIntervalMs = resolvePollIntervalMs(transport?.env);
       const sleep = makeSleep(transport, signal);
+      let warned = false;
+      const onDirectorySyncFailure = () => {
+        if (warned) return;
+        warned = true;
+        writeStderr(
+          "Warning: Exa research state was published, but directory sync could not be confirmed. A power loss may lose the saved run ID.\n",
+        );
+      };
+      const researchStateFile =
+        options.researchStateFile ?? createExaResearchStateFile(researchStateDir, onDirectorySyncFailure);
 
       try {
         const withStateLock = <T>(
@@ -1067,7 +1081,9 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           }
           return state;
         };
-        const receipts = createExaResearchReceipts(researchStateDir, identityHash);
+        const receipts = createExaResearchReceipts(
+          researchStateDir, identityHash, onDirectorySyncFailure,
+        );
         const reconcile = async () => receipts.reconcile(await readState(), researchStateFile);
         const removeOwnedState = async (id: string): Promise<void> => {
           try {
@@ -1219,15 +1235,11 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       return new Set<ProviderCapability>(["search", "reader", "research", "diagnostics"]);
     },
     create(context: ProviderContext): ProviderAdapter {
-      // #159: state-seam defaults resolve at create()-time, not at
-      // descriptor construction — the registry constructs this factory's
-      // result at MODULE IMPORT, so a construction-time string capture
+      // #159: resolve the state directory at create()-time. The registry
+      // constructs this descriptor at module import, so an earlier capture
       // would freeze asyncJobStateDir against the import-time env and
       // never see a SCOUTLINE_CACHE_DIR set later.
       const researchStateDir = dependencies?.researchStateDir ?? asyncJobStateDir("research");
-      const researchStateFile =
-        dependencies?.researchStateFile ??
-        createProductionAsyncJobStateFile(researchStateDir, exaResearchStateOptions);
       const search = createExaSearchCapability({
         env: context.env,
         transport,
@@ -1239,8 +1251,9 @@ export function createExaDescriptor(dependencies?: ExaAdapterDependencies): Prov
       const research = createExaResearchCapability({
         env: context.env,
         transport,
-        researchStateFile,
+        researchStateFile: dependencies?.researchStateFile,
         researchStateDir,
+        writeStderr: context.writeStderr,
       });
       const diagnostics: DiagnosticsCapability = createExaDiagnosticsCapability({
         env: context.env,

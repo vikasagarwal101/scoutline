@@ -3179,7 +3179,10 @@ async function handleResearch(
         },
         async (descriptor) => {
           emitCreditWarning();
-          const adapter = descriptor.create({ env: deps.env });
+          const adapter = descriptor.create({
+            env: deps.env,
+            writeStderr: (value) => deps.invocation.writeStderr(value),
+          });
           return research(
             query,
             options,

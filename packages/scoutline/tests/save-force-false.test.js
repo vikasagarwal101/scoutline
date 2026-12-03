@@ -19,7 +19,25 @@ globalThis.fetch = async (url) => {
   if (!String(url).startsWith("https://r.jina.ai/") && !String(url).startsWith("https://s.jina.ai/")) throw new Error("Unexpected network request: " + url);
   return new Response(JSON.stringify({data:{url:"https://example.test/",title:"fixture",content:"synthetic reader content"}}), {status:200, headers:{"content-type":"application/json"}});
 };\n`);
-    for (const strict of ["0", "1"]) {
+    for (const strict of ["", "1"]) {
+      // Prove the environment selects the intended parser mode: an unknown
+      // flag is dropped in normal mode and rejected before dispatch in strict.
+      const probeDir = join(root, `mode-${strict || "normal"}`);
+      await mkdir(probeDir);
+      const probeCalls = join(probeDir, "calls");
+      const probeEnv = { PATH: process.env.PATH, HOME: probeDir, TMPDIR: probeDir, SCOUTLINE_CONFIG_DIR: join(probeDir, "config"), SCOUTLINE_ARTIFACTS_DIR: join(probeDir, "artifacts"), SCOUTLINE_STRICT_FLAGS: strict, MOCK_CALLS: probeCalls, NODE_OPTIONS: `--import=${mock}` };
+      let probe;
+      try {
+        probe = await exec(process.execPath, [cli, "read", "https://example.test/", "--provider", "jina", "--no-fallback", "--mode-probe"], { env: probeEnv });
+      } catch (error) { probe = error; }
+      if (strict) {
+        assert.equal(typeof probe.code, "number");
+        assert.equal(JSON.parse(probe.stderr).code, "VALIDATION_ERROR");
+        await assert.rejects(readFile(probeCalls), { code: "ENOENT" });
+      } else {
+        assert.equal(probe.code ?? 0, 0, probe.stderr);
+        assert.match(await readFile(probeCalls, "utf8"), /r\.jina\.ai/);
+      }
       for (const [name, flags, expected] of [
         ["equals-false", ["--save-force=false"], "VALIDATION_ERROR"],
         ["space-false", ["--save-force", "false"], "VALIDATION_ERROR"],
@@ -67,7 +85,7 @@ globalThis.fetch = async (url) => {
       }
     }
     // A bare global switch can precede a legitimate command query.
-    for (const strict of ["0", "1"]) {
+    for (const strict of ["", "1"]) {
       for (const query of ["0", "no", "off"]) {
         const dir = join(root, `positional-${strict}-${query}`);
         await mkdir(dir);

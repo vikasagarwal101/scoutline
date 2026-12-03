@@ -586,6 +586,11 @@ the supplier wire supports them (rejected with `UNSUPPORTED_OPTION`
 elsewhere — never silently dropped). `science get <identifier>` fetches
 one work by bare DOI, numeric PMID, or arXiv id.
 
+`science search` fan-out save entries, including those for full artifacts created by
+`--max-chars` compaction, record `provider.mode: "fanout"` and list the
+contributing suppliers in `provider.arms`. One surviving supplier still counts
+as fan-out.
+
 ### Investigation (`investigate`)
 
 `scoutline investigate <question>` runs a local, transparent,

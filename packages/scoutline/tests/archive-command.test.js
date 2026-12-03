@@ -811,6 +811,71 @@ describe("scoutline archive command", () => {
   });
 });
 
+describe("archive get raw replay forwarding (#444)", () => {
+  const ts = "20241007010203";
+  const url = "https://example.com/doc";
+  const replayUrl = `https://web.archive.org/web/${ts}id_/${url}`;
+
+  /** Loopback-free stub: one identified 200 replay body, no live traffic. */
+  function stubReplay(body) {
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => {
+      const response = new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+      Object.defineProperty(response, "url", { value: replayUrl });
+      return response;
+    };
+    return () => {
+      globalThis.fetch = original;
+    };
+  }
+
+  function recordingInvocation() {
+    const exact = [];
+    const lines = [];
+    const invocation = {
+      stdoutIsTTY: false,
+      stdinIsTTY: false,
+      environmentOutputMode: "data",
+      readStdin: async () => "",
+      writeStdout: (value) => lines.push(value),
+      writeStdoutVerbatim: (value) => exact.push(value),
+      writeStderr: () => {},
+      runQuietly: async (op) => op(),
+      setExitCode: () => {},
+    };
+    return { invocation, exact, lines };
+  }
+
+  it("a direct handleArchive call with --raw reaches the exact writer", async (t) => {
+    t.after(stubReplay("\u03a9!"));
+    const { invocation, exact, lines } = recordingInvocation();
+    const code = await handleArchive(
+      ["get", url, "--at", ts, "--raw"],
+      "compact",
+      { invocation, env: {}, secrets: [], providerDescriptors: [], fallbackEnabled: false },
+    );
+    assert.equal(code, 0);
+    assert.deepEqual(lines, [], "the line writer must not add a terminator");
+    assert.deepEqual(exact, ["\u03a9!"]);
+  });
+
+  it("a direct handleArchive call with --raw and explicit json keeps the envelope", async (t) => {
+    t.after(stubReplay("\u03a9!"));
+    const { invocation, exact, lines } = recordingInvocation();
+    const code = await handleArchive(
+      ["get", url, "--at", ts, "--raw"],
+      "json",
+      { invocation, env: {}, secrets: [], providerDescriptors: [], fallbackEnabled: false },
+    );
+    assert.equal(code, 0);
+    assert.deepEqual(exact, []);
+    assert.equal(JSON.parse(lines[0]).data.content, "\u03a9!");
+  });
+});
+
 describe("archive diff review fixes", () => {
   it("rejects --timeout above the Node setTimeout ceiling (review)", async () => {
     const stdout = [];

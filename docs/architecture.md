@@ -881,7 +881,9 @@ envelope `{schemaVersion, requestId, result}` only) plus the `index.json`
 metadata log that `scoutline history` reads. Reports never carry provider
 metadata — the log owns the "which provider did what" record (mode-aware
 provider routing: single runs record requested+effective; fan-out runs
-record mode+arms), joined to reports by request id. Writes are atomic and
+record mode+arms, including `science search` fan-out `--save` and
+`--max-chars` compaction entries using settled surviving suppliers in D5
+order), joined to reports by request id. Writes are atomic and
 overwrite-guarded (`atomicReplaceFile` plus a force-gated pre-check caught
 before any provider call); the listing comes from the log only, so a
 crash-window orphan master is invisible. `cache clear`, TTLs, and LRU

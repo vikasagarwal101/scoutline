@@ -53,7 +53,8 @@ Options for 'archive cdx':
 
 Options for 'archive get':
   --at <timestamp|best>    Target timestamp or 'best' for nearest (default: best)
-  --raw                    Emit raw body content directly
+  --raw                    Replay decoded text, keeping its trailing-newline state
+                           (redaction still applies; an explicit -O wins)
   --timeout <ms>           Per-request timeout in ms (default: 30000, max: 2147483647)
   Reports the capture served after redirects. Unidentified replays fail.
 
@@ -145,6 +146,13 @@ export interface ArchiveGetOptions {
   readonly at?: string;
   readonly raw?: boolean;
   readonly timeout?: number;
+  /**
+   * Presentation routing from the dispatcher: when `--raw` itself selected
+   * the text output (no explicit `-O`), the decoded replay keeps the
+   * capture's trailing-newline state exactly. An explicit `-O` keeps the
+   * ordinary text/envelope presentation, terminator included (#444).
+   */
+  readonly rawTextReplay?: boolean;
 }
 
 /**
@@ -538,6 +546,13 @@ export async function archiveGetCommand(
     kind: "data",
     data,
     presentations,
+    // #444: only the text mode that `--raw` itself selects is the exact
+    // replay surface. An explicit `-O` (text or JSON) keeps the ordinary
+    // presentation contract, and the binary/status fallback keeps its
+    // newline-terminated line.
+    ...(options.rawTextReplay === true && data.content !== undefined
+      ? { verbatimPresentation: true }
+      : {}),
     exitCode: data.statusCode >= 400 ? 1 : 0,
   };
 }
@@ -1222,6 +1237,12 @@ export async function handleArchive(
   outputMode: OutputMode,
   deps: HandlerDependencies,
   forceRaw = false,
+  /**
+   * True only when `--raw` selected the output mode itself (no explicit
+   * `-O`): the decoded text replay is then written with its own trailing
+   * newline state. An explicit `-O` keeps ordinary presentation (#444).
+   */
+  rawTextReplay = false,
 ): Promise<number> {
   // Single-application: main() normalized argv before dispatch; raw
   // argv callers use parseArchiveArgs (the normalizing wrapper).
@@ -1323,6 +1344,11 @@ export async function handleArchive(
       ...(typeof flags.at === "string" ? { at: flags.at } : {}),
       ...(flags.raw === true || forceRaw ? { raw: true } : {}),
       ...(timeout !== undefined ? { timeout } : {}),
+      // Dispatcher routing, or a direct caller that left `--raw` in the
+      // normalized token stream: both are raw-selected text. An explicit
+      // `-O` never survives into normalized tokens, and the seam guard
+      // still refuses JSON/data modes, so those keep ordinary output.
+      ...(rawTextReplay || flags.raw === true ? { rawTextReplay: true } : {}),
     };
 
     return invokeCommand(

@@ -378,6 +378,13 @@ touches them and nothing is ever re-fetched. Journaling changes no
 provider-call volume; savings come from using `history recall` instead of
 re-running searches.
 
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
+
 ```bash
 scoutline history recall "rust async"              # offline re-find over skeletons
 scoutline history recall "rust" --capability search --limit 5
@@ -658,7 +665,7 @@ profiles are metadata-pinned and offline-tested; live compatibility is unverifie
 The selected route needs its own credential
 and explicit transmission consent; keys alone are inert. Without consent,
 deterministic evaluation remains and semantic fields may remain unresolved.
-No selected-route/model fallback occurs. See [judge configuration](../../docs/configuration.md#investigation-judge).
+No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:
 executable bounded-transport supplier subset (tavily, exa, firecrawl,

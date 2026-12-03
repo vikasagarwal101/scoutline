@@ -16,7 +16,7 @@
  * Tests inject a single fake `fetch` through FirecrawlAdapterDependencies.transport;
  * the fake returns Response-shaped objects (ok/status/json/text). No real network.
  */
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -40,6 +40,8 @@ import {
   computeAsyncJobStateHash,
   createInMemoryAsyncJobStateFile,
 } from "../dist/lib/async-job-state.js";
+import { withAsyncFileLock } from "../dist/lib/async-file-lock.js";
+import { TestIsolationViolationError } from "../dist/lib/test-isolation.js";
 
 const TEST_API_KEY = "fc-test-key-DO-NOT-LEAK";
 
@@ -405,6 +407,10 @@ describe("Firecrawl error-envelope dual-check", () => {
 // ---------------------------------------------------------------------------
 
 const CRED_HASH = crypto.createHash("sha256").update(TEST_API_KEY).digest("hex");
+const crawlAdapterDirs = [];
+after(async () => {
+  await Promise.all(crawlAdapterDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
 
 /**
  * Build a crawl adapter with a routing fake fetch. `handlers`:
@@ -415,6 +421,8 @@ const CRED_HASH = crypto.createHash("sha256").update(TEST_API_KEY).digest("hex")
  */
 function makeCrawlAdapter(handlers, stateFile) {
   const calls = [];
+  const crawlStateDir = mkdtempSync(join(tmpdir(), "firecrawl-test-crawl-"));
+  crawlAdapterDirs.push(crawlStateDir);
   let pollN = 0;
   const fn = async (url, init) => {
     const u = String(url);
@@ -442,7 +450,7 @@ function makeCrawlAdapter(handlers, stateFile) {
     crawlStateFile: stateFile ?? createInMemoryAsyncJobStateFile(),
     // #154: the crawl-state lock still defaults to ~/.scoutline/crawl
     // even when the state FILE is in-memory — pin the dir too.
-    crawlStateDir: mkdtempSync(join(tmpdir(), "firecrawl-test-crawl-")),
+    crawlStateDir,
   });
   const adapter = descriptor.create({
     env: { FIRECRAWL_API_KEY: TEST_API_KEY, FIRECRAWL_CRAWL_POLL_INTERVAL_MS: "0" },
@@ -1075,6 +1083,176 @@ describe("Firecrawl Crawl Adapter", () => {
 // ---------------------------------------------------------------------------
 // Quota (FC-05 / D8 — unit:"credits")
 // ---------------------------------------------------------------------------
+
+describe("Firecrawl terminal ownership (#455)", () => {
+  it("does not hide an isolation violation from cleanup", async () => {
+    const state = createInMemoryAsyncJobStateFile();
+    const violation = new TestIsolationViolationError("test", "/unsafe", "isolation violation");
+    state.remove = async () => { throw violation; };
+    const { adapter } = makeCrawlAdapter({ onPoll: () => ({ success: true, status: "completed", data: [] }) }, state);
+    await assert.rejects(() => adapter.crawl.fetch.invoke({ url: "https://isolation.example" }), (error) => error === violation);
+  });
+
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+    it(`returns ${terminal} before a held live lock is released`, async () => {
+      const dir = await fs.mkdtemp(path.join(tmpdir(), "fc-live-terminal-"));
+      const state = createInMemoryAsyncJobStateFile();
+      const ledger = [];
+      let release, entered, lockTask;
+      const held = new Promise((resolve) => { entered = resolve; });
+      const gate = new Promise((resolve) => { release = resolve; });
+      const fetch = async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/active")) { ledger.push("active"); return makeResponse({ json: { success: true, crawls: [] } }); }
+        if (init?.method === "POST") { ledger.push("create:predecessor"); return makeResponse({ json: { success: true, id: "predecessor" } }); }
+        const id = u.split("/").pop();
+        ledger.push(`poll:${id}`);
+        if (id === "successor") return makeResponse({ json: { success: true, status: "completed", data: [] } });
+        assert.equal(id, "predecessor");
+        const [key, raw] = [...state.store.entries()][0];
+        lockTask = withAsyncFileLock(dir, key, async () => {
+          state.store.set(key, JSON.stringify({ ...JSON.parse(raw), requestId: "successor" }));
+          entered();
+          await gate;
+        }, { timeoutMs: 30000, staleMs: 600000, timeoutLabel: "test" });
+        await held;
+        return makeResponse({ json: { success: true, status: terminal, data: [] } });
+      };
+      const adapter = createFirecrawlDescriptor({ transport: { fetch, env: { FIRECRAWL_TIMEOUT: "5000" } }, crawlStateFile: state, crawlStateDir: dir }).create({ env: { FIRECRAWL_API_KEY: TEST_API_KEY } });
+      let timer;
+      try {
+        const outcome = await Promise.race([
+          adapter.crawl.fetch.invoke({ url: "https://live-lock.example" }).then((value) => ({ value }), (error) => ({ error })),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("command deadline")), 1000); }),
+        ]);
+        clearTimeout(timer);
+        if (terminal === "completed") assert.equal(outcome.value.totalPages, 0);
+        else assert.equal(outcome.error.statusCode, terminal === "failed" ? 500 : 499);
+        assert.equal(JSON.parse([...state.store.values()][0]).requestId, "successor");
+        assert.deepEqual(ledger, ["active", "create:predecessor", "poll:predecessor"]);
+        release();
+        await lockTask;
+        assert.equal((await adapter.crawl.fetch.invoke({ url: "https://live-lock.example" })).totalPages, 0);
+        assert.equal(state.store.size, 0);
+        assert.equal(ledger.at(-1), "poll:successor");
+      } finally {
+        clearTimeout(timer);
+        release();
+        await lockTask;
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+  it(`reclaims a stale lock for persistent ${terminal} without a 404`, async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "fc-stale-terminal-"));
+    const state = createInMemoryAsyncJobStateFile();
+    let polls = 0, posts = 0;
+    const fetch = async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/active")) return makeResponse({ json: { success: true, crawls: [] } });
+      if (init?.method === "POST") { posts++; return makeResponse({ json: { success: true, id: "owned" } }); }
+      polls++;
+      const lock = path.join(dir, `${[...state.store.keys()][0]}.lock`);
+      await fs.writeFile(lock, "stale");
+      const old = new Date(0);
+      await fs.utimes(lock, old, old);
+      return makeResponse({ json: { success: true, status: terminal, data: [] } });
+    };
+    const adapter = createFirecrawlDescriptor({
+      transport: { fetch, env: { FIRECRAWL_TIMEOUT: "5000" } },
+      crawlStateFile: state, crawlStateDir: dir,
+    }).create({ env: { FIRECRAWL_API_KEY: TEST_API_KEY } });
+    try {
+      if (terminal === "completed") assert.equal((await adapter.crawl.fetch.invoke({ url: "https://stale.example" })).totalPages, 0);
+      else await assert.rejects(() => adapter.crawl.fetch.invoke({ url: "https://stale.example" }),
+        (error) => error instanceof ApiError && error.statusCode === (terminal === "failed" ? 500 : 499));
+      assert.equal(state.store.size, 0);
+      assert.equal(posts, 1);
+      assert.equal(polls, 1);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+  }
+
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+    it(`surfaces unexpected cleanup errors after ${terminal}`, async () => {
+      const state = createInMemoryAsyncJobStateFile();
+      state.remove = async () => { throw new Error("cleanup failed"); };
+      const { adapter } = makeCrawlAdapter({ onPoll: () => ({ success: true, status: terminal, data: [] }) }, state);
+      await assert.rejects(() => adapter.crawl.fetch.invoke({ url: "https://cleanup.example" }),
+        (error) => error instanceof ApiError && error.statusCode === 500);
+      assert.equal(state.store.size, 1);
+    });
+  }
+
+  for (const terminal of ["completed", "failed", "cancelled"]) {
+    it(`preserves a recreated successor after a late ${terminal} response`, async () => {
+      const dir = await fs.mkdtemp(path.join(tmpdir(), "fc-terminal-"));
+      const state = createInMemoryAsyncJobStateFile();
+      const ledger = [];
+      let releaseOld, releaseSuccessor, oldSeen, successorSeen;
+      const oldGate = new Promise((resolve) => { releaseOld = resolve; });
+      const successorGate = new Promise((resolve) => { releaseSuccessor = resolve; });
+      const oldPolled = new Promise((resolve) => { oldSeen = resolve; });
+      const successorPolled = new Promise((resolve) => { successorSeen = resolve; });
+      let posts = 0, oldPolls = 0;
+      const fetch = async (url, init) => {
+        const u = String(url), method = init?.method ?? "GET";
+        if (method === "POST") {
+          const id = ++posts === 1 ? "predecessor" : "successor";
+          ledger.push(`create:${id}`);
+          return makeResponse({ json: { success: true, id } });
+        }
+        if (u.endsWith("/active")) {
+          ledger.push("active");
+          return makeResponse({ json: { success: true, crawls: [] } });
+        }
+        if (u.endsWith("/predecessor")) {
+          ledger.push("poll:predecessor");
+          if (++oldPolls === 1) {
+            oldSeen();
+            await oldGate;
+            return makeResponse({ json: { success: true, status: terminal, data: [] } });
+          }
+          return makeResponse({ ok: false, status: 404, body: "{}" });
+        }
+        assert.ok(u.endsWith("/successor"), u);
+        ledger.push("poll:successor");
+        successorSeen();
+        await successorGate;
+        return makeResponse({ json: { success: true, status: "completed", data: [] } });
+      };
+      const adapter = createFirecrawlDescriptor({
+        transport: { fetch, env: { FIRECRAWL_TIMEOUT: "5000" } },
+        crawlStateFile: state, crawlStateDir: dir,
+      }).create({ env: { FIRECRAWL_API_KEY: TEST_API_KEY } });
+      const request = { url: "https://ownership.example" };
+      try {
+        const first = adapter.crawl.fetch.invoke(request);
+        const firstOutcome = first.then((value) => ({ value }), (error) => ({ error }));
+        await oldPolled;
+        const second = adapter.crawl.fetch.invoke(request);
+        await successorPolled;
+        assert.equal(JSON.parse([...state.store.values()][0]).requestId, "successor");
+        releaseOld();
+        const outcome = await firstOutcome;
+        if (terminal === "completed") assert.equal(outcome.value.totalPages, 0);
+        else assert.equal(outcome.error.statusCode, terminal === "failed" ? 500 : 499);
+        assert.equal(JSON.parse([...state.store.values()][0]).requestId, "successor");
+        assert.deepEqual(ledger, ["active", "create:predecessor", "poll:predecessor", "poll:predecessor", "active", "create:successor", "poll:successor"]);
+        releaseSuccessor();
+        assert.equal((await second).totalPages, 0);
+        assert.equal(state.store.size, 0, "ordinary successor cleanup removes its own state");
+      } finally {
+        releaseOld(); releaseSuccessor();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
 
 describe("Firecrawl Quota Adapter", () => {
   it("maps remainingCredits/planCredits into a Credits category (unit:credits)", async () => {

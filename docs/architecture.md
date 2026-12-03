@@ -907,6 +907,14 @@ journal-cold-but-cache-warm hit (no prior full entry with that cacheKey)
 writes the full entry once. The log is strictly append-only — no entry
 is ever rewritten (an in-place counter bump was explicitly rejected).
 
+The journal writer checks eligibility and appends under the same lock.
+Warm web and science searches append a repeat marker only for a matching
+full entry under the same cache key. Fan-out checks the latest such entry for
+matching capability, recorded query, fan-out mode, supplier set, and ordered
+merged results. A pinned search checks the recorded query and ordered results
+of the latest single-provider entry for the same capability and effective
+supplier. Without a match, the search records a full entry.
+
 Switches: per-call `--no-journal` (accepted on exactly the journalable
 commands — `search`, `read`, `research`, `science`, and `investigate`;
 `UNSUPPORTED_OPTION` everywhere else) and

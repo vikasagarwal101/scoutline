@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
+- **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
+- Warm web and science searches append a repeat marker only for a matching
+  full entry under the same cache key. Fan-out checks the latest such entry for
+  matching capability, recorded query, fan-out mode, supplier set, and ordered
+  merged results. A pinned search checks the recorded query and ordered results
+  of the latest single-provider entry for the same capability and effective
+  supplier. Without a match, the search records a full entry so offline
+  `history recall` can recover the returned results (#458).
 - **TypeScript tool discovery name filter (#466):** `scoutline tools --typescript --filter <text>` now limits the generated interfaces to tools whose dotted public name (`scoutline.zai.search…`) or generated TypeScript access name (`scoutline_zai.search_…`) contains the text, case-insensitively. Plain `tools --filter` matches only dotted public names, so TypeScript mode accepts that superset. A no-match filter yields only the generated header, and unfiltered output is unchanged. `--no-vision` still excludes vision discovery, and catalog-wide guest-name collision validation still runs before the filter selects interfaces.
 - **Fetch request headers (#461, #462):** `scoutline fetch --header` now replaces the default it names whatever the field-name spelling, so `accept` and `Accept` are one field and no longer send the default and the override as a joined value. A redirect that turns the request into a bodyless GET (303, and 301 or 302 for POST) now drops `Content-Type`, `Content-Encoding`, `Content-Language` and `Content-Location` with the body; a same-origin 307 or 308 still replays the method, body and headers.
 - **Save-force value rejection (#436):** Reject case-insensitive false values and attached `--save-force=0`, `=no`, or `=off` before dispatch so they cannot overwrite an existing export; detached `0`, `no`, and `off` remain positional.
@@ -27,6 +36,17 @@
   staging directory that does not block later acquisitions.
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
+- **Shipped skill and package README links (#477):** the investigation-judge
+  guide links in `skills/scoutline/SKILL.md`,
+  `skills/scoutline/references/advanced.md` and the package `README.md` were
+  repository-relative, so they resolved only inside a repository checkout and
+  dead-ended in the npm tarball and in every deployed agent home. They now use
+  the absolute repository guide URL, the same form as the existing
+  process-isolation links. A new offline link check
+  (`tests/shipped-links.test.js`) builds the packed layout and deploys the
+  skill into every documented agent home, then requires every relative path
+  to resolve inside that layout, and every fragment and repository URL to
+  name an existing heading or path.
 ### Release notes selection and blank-note gate (#445, #481)
 
 - `scripts/release.sh` accepts `--notes-file <path>` to ship curated release

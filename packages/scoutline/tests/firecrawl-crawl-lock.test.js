@@ -95,7 +95,7 @@ async function openPair(t) {
   };
 }
 
-/** Per role, the non-poll events in order with repeats collapsed, and the
+/** Per role, non-poll events through the final poll with repeats collapsed, and the
  *  polled job ids. `creates` is every create POST as `<role> <id>`. */
 function readLedger(raw) {
   const lines = raw.map((line) => {
@@ -103,7 +103,9 @@ function readLedger(raw) {
     return { role, event, id };
   });
   const ofRole = (role) => lines.filter((line) => line.role === role);
-  const events = (role) => ofRole(role)
+  // Terminal cleanup also attempts the lock, after the final poll. Keep the
+  // create/recovery assertions scoped to events leading to that poll.
+  const events = (role) => ofRole(role).slice(0, ofRole(role).findLastIndex((line) => line.event === "poll") + 1)
     .filter((line) => line.event !== "poll")
     .map((line) => [line.event, line.id].filter(Boolean).join(" "))
     .filter((event, index, all) => event !== all[index - 1]);

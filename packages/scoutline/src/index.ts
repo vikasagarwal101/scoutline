@@ -1,3 +1,4 @@
+import { FIRST_RUN_SETUP, needsFirstRunSetup, requireSearchSetup } from "./lib/first-run-setup.js";
 import { TIMEOUT_MS_MAX } from "./lib/timeout.js";
 /**
  * scoutline - CLI for Z.AI capabilities
@@ -2027,6 +2028,8 @@ async function handleSearch(
   // When fan-out is active there is no single effective provider: the
   // plan itself carries the ordered arm list, and `providerId` is never
   // consulted on the fan-out path.
+  requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
+
   const configFanout = deps.configFanout === true;
   const fanoutPlan = resolveFanoutPlan({
     explicitProviderRaw: deps.provider,
@@ -3952,6 +3955,10 @@ async function handleDoctor(
   // output; the report builder only embeds the pre-formatted string.
   // `cacheStats()` never throws (it catches all I/O internally); on a
   // missing directory it returns zeros, which still format correctly.
+  if (needsFirstRunSetup(deps.env, deps.providerDescriptors, deps.provider)) {
+    deps.invocation.writeStderr(`${FIRST_RUN_SETUP}\n`);
+  }
+
   const cacheSummary = formatDoctorCacheSummary(await cacheStats());
 
   return invokeCommand(
@@ -5677,6 +5684,7 @@ async function handleInvestigate(
   const maxChars = parseMaxCharsFlag(flags);
 
   const question = positional.join(" ");
+  requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
 
   // Resolve the fan-out activation plan once HERE (pure — the same
   // inputs handleSearch passes) so the journal hook can stamp per-arm

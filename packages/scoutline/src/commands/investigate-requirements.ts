@@ -1,3 +1,4 @@
+import { requireSearchSetup } from "../lib/first-run-setup.js";
 /**
  * Requirements-mode investigate handler (unified-investigation
  * public-command-integration). EXPERIMENTAL surface — the plain
@@ -794,6 +795,9 @@ export async function handleInvestigateRequirements(
     owned.settle();
 
     const runHost = host ?? {};
+    if (host?.providerDescriptors !== undefined) {
+      requireSearchSetup(host.env ?? {}, host.providerDescriptors, host.provider);
+    }
     const result = await runWithRuntime(input, deps, runHost, owned);
     owned.settle();
     // Same merged set the dispatcher hands invokeCommand (findings 2/3):

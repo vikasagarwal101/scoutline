@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- First-run search and investigation errors now give one actionable provider setup hint; doctor keeps its diagnostic matrix and adds the hint (#472).
+
 - Firecrawl crawl terminal cleanup preserves a successor job created by concurrent 404 recovery. Cleanup does not wait for a live lock and can reclaim a stale lock without needing a later 404. (#455)
 - **Caller evidence pagination (#460):** Return the complete remaining evidence or metadata page when its serialized response fits the requested character budget, including when dropping the continuation cursor makes the terminal page smaller.
 - Warm web and science searches append a repeat marker only for a matching

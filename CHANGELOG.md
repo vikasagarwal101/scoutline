@@ -98,6 +98,16 @@
   notes), so the abort lands before the version bump, commit, tag, push, or
   GitHub release. The driver-owned snapshot is removed on every exit path.
 
+### CI wait before publishing (#482)
+
+- `scripts/release.sh` waits for the `ci` run of the pushed release commit (a
+  push to `main`) and requires it to conclude `success` before `gh release
+  create` and `npm publish`. If the run disappears or is replaced during
+  polling, the release stops with both publications pending. The recovery
+  message names the pushed commit and tag and includes available run details.
+  `--skip-ci-wait` skips the wait during a GitHub Actions outage, and
+  `--dry-run` stops before it.
+
 ## [0.25.0] - 2026-12-03
 
 ### Batch destination case collisions (#384)

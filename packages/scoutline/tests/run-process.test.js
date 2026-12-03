@@ -164,3 +164,56 @@ describe("runProcess error/partial-failure cleanup (#167 review)", () => {
     assert.deepEqual(left, [], `spawn-error path leaked per-call dirs: ${left}`);
   });
 });
+
+describe("runProcess child outcomes (#456)", () => {
+  // Owned synthetic child: the preload decides how the process ends before
+  // bin/scoutline.js loads.
+  const preload = new URL("./fixtures/run-process-preload.mjs", import.meta.url).href;
+  const child = (outcome, options) =>
+    runProcess([], {
+      ...options,
+      env: { NODE_OPTIONS: `--import=${preload}`, RUN_PROCESS_TEST_OUTCOME: outcome },
+    });
+
+  it("resolves exit zero with the captured output", async () => {
+    const { stdout, stderr, code } = await child("exit-zero");
+    assert.equal(code, 0);
+    assert.equal(stdout, "synthetic stdout\n");
+    assert.equal(stderr, "synthetic stderr\n");
+  });
+
+  it("resolves a non-zero exit code unchanged", async () => {
+    const { code } = await child("exit-code");
+    assert.equal(code, 7);
+  });
+
+  it("rejects when the child dies by signal, after cleaning its dirs", {
+    skip: process.platform === "win32" ? "requires POSIX signal handling" : false,
+  }, async () => {
+    // Private pen, as in the #167 rows: the leak check must not see other
+    // files' subprocess temp dirs.
+    const pen = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-pin-pen-"));
+    const prevTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = pen;
+    try {
+      await assert.rejects(child("signal"), (err) => {
+        assert.match(err.message, /terminated by signal SIGTERM/);
+        assert.match(err.message, /synthetic stdout/);
+        return true;
+      });
+    } finally {
+      if (prevTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpdir;
+    }
+    const left = fs.readdirSync(pen);
+    fs.rmSync(pen, { recursive: true, force: true });
+    assert.deepEqual(left, [], `signal path leaked per-call dirs: ${left}`);
+  });
+
+  it("reports the timeout, not the kill signal, when the timeout ends the child", async () => {
+    await assert.rejects(
+      child("hang", { timeoutMs: 200 }),
+      /scoutline process timed out after 200ms/,
+    );
+  });
+});

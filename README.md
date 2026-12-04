@@ -45,6 +45,12 @@ npx scoutline vision analyze ./screenshot.png "What errors do you see?"
 
 Get your Z.AI API key at: https://z.ai/manage-apikey/apikey-list
 
+When no search provider is configured and neither `--provider` nor
+`SCOUTLINE_PROVIDER` is set, `search` and plain or requirements-mode
+`investigate` report a setup hint before dispatch. Run `scoutline init` or set
+a provider API key. Under the same conditions, `doctor` shows the hint and
+retains its provider matrix, with or without `--no-tools`.
+
 ### Interactive setup (`scoutline init`)
 
 Run `npx scoutline init` once to record API keys in

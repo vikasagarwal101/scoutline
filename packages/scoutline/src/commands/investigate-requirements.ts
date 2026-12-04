@@ -1,3 +1,4 @@
+import { requireSearchSetup } from "../lib/first-run-setup.js";
 /**
  * Requirements-mode investigate handler (unified-investigation
  * public-command-integration). EXPERIMENTAL surface — the plain
@@ -831,6 +832,16 @@ export async function handleInvestigateRequirements(
     owned.settle();
 
     const runHost = host ?? {};
+    // Only the production runtime has a known descriptor/environment basis.
+    // An omitted environment or an injected runtime cannot establish that
+    // its acquisition suppliers are unconfigured.
+    if (
+      host?.providerDescriptors !== undefined &&
+      host.env !== undefined &&
+      deps.requirementsRuntime === undefined
+    ) {
+      requireSearchSetup(host.env, host.providerDescriptors, host.provider);
+    }
     // Pre-dispatch composition (the awaited quota-snapshot read, the one
     // raced stage of composition): the input is accepted and nothing is
     // composed or dispatched yet, so an interrupt there is the shared

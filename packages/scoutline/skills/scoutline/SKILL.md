@@ -87,6 +87,12 @@ Get a SearchApi key at: https://www.searchapi.io
 Get a Kagi key at: https://kagi.com/settings/api
 Get a DeepSeek key at: https://platform.deepseek.com/api_keys
 
+When no search provider is configured and neither `--provider` nor
+`SCOUTLINE_PROVIDER` is set, `search` and plain or requirements-mode
+`investigate` report a setup hint before dispatch. Run `scoutline init` or set
+a provider API key. Under the same conditions, `doctor` shows the hint and
+retains its provider matrix, with or without `--no-tools`.
+
 ### Interactive onboarding (`scoutline init`)
 
 Run `scoutline init` once to record API keys in

@@ -1,3 +1,4 @@
+import { FIRST_RUN_SETUP, needsFirstRunSetup, requireSearchSetup } from "./lib/first-run-setup.js";
 import { TIMEOUT_MS_MAX } from "./lib/timeout.js";
 /**
  * scoutline - CLI for Z.AI capabilities
@@ -2206,6 +2207,7 @@ async function handleSearch(
           readFile: (filePath) => fs.readFile(filePath),
           readStdin: (maxBytes) => context.readStdin(maxBytes),
         });
+        requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
         const parsed = parseContextText(content.text);
         const derived = parsed.subQueries;
         // Drop notice (D2.4/D7): the parser caps the stream at
@@ -2265,6 +2267,10 @@ async function handleSearch(
           },
         };
       }
+      if (contextKind === undefined) {
+        requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider);
+      }
+
       // Flags-gated wrapper (D7): under `--context` (only then) the
       // dispatch result's DATA payload is wrapped as
       // `{context: {...}, results: [...]}`; text-mode presentations
@@ -3996,6 +4002,10 @@ async function handleDoctor(
   // output; the report builder only embeds the pre-formatted string.
   // `cacheStats()` never throws (it catches all I/O internally); on a
   // missing directory it returns zeros, which still format correctly.
+  if (needsFirstRunSetup(deps.env, deps.providerDescriptors, deps.provider)) {
+    deps.invocation.writeStderr(`${FIRST_RUN_SETUP}\n`);
+  }
+
   const cacheSummary = formatDoctorCacheSummary(await cacheStats());
 
   return invokeCommand(
@@ -5821,6 +5831,7 @@ async function handleInvestigate(
           descriptors: deps.providerDescriptors,
           env: deps.env,
           configFanout: deps.configFanout === true,
+          beforeAcquisition: () => requireSearchSetup(deps.env, deps.providerDescriptors, deps.provider),
           fallbackEnabled: deps.fallbackEnabled,
           ...(deps.routing !== undefined ? { routing: deps.routing } : {}),
           // One shared cache for the search arms AND the reads — the

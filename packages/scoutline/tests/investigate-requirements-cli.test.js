@@ -609,8 +609,8 @@ test("plain investigate question: no-provider error preserves the plain route", 
   assertionSnapshot('plain',{...result,error,factoryCalls});
   assert.equal(factoryCalls,0,'plain route must not construct a requirements runtime');
   assert.equal(result.stdout,'');assert.notEqual(result.code,0);assert.equal(result.parsed,null);
-  assert.equal(result.code,1);assert.equal(error?.success,false);assert.equal(error?.code,'UNSUPPORTED_CAPABILITY');
-  assert.equal(error.error,'Provider "(none)" does not support capability "search"');
+  assert.equal(result.code,3);assert.equal(error?.success,false);assert.equal(error?.code,'CONFIGURATION_ERROR');
+  assert.match(error.error,/scoutline init/);
 });
 
 

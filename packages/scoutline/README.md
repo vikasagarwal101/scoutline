@@ -933,6 +933,8 @@ scoutline investigate --caller-request-json '{"schemaVersion":1,"operation":"sta
 
 `read --timeout` and `research --timeout` take positive whole seconds. Research accepts at most 2,147,483 seconds. Jina Reader caps its wire timeout at 180 seconds; Jina, Parallel, and Tavily bound their buffered local deadlines to Node’s timer limit.
 
+`crawl --timeout` validates the whole raw token at the shared CLI boundary (rejecting malformed tokens such as `150xyz`, `30s`, `1e3`, or missing values with `VALIDATION_ERROR` before provider dispatch) while preserving integer truncation for syntactically valid decimal fractions (for example, `12.5` → `12`) and per-provider checks (Tavily accepts 10–150 seconds; Firecrawl and Spider.cloud reject `--timeout`).
+
 The CLI is self-documenting. Use `--help` at any level:
 
 ```bash

@@ -2691,6 +2691,52 @@ function parseMapCrawlInteger(
   return value;
 }
 
+/**
+ * Validate every `--timeout` occurrence at the shared `crawl` CLI boundary
+ * (#526) before provider resolution or dispatch. Rejects missing values and
+ * malformed or signed tokens (e.g. `150xyz`, `30s`, `1e3`, `12.5.6`, `+10`,
+ * matching `parseCommandTimeout` / `parseCodeTimeout`) while preserving
+ * omitted/`--no-timeout` behavior (including `--timeout <n> --no-timeout`),
+ * valid integers (so per-provider range and unsupported-option checks still
+ * run), and integer truncation for syntactically valid decimal fractions
+ * (e.g. `12.5` -> `12`).
+ */
+function parseCrawlTimeout(args: string[]): number | undefined {
+  let last: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--no-timeout") {
+      // Mirror parseArgs' two-spelling contract (#242): `--no-timeout` resets
+      // any earlier `--timeout <n>` to `undefined`.
+      last = undefined;
+      continue;
+    }
+    if (args[i] !== "--timeout") continue;
+    const raw = args[i + 1];
+    if (!raw || raw.startsWith("-")) {
+      throw new ValidationError(
+        "Missing --timeout value.",
+        "Pass whole seconds or decimal seconds truncated to whole seconds (e.g. 12.5 -> 12).",
+      );
+    }
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+      throw new ValidationError(
+        `Invalid --timeout value "${raw}".`,
+        "Pass whole seconds or decimal seconds truncated to whole seconds (e.g. 12.5 -> 12).",
+      );
+    }
+    const parsed = parseInt(raw, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new ValidationError(
+        `Invalid --timeout value "${raw}".`,
+        "Pass a safe integer number of seconds.",
+      );
+    }
+    last = parsed;
+    i += 1;
+  }
+  return last;
+}
+
 async function handleCrawl(
   args: string[],
   outputMode: OutputMode,
@@ -2720,6 +2766,7 @@ async function handleCrawl(
   const depth = parseMapCrawlInteger(flags.depth, "--depth");
   const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
   const limit = parseMapCrawlInteger(flags.limit, "--limit");
+  const timeout = parseCrawlTimeout(args);
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
   // explicit --provider > SCOUTLINE_PROVIDER > quota-ranked pick.
@@ -2797,7 +2844,7 @@ async function handleCrawl(
               instructions: flags.instructions as string | undefined,
               format: flags.format as "markdown" | "text" | undefined,
               contentSize: flags["content-size"] as "medium" | "high" | undefined,
-              timeout: flags.timeout ? parseInt(flags.timeout as string, 10) : undefined,
+              timeout,
               noCache: flags["no-cache"] === true,
             },
             {

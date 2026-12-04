@@ -199,10 +199,9 @@ describe("operational judge guidance, gating, partials & labels (#478 + #479)", 
     const commands = await readSkill("references/commands.md");
     const providers = await readSkill("references/providers.md");
 
-    assert.ok(commands.includes("Z_AI_VISION_MCP"));
-    assert.match(commands, /`0`\/`false`\s+disables/i);
-    assert.ok(commands.includes("--no-vision"));
-    assert.ok(commands.includes("--vision"));
+    assert.match(commands, /`Z_AI_VISION_MCP`\s*\(default enabled;\s*`0`\/`false`\s+disables/i);
+    assert.match(commands, /`--no-vision`\s+is the per-run equivalent on `tools`\/`tool`\/`call`/i);
+    assert.match(commands, /explicit `--vision` overrides it on non-TypeScript `tools`, `tool`, and `call`/i);
     assert.ok(
       commands.includes("https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#vision-mcp"),
     );

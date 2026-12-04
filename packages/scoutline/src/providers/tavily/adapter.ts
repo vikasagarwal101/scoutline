@@ -706,10 +706,14 @@ function createTavilyCrawlCapability(options: TavilyCrawlCapabilityOptions): Cra
       if (request.limit !== undefined && request.limit <= 0) {
         throw new ValidationError("Crawl limit must be greater than 0");
       }
-      // Tavily documents crawl `timeout` as 10–150 seconds (#519). A value
-      // outside that range is rejected before the POST, which also keeps the
-      // buffered local deadline inside Node's timer range.
-      if (request.timeout !== undefined && !(request.timeout >= 10 && request.timeout <= 150)) {
+      // Tavily documents crawl `timeout` as 10–150 seconds (#519). Anything
+      // else, including a value that is not a finite number, is rejected
+      // before the POST, which also keeps the buffered local deadline inside
+      // Node's timer range.
+      if (
+        request.timeout !== undefined &&
+        !(Number.isFinite(request.timeout) && request.timeout >= 10 && request.timeout <= 150)
+      ) {
         throw new ValidationError("--timeout must be between 10 and 150 seconds for Tavily crawl.");
       }
     },

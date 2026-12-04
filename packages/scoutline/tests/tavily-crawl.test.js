@@ -348,7 +348,7 @@ describe("Tavily Crawl Adapter — validation", () => {
   // Tavily documents the crawl `timeout` body field as 10-150 seconds (#519).
   it("rejects a timeout outside the documented 10-150 seconds", () => {
     const { adapter } = makeAdapter(async () => makeResponse());
-    for (const timeout of [9, 151, 0, NaN, Infinity, 2147479]) {
+    for (const timeout of [9, 151, 0, NaN, Infinity, 2147479, "30"]) {
       assert.throws(
         () => adapter.crawl.fetch.validate({ url: "https://example.com", timeout }),
         (e) => e instanceof ValidationError,
@@ -595,6 +595,20 @@ describe("Tavily Crawl transport — client-side timeout (I-2)", () => {
         env: {},
       });
       assert.equal(t.delays[0], expected, `timeout ${seconds}`);
+    }
+  });
+
+  // A non-finite ceiling cannot be honored, and its wire value is null
+  // either way, so the local deadline falls back to Tavily's 150 s default.
+  it("a non-finite timeout arms the default 150 s ceiling, not a NaN timer", async () => {
+    for (const seconds of [NaN, Infinity]) {
+      const t = recordingTimers();
+      await fetchTavilyCrawl("key", "https://example.com", { timeout: seconds }, {
+        fetch: async () => makeResponse({ json: { results: [] } }),
+        ...t,
+        env: {},
+      });
+      assert.equal(t.delays[0], 150 * 1000 + 5000, `timeout ${seconds}`);
     }
   });
 

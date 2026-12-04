@@ -62,7 +62,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { ValidationError } from "../lib/errors.js";
+import { CancellationError, ValidationError } from "../lib/errors.js";
 import { redactSecrets, configuredSecrets } from "../lib/redact.js";
 import {
   compileLeanContract,
@@ -170,14 +170,14 @@ export function comparisonCellKey(entity: string, dimension: string): string {
 // ---------------------------------------------------------------------------
 
 /** Selected owned cancellation: the comparison was interrupted; nothing
- *  runnable had begun at the stated stage. */
-export class ComparisonInterruptedError extends ValidationError {
+ *  runnable had begun at the stated stage. A cancellation, not an input
+ *  defect (#520): `USER_CANCELLED`, exit 130, no HTTP status. Raised for a
+ *  pre-aborted signal, for an abort that escapes the shared setup race, and
+ *  by the composition settlement `executeComparisonRun` hands the seam. */
+export class ComparisonInterruptedError extends CancellationError {
   constructor(stage: "before any work" | "while setup was pending" = "before any work") {
-    super(
-      `comparison interrupted ${stage}: no acquisition result is being delivered.`,
-      "The run was cancelled; re-run to compare.",
-    );
-    Object.assign(this, { exitCode: 130 });
+    super(`comparison interrupted ${stage}: no acquisition result is being delivered.`);
+    Object.assign(this, { help: "The run was cancelled; re-run to compare." });
   }
 }
 
@@ -782,8 +782,9 @@ export async function runEvidenceComparison(
   } catch (error) {
     // Narrow normalization: ONLY an AbortError that actually escaped
     // while the signal is aborted becomes the owned 130 — every other
-    // error (shared 130 settlements included, which already carry
-    // exitCode 130) surfaces exactly as itself.
+    // error (the typed settlement the composition now throws, and shared
+    // 130 settlements, which already carry exitCode 130) surfaces exactly
+    // as itself.
     if (signal?.aborted === true && isAbortError(error)) {
       throw new ComparisonInterruptedError("while setup was pending");
     }
@@ -904,5 +905,12 @@ async function executeComparisonRun(
       };
     },
     signal,
+    // Pre-dispatch setup (#520): an interrupt that cancels the awaited
+    // quota-snapshot read is the same cancellation as an abort that escapes
+    // the setup race — nothing runnable has begun — whichever registration
+    // the interrupt reached.
+    (owned) => {
+      if (owned.interrupted()) throw new ComparisonInterruptedError("while setup was pending");
+    },
   );
 }

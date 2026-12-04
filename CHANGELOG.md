@@ -81,6 +81,21 @@
   provider serves the operation, and point to the per-record `stderr` notice
   that names the provider that served it. Output shape and behavior are
   unchanged; `scoutline vision batch` follows the same rules.
+- **Pre-dispatch investigation interrupts (#520):** A user interrupt that
+  cancels the caller-mode input read of `scoutline investigate
+  --caller-request`, or the awaited quota-snapshot read that precedes runtime
+  composition in `investigate --requirements` and in the `investigate
+  --workflow` comparison kind, now reports `code: "USER_CANCELLED"` with exit
+  130 and no `statusCode`. Each reported `VALIDATION_ERROR` with
+  `statusCode: 400`. The comparison's own pre-work and setup cancellation
+  carries the same contract. Stdout stays empty, nothing is composed or
+  dispatched, and each interrupt registration is released once. A real input
+  error keeps `VALIDATION_ERROR`. The quota-snapshot read is awaited only
+  when the caller supplied no snapshot. An interrupt later in the run keeps
+  its existing outcome: caller cancellation before dispatch (with its
+  ownership-release and retained-reference diagnostics), the monitor and
+  resolution workflows, and the requirements and comparison engine stage are
+  unchanged.
 
 ### Release notes selection and blank-note gate (#445, #481)
 

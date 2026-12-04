@@ -129,7 +129,8 @@ function packToDir(destDir) {
  * from the lockfile. With that metadata missing, `npm install <tgz>
  * --offline` fails with ENOTCACHED. `--prefer-offline` prefers cached
  * data and can fetch missing data from the configured registry. The
- * install inherits the caller's npm configuration.
+ * install uses the caller's npm registry configuration and removes
+ * `npm_config_allow_scripts` from the child environment.
  */
 function installTarballOffline(tarballPath, destDir) {
   return new Promise((resolve, reject) => {

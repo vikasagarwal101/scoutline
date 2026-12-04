@@ -116,9 +116,10 @@ tarballs, this install can need missing registry packuments (package metadata)
 to resolve the dependency tree. An `npm install <tgz> --offline` control fails
 with `ENOTCACHED` while the required metadata is missing.
 
-The test uses the caller's npm configuration, including `.npmrc` and npm
-environment settings. The default public registry lookup uses no npm
-credentials. A configured registry may require npm authentication. This lookup
+The test uses the caller's npm registry configuration, including `.npmrc` and
+npm environment settings. It removes `npm_config_allow_scripts` from the
+install's child environment. The public registry can serve this metadata
+anonymously. A configured registry may require npm authentication. This lookup
 is independent of Provider credentials and opt-in live Provider tests.
 
 ## MiniMax transport

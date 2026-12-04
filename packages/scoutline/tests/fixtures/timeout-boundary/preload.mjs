@@ -13,20 +13,20 @@ globalThis.fetch = async (url, init = {}) => {
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json({ results: [{ url: 'https://example.test', raw_content: 'Hello' }] });
   }
-  if (u === 'https://api.tavily.com/crawl') {
+  if (u === 'https://api.tavily.com/crawl' && method === 'POST') {
     await delay(55);
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json({ results: [{ url: 'https://example.test', raw_content: 'Hello' }] });
   }
-  if (u === 'https://api.firecrawl.dev/v2/crawl/active') {
+  if (u === 'https://api.firecrawl.dev/v2/crawl/active' && method === 'GET') {
     return Response.json({ success: true, crawls: [] });
   }
-  if (u === 'https://api.firecrawl.dev/v2/crawl') {
+  if (u === 'https://api.firecrawl.dev/v2/crawl' && method === 'POST') {
     await delay(55);
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json({ success: true, id: 'fc-crawl-1', url: 'https://api.firecrawl.dev/v2/crawl/fc-crawl-1' });
   }
-  if (u === 'https://api.firecrawl.dev/v2/crawl/fc-crawl-1') {
+  if (u === 'https://api.firecrawl.dev/v2/crawl/fc-crawl-1' && method === 'GET') {
     return Response.json({
       success: true,
       status: 'completed',
@@ -35,7 +35,7 @@ globalThis.fetch = async (url, init = {}) => {
       data: [{ markdown: 'Hello', metadata: { sourceURL: 'https://example.test', statusCode: 200 } }],
     });
   }
-  if (u === 'https://api.spider.cloud/crawl') {
+  if (u === 'https://api.spider.cloud/crawl' && method === 'POST') {
     await delay(55);
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json([{ url: 'https://example.test', content: 'Hello', status: 200 }]);

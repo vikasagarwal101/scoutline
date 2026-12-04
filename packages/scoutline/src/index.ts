@@ -2694,10 +2694,12 @@ function parseMapCrawlInteger(
 /**
  * Validate every `--timeout` occurrence at the shared `crawl` CLI boundary
  * (#526) before provider resolution or dispatch. Rejects missing values and
- * malformed tokens (e.g. `150xyz`, `30s`, `1e3`, `12.5.6`) while preserving
- * omitted/`--no-timeout` behavior, valid integers (so per-provider range and
- * unsupported-option checks still run), and integer truncation for
- * syntactically valid decimal fractions (e.g. `12.5` -> `12`).
+ * malformed or signed tokens (e.g. `150xyz`, `30s`, `1e3`, `12.5.6`, `+10`,
+ * matching `parseCommandTimeout` / `parseCodeTimeout`) while preserving
+ * omitted/`--no-timeout` behavior (including `--timeout <n> --no-timeout`),
+ * valid integers (so per-provider range and unsupported-option checks still
+ * run), and integer truncation for syntactically valid decimal fractions
+ * (e.g. `12.5` -> `12`).
  */
 function parseCrawlTimeout(args: string[]): number | undefined {
   let last: number | undefined;

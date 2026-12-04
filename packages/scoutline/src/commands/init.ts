@@ -149,12 +149,20 @@ The fresh flow:
     live-verified".
   - writes ~/.scoutline/config.json atomically with mode 0600
 
-Non-interactive terminals: init refuses before any prompt and exits.
-Run it inside a real TTY, or set up credentials via the documented
-environment variables instead.
+Non-interactive terminals: bare init refuses before any prompt and exits.
+Run it inside a real TTY, pass --register <agents> to register agent
+rules/skills non-interactively, or set up credentials and judge
+preferences via environment variables and \`scoutline config\`.
 
 Options:
   --help          Show this help
+  --register <agents>
+                  Non-interactive agent registration: deploy rules and
+                  skill copy for the named supported agents
+                  (comma-separated or repeated: claude, opencode,
+                  codex, gemini, qwen, copilot) without a TTY.
+                  Preserves existing config, judge settings/consent,
+                  and unrelated agentRules entries.
   --unregister    Reverse agent registration in every detected agent
                   tool home: owned rule files and skill copies are
                   removed, marker blocks, pointer lines, and JSON
@@ -167,11 +175,11 @@ Options:
                   files are preserved byte-for-byte).
 
 Exit codes:
-  0  Onboarding completed, re-config applied, or already-onboarded
-       with the user choosing Cancel.
-  1  User cancelled (Ctrl+C / EOF), the wizard was invoked without a
-       terminal, a write failed, or the user declined corrupt-config
-       repair.
+  0  Onboarding completed, re-config applied, already-onboarded with
+       the user choosing Cancel, or --register / --unregister succeeded.
+  1  User cancelled (Ctrl+C / EOF), bare init was invoked without a
+       terminal, invalid --register / --unregister arguments, a write
+       or corrupt-config check failed, or the user declined repair.
 `.trim();
 
 // ---------------------------------------------------------------------------
@@ -722,7 +730,8 @@ function formatNonTTYRefuse(
       : "";
   return (
     "scoutline init requires an interactive terminal.\n" +
-    "Re-run inside a TTY, or set up credentials via environment variables:\n" +
+    "Re-run inside a TTY, pass `--register <agents>` to register agent rules/skills,\n" +
+    "or set up credentials via environment variables:\n" +
     `  export ${exampleVar}="your-api-key"\n` +
     "Then run any command directly (for example `scoutline doctor`)." +
     detectedLine +
@@ -2391,6 +2400,66 @@ export function createInquirerPrompts(): InitPrompts {
 // ---------------------------------------------------------------------------
 // Top-level handler
 // ---------------------------------------------------------------------------
+
+/**
+ * Supported agent tool IDs for explicit `--register` (registry-derived:
+ * excludes detect-only rows such as `cursor` that have no deploy engines).
+ */
+export const SUPPORTED_AGENT_TARGETS: readonly string[] = AGENT_TOOLS.filter(
+  (row) => row.rulesFile !== undefined || row.skillHome !== undefined || row.pointer !== undefined,
+).map((row) => row.id);
+
+/**
+ * Explicit non-interactive agent registration (`scoutline init --register <agents>`).
+ * Reuses `registerAgentTools` and merges `agentRules` into `config.json`,
+ * preserving existing providers, judge settings/consent, and unrelated
+ * `agentRules` choices. Refuses before any side effects if `config.json` is
+ * corrupt.
+ */
+export async function runNonInteractiveAgentRegistration(options: {
+  tools: readonly string[];
+  roots: { home: string; configRoot: string };
+  configStore: InitConfigStore;
+  writeStdout: (value: string) => void;
+  writeStderr: (value: string) => void;
+}): Promise<number> {
+  const { tools, roots, configStore, writeStdout, writeStderr } = options;
+  const inspection = await configStore.inspect();
+  if (inspection.status === "corrupt") {
+    writeStderr(
+      `scoutline: config.json is corrupt (${inspection.error}) — refusing to overwrite during --register. ` +
+        `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
+    );
+    return 1;
+  }
+
+  await registerAgentTools({
+    home: roots.home,
+    configRoot: roots.configRoot,
+    tools,
+    version: CLI_VERSION,
+  });
+
+  const nextChoices: Record<string, boolean> = {};
+  for (const id of tools) {
+    nextChoices[id] = true;
+  }
+  const agentRules = {
+    ...(inspection.status === "valid" ? inspection.config.agentRules : undefined),
+    ...nextChoices,
+  };
+  await configStore.write(
+    {
+      version: 1,
+      fallbackEnabled: true,
+      ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
+      agentRules,
+    },
+    { filePath: inspection.filePath },
+  );
+  writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
+  return 0;
+}
 
 /**
  * Top-level init handler. Wired into the dispatch switch in `index.ts`.

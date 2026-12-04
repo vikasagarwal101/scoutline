@@ -267,10 +267,13 @@ import {
   handleInitWithHelp,
   createInquirerPrompts,
   createDefaultConfigStore,
+  runNonInteractiveAgentRegistration,
+  SUPPORTED_AGENT_TARGETS,
   type InitDependencies,
   type InitPrompts,
 } from "./commands/init.js";
 import { checkAgentRegistration, unregisterAgentTools } from "./lib/agent-registration/deploy.js";
+import { AGENT_TOOLS } from "./lib/agent-registration/registry.js";
 import pkg from "../package.json" with { type: "json" };
 const { version: VERSION } = pkg;
 
@@ -513,6 +516,78 @@ function parseCommandTimeout(args: string[], maxSeconds: number): number | undef
   return values.length ? Number(values[values.length - 1]) : undefined;
 }
 
+function parseInitRegisterTargets(args: readonly string[]): string[] | undefined {
+  const hasRegister = args.some((arg) => arg === "--register" || arg.startsWith("--register="));
+  if (!hasRegister) return undefined;
+
+  if (args.includes("--unregister")) {
+    throw new ValidationError(
+      "--register and --unregister cannot be used together",
+      "Pass --register <agents> to register specific agents, or --unregister to remove agent registration.",
+    );
+  }
+
+  const supportedHint = `Supported agents: ${SUPPORTED_AGENT_TARGETS.join(", ")}.`;
+  const rawValues: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--register") {
+      const next = args[i + 1];
+      if (next === undefined || next === "" || next.startsWith("-")) {
+        throw new ValidationError(
+          "--register requires one or more agent names",
+          `Pass a comma-separated list of supported agents. ${supportedHint}`,
+        );
+      }
+      rawValues.push(next);
+      i += 1;
+    } else if (arg.startsWith("--register=")) {
+      const val = arg.slice("--register=".length);
+      if (val === "" || val.startsWith("-")) {
+        throw new ValidationError(
+          "--register requires one or more agent names",
+          `Pass a comma-separated list of supported agents. ${supportedHint}`,
+        );
+      }
+      rawValues.push(val);
+    } else {
+      throw new ValidationError(
+        `Unexpected argument "${arg}" with --register`,
+        "Pass multiple agents as a comma-separated list (e.g. --register claude,codex) or repeat --register.",
+      );
+    }
+  }
+
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawValues) {
+    for (const part of raw.split(",")) {
+      const id = part.trim();
+      if (id === "") {
+        throw new ValidationError(
+          "Invalid empty agent name in --register",
+          `Pass a comma-separated list of supported agents. ${supportedHint}`,
+        );
+      }
+      const row = AGENT_TOOLS.find((t) => t.id === id);
+      if (!row) {
+        throw new ValidationError(`Unknown agent "${id}"`, supportedHint);
+      }
+      if (row.rulesFile === undefined && row.skillHome === undefined && row.pointer === undefined) {
+        throw new ValidationError(
+          `Agent "${id}" is detect-only and cannot be registered automatically`,
+          supportedHint,
+        );
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        targets.push(id);
+      }
+    }
+  }
+  return targets;
+}
+
 // ---------------------------------------------------------------------------
 // Strict flag mode (#241). Outside `batch` (and `vision batch` /
 // `history clear`, which carry their own gates) unknown CLI flags are
@@ -699,7 +774,7 @@ export const STRICT_FLAG_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>
     "url",
     "title",
   ]),
-  init: new Set(["help", "h", "unregister"]),
+  init: new Set(["help", "h", "unregister", "register"]),
   config: new Set(["help", "h"]),
   fetch: new Set([
     "help",
@@ -7068,7 +7143,9 @@ export async function main(
         ? [args[index + 1] !== undefined && !args[index + 1]!.startsWith("-") ? rawCallMarker : rawCallBareMarker]
         : preserveRawCall && arg.startsWith("--dry-run=")
         ? [rawCallMarker]
-        : preserveUnregister && arg.startsWith("--unregister=") && arg.length > "--unregister=".length
+        : preserveUnregister &&
+          ((arg.startsWith("--unregister=") && arg.length > "--unregister=".length) ||
+            (arg.startsWith("--register=") && arg.length > "--register=".length))
         ? [arg]
         : normalizeEqualsFormFlags([arg])));
     }
@@ -7107,7 +7184,9 @@ export async function main(
     //      untouched, and any error thrown by the aligned extraction shares
     //      this formatted error boundary rather than escaping `main()`.
     const hasValuedEqualsUnregisterInArgs = args.some(
-      (arg) => arg.startsWith("--unregister=") && arg.length > "--unregister=".length,
+      (arg) =>
+        (arg.startsWith("--unregister=") && arg.length > "--unregister=".length) ||
+        (arg.startsWith("--register=") && arg.length > "--register=".length),
     );
     const firstRest = extracted.rest[0];
     const extractForInit = () => {
@@ -7401,6 +7480,16 @@ export async function main(
         "--unregister is a boolean flag and takes no value",
         "Pass the bare --unregister switch to reverse agent registration, or omit it.",
       );
+      invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
+      return getErrorExitCode(error);
+    }
+  }
+
+  let initRegisterTargets: string[] | undefined;
+  if (command === "init" && !isHelpInvocation) {
+    try {
+      initRegisterTargets = parseInitRegisterTargets(commandArgs);
+    } catch (error) {
       invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
       return getErrorExitCode(error);
     }
@@ -7763,6 +7852,31 @@ export async function main(
       } catch (error) {
         invocation.writeStderr(
           `scoutline: init --unregister failed — ${
+            error instanceof Error ? error.message : String(error)
+          }\n`,
+        );
+        return 1;
+      }
+    }
+    if (initRegisterTargets !== undefined && !isHelpInvocation) {
+      const roots =
+        dependencies.agentRegistrationRoots ??
+        (() => ({ home: os.homedir(), configRoot: resolveConfigRoot() }))();
+      const registerConfigPath = configFilePath(roots.configRoot);
+      const store =
+        dependencies.initConfigStore ??
+        createDefaultConfigStore({ filePath: registerConfigPath });
+      try {
+        return await runNonInteractiveAgentRegistration({
+          tools: initRegisterTargets,
+          roots,
+          configStore: store,
+          writeStdout: (value) => invocation.writeStdout(value),
+          writeStderr: (value) => invocation.writeStderr(value),
+        });
+      } catch (error) {
+        invocation.writeStderr(
+          `scoutline: init --register failed — ${
             error instanceof Error ? error.message : String(error)
           }\n`,
         );

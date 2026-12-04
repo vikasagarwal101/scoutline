@@ -62,9 +62,10 @@ Tavily credentials (endpoint is fixed at `https://api.tavily.com`):
 ## Interactive Onboarding (`scoutline init`)
 
 Run `scoutline init` in an interactive terminal to write `~/.scoutline/config.json`
-(mode `0600`; override directory with `SCOUTLINE_CONFIG_DIR`). Non-interactive
-terminals are refused before any prompt — use environment variables and
-`scoutline config` instead.
+(mode `0600`; override directory with `SCOUTLINE_CONFIG_DIR`). Bare `scoutline init`
+refuses non-interactive terminals before any prompt — use `--register <agents>`
+for non-interactive agent registration, and environment variables plus
+`scoutline config` for headless credential/judge setup.
 
 The wizard covers:
 
@@ -78,12 +79,17 @@ Re-running `scoutline init` on an existing config opens a re-config menu (edit/a
 
 ## Headless Setup (`scoutline config`)
 
-Use `scoutline config` in scripts and non-TTY environments (credentials are
-always masked on read; credential-bearing paths `providers.<id>.apiKey` and
-`judge.<route>.apiKey` refuse `set` and `unset` — pass keys via environment
-variables or interactive `scoutline init`):
+Use `scoutline config` and `scoutline init --register <agents>` in scripts and
+non-TTY environments (credentials are always masked on read; credential-bearing
+paths `providers.<id>.apiKey` and `judge.<route>.apiKey` refuse `set` and `unset`
+— pass keys via environment variables or interactive `scoutline init`):
 
 ```bash
+# Non-interactive agent registration (comma-separated or repeated --register)
+scoutline init --register claude,codex
+# Supported targets: claude, opencode, codex, gemini, qwen, copilot
+# Preserves existing config, judge settings/consent, and unrelated agentRules
+
 scoutline config get                                      # full config, credentials masked
 scoutline config get routing                              # inspect routing preferences
 scoutline config set routing.search tavily,brave          # strict: typos FAIL, not drop

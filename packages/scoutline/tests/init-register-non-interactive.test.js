@@ -1,0 +1,366 @@
+/**
+ * Issue #475: Non-interactive agent registration (`scoutline init --register <agents>`)
+ * and headless setup documentation.
+ *
+ * Hermetic: every test runs against synthetic temp home/config roots with
+ * scrubbed env and `useTempConfigDir()` — real homes and `~/.scoutline` are
+ * never touched.
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { main } from "../dist/index.js";
+import { INIT_HELP, SUPPORTED_AGENT_TARGETS } from "../dist/commands/init.js";
+import { AGENT_TOOLS, RULE_TEXT } from "../dist/lib/agent-registration/registry.js";
+import { readAgentRegistrationStamp } from "../dist/lib/agent-registration/deploy.js";
+import { inspectConfig, writeConfig } from "../dist/lib/config-store.js";
+import { runProcess } from "./helpers/run-process.js";
+import { useTempConfigDir } from "./helpers/config-dir-pin.js";
+
+useTempConfigDir();
+
+async function mkTemp(t, prefix) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function makeInvocation({ stdinIsTTY = false } = {}) {
+  const stdout = [];
+  const stderr = [];
+  return {
+    stdout,
+    stderr,
+    invocation: {
+      stdoutIsTTY: false,
+      stdinIsTTY,
+      environmentOutputMode: "data",
+      readStdin: async () => "",
+      writeStdout: (v) => stdout.push(v),
+      writeStderr: (v) => stderr.push(v),
+      runQuietly: async (op) => op(),
+      setExitCode: () => {},
+    },
+  };
+}
+
+describe("init --register non-interactive agent registration (#475)", () => {
+  it("registers all supported owners from the registry without a TTY via built CLI", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-all-home-");
+    const configRoot = path.join(home, ".scoutline");
+
+    const targets = SUPPORTED_AGENT_TARGETS.join(",");
+    assert.deepEqual(
+      [...SUPPORTED_AGENT_TARGETS],
+      ["claude", "opencode", "codex", "gemini", "qwen", "copilot"],
+    );
+
+    const res = await runProcess(["init", "--register", targets], {
+      configDir: configRoot,
+      env: {
+        HOME: home,
+        SCOUTLINE_CONFIG_DIR: configRoot,
+      },
+    });
+
+    assert.equal(res.code, 0, `expected exit 0, stderr=${res.stderr}`);
+    assert.match(res.stdout, /registered agent tools:/i);
+
+    // Verify rules/pointers/skills for every supported owner
+    const claudeRules = await fs.readFile(path.join(home, ".claude", "rules", "scoutline.md"), "utf8");
+    assert.equal(claudeRules, RULE_TEXT);
+    const claudeMd = await fs.readFile(path.join(home, ".claude", "CLAUDE.md"), "utf8");
+    assert.match(claudeMd, /@rules\/scoutline\.md/);
+    await fs.stat(path.join(home, ".claude", "skills", "scoutline", "SKILL.md"));
+    await fs.stat(path.join(home, ".claude", "skills", "scoutline", "references", "setup.md"));
+
+    const opencodeJson = JSON.parse(
+      await fs.readFile(path.join(home, ".config", "opencode", "opencode.json"), "utf8"),
+    );
+    assert.ok(Array.isArray(opencodeJson.instructions));
+    assert.ok(
+      opencodeJson.instructions.some((entry) => entry.endsWith("/skills/scoutline/SKILL.md")),
+    );
+
+    const codexMd = await fs.readFile(path.join(home, ".codex", "AGENTS.md"), "utf8");
+    assert.ok(codexMd.includes(RULE_TEXT));
+    await fs.stat(path.join(home, ".codex", "skills", "scoutline", "SKILL.md"));
+
+    const geminiMd = await fs.readFile(path.join(home, ".gemini", "GEMINI.md"), "utf8");
+    assert.match(geminiMd, /@~\/\.gemini\/rules\/scoutline\.md/);
+    await fs.stat(path.join(home, ".gemini", "config", "skills", "scoutline", "SKILL.md"));
+    // #471 policy preserved: legacy antigravity dir is not created
+    await assert.rejects(fs.stat(path.join(home, ".gemini", "antigravity", "skills")));
+
+    const qwenMd = await fs.readFile(path.join(home, ".qwen", "QWEN.md"), "utf8");
+    assert.ok(qwenMd.includes(RULE_TEXT));
+    await fs.stat(path.join(home, ".qwen", "skills", "scoutline", "SKILL.md"));
+
+    const copilotRules = await fs.readFile(
+      path.join(home, ".copilot", "instructions", "scoutline.instructions.md"),
+      "utf8",
+    );
+    assert.equal(copilotRules, RULE_TEXT);
+    await fs.stat(path.join(home, ".copilot", "skills", "scoutline", "SKILL.md"));
+
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    assert.ok(stamp);
+    assert.deepEqual(stamp.tools, [...SUPPORTED_AGENT_TARGETS]);
+
+    const cfg = await inspectConfig({ filePath: path.join(configRoot, "config.json") });
+    assert.equal(cfg.status, "valid");
+    for (const id of SUPPORTED_AGENT_TARGETS) {
+      assert.equal(cfg.config.agentRules?.[id], true);
+    }
+  });
+
+  it("preserves existing rules, judge settings/consent, providers, and unrelated agentRules across repeated invocations", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-preserve-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    // Pre-seed user rules files
+    await fs.mkdir(path.join(home, ".claude"), { recursive: true });
+    await fs.mkdir(path.join(home, ".codex"), { recursive: true });
+    const preClaudeMd = "# User Claude Rules\n@rules/custom.md\n";
+    const preAgentsMd = "# User Codex Notes\nKeep this untouched.\n";
+    await fs.writeFile(path.join(home, ".claude", "CLAUDE.md"), preClaudeMd);
+    await fs.writeFile(path.join(home, ".codex", "AGENTS.md"), preAgentsMd);
+
+    // Pre-seed config with judge settings/consent, providers, and unrelated agentRules
+    await writeConfig(
+      {
+        version: 1,
+        fallbackEnabled: false,
+        journal: false,
+        providers: {
+          tavily: { apiKey: "tvly-test-key" },
+        },
+        judge: {
+          route: "openrouter",
+          openrouter: {
+            model: "typesafe/jev-1.14",
+            transmitConsent: true,
+          },
+          typesafe: {
+            model: "jev-1.14.0",
+            transmitConsent: false,
+          },
+        },
+        agentRules: {
+          opencode: false,
+          qwen: true,
+        },
+      },
+      { filePath: configPath },
+    );
+
+    // First invocation: --register=claude
+    const io1 = makeInvocation({ stdinIsTTY: false });
+    const exit1 = await main(["init", "--register=claude"], {
+      invocation: io1.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(exit1, 0, io1.stderr.join(""));
+
+    // Second invocation (repeat + additional tool): --register claude --register codex
+    const io2 = makeInvocation({ stdinIsTTY: false });
+    const exit2 = await main(["init", "--register", "claude", "--register", "codex"], {
+      invocation: io2.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(exit2, 0, io2.stderr.join(""));
+
+    // Verify user rules preserved and pointer not duplicated
+    const claudeMd = await fs.readFile(path.join(home, ".claude", "CLAUDE.md"), "utf8");
+    assert.ok(claudeMd.includes("# User Claude Rules"));
+    assert.ok(claudeMd.includes("@rules/custom.md"));
+    assert.equal(claudeMd.match(/@rules\/scoutline\.md/g)?.length, 1);
+
+    const agentsMd = await fs.readFile(path.join(home, ".codex", "AGENTS.md"), "utf8");
+    assert.ok(agentsMd.includes("# User Codex Notes"));
+    assert.ok(agentsMd.includes("Keep this untouched."));
+
+    // Verify config preserved
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.equal(cfg.config.fallbackEnabled, false);
+    assert.equal(cfg.config.journal, false);
+    assert.equal(cfg.config.providers.tavily?.apiKey, "tvly-test-key");
+    assert.deepEqual(cfg.config.judge, {
+      route: "openrouter",
+      openrouter: { model: "typesafe/jev-1.14", transmitConsent: true },
+      typesafe: { model: "jev-1.14.0", transmitConsent: false },
+    });
+    assert.deepEqual(cfg.config.agentRules, {
+      opencode: false,
+      qwen: true,
+      claude: true,
+      codex: true,
+    });
+
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    assert.deepEqual(stamp?.tools, ["claude", "codex"]);
+  });
+
+  it("rejects unknown, missing, detect-only, conflicting, and positional inputs before any side effects or lazy refresh", async (t) => {
+    const invalidCases = [
+      ["init", "--register"],
+      ["init", "--register="],
+      ["init", "--register", ""],
+      ["init", "--register=--help"],
+      ["init", "--register=-h"],
+      ["init", "--register", "claude,"],
+      ["init", "--register", ",claude"],
+      ["init", "--register", "claude,,codex"],
+      ["init", "--register", "unknown-agent"],
+      ["init", "--register", "cursor"],
+      ["init", "--register", "claude", "codex"],
+      ["init", "--register", "claude", "--unregister"],
+    ];
+
+    for (const argv of invalidCases) {
+      const home = await mkTemp(t, "scoutline-475-invalid-home-");
+      const configRoot = path.join(home, ".scoutline");
+      let refreshCalled = false;
+      const io = makeInvocation({ stdinIsTTY: false });
+
+      const exit = await main(argv, {
+        invocation: io.invocation,
+        env: {},
+        agentRegistrationRoots: { home, configRoot },
+        agentRegistrationCheck: async () => {
+          refreshCalled = true;
+          return { refreshed: false };
+        },
+      });
+
+      assert.equal(exit, 1, `expected exit 1 for ${JSON.stringify(argv)}`);
+      assert.equal(refreshCalled, false, `lazy refresh must not run for ${JSON.stringify(argv)}`);
+      assert.deepEqual(io.stdout, [], `stdout must be empty for ${JSON.stringify(argv)}`);
+      assert.match(io.stderr.join(""), /VALIDATION_ERROR/, `expected VALIDATION_ERROR for ${JSON.stringify(argv)}`);
+      const entries = await fs.readdir(home);
+      assert.deepEqual(entries, [], `home must remain untouched for ${JSON.stringify(argv)}`);
+    }
+  });
+
+  it("refuses before side effects when config.json is corrupt", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-corrupt-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+    await fs.mkdir(configRoot, { recursive: true });
+    await fs.writeFile(configPath, "{not valid json");
+
+    const io = makeInvocation({ stdinIsTTY: false });
+    const exit = await main(["init", "--register", "claude"], {
+      invocation: io.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    assert.equal(exit, 1);
+    assert.match(io.stderr.join(""), /corrupt/i);
+    assert.equal(await fs.readFile(configPath, "utf8"), "{not valid json");
+    await assert.rejects(fs.stat(path.join(home, ".claude")));
+  });
+
+  it("preserves help precedence and bare init non-TTY refuse + TTY wizard control", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-ctrl-home-");
+    const configRoot = path.join(home, ".scoutline");
+
+    // 1. Help precedence: init --register claude --help prints INIT_HELP and does not register
+    const helpIo = makeInvocation({ stdinIsTTY: false });
+    const helpExit = await main(["init", "--register", "claude", "--help"], {
+      invocation: helpIo.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(helpExit, 0);
+    assert.ok(helpIo.stdout.join("").includes("--register <agents>"));
+    await assert.rejects(fs.stat(path.join(home, ".claude")));
+
+    // 2. Bare init without TTY still refuses
+    const nonTtyIo = makeInvocation({ stdinIsTTY: false });
+    const nonTtyExit = await main(["init"], {
+      invocation: nonTtyIo.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(nonTtyExit, 1);
+    assert.match(nonTtyIo.stderr.join(""), /requires an interactive terminal/);
+
+    // 3. Interactive control: TTY init still reaches the wizard prompts
+    let promptCount = 0;
+    const ttyIo = makeInvocation({ stdinIsTTY: true });
+    const ttyExit = await main(["init"], {
+      invocation: ttyIo.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+      initPrompts: {
+        async checkbox() {
+          promptCount += 1;
+          throw new Error("cancelled");
+        },
+        async confirm() {
+          promptCount += 1;
+          throw new Error("cancelled");
+        },
+        async select() {
+          promptCount += 1;
+          throw new Error("cancelled");
+        },
+        async password() {
+          promptCount += 1;
+          throw new Error("cancelled");
+        },
+        async input() {
+          promptCount += 1;
+          throw new Error("cancelled");
+        },
+      },
+    });
+    assert.equal(ttyExit, 1);
+    assert.ok(promptCount >= 1, "TTY init must enter the interactive prompt wizard");
+  });
+
+  it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {
+    assert.match(INIT_HELP, /--register <agents>/);
+
+    const setupMd = await fs.readFile(
+      new URL("../skills/scoutline/references/setup.md", import.meta.url),
+      "utf8",
+    );
+    assert.match(setupMd, /scoutline init --register/);
+    assert.match(setupMd, /judge\.openrouter\.transmitConsent true/);
+
+    const readme = await fs.readFile(new URL("../README.md", import.meta.url), "utf8");
+    assert.match(readme, /scoutline init --register/);
+
+    const configDoc = await fs.readFile(
+      new URL("../../../docs/configuration.md", import.meta.url),
+      "utf8",
+    );
+    assert.match(configDoc, /scoutline init --register/);
+
+    const changelog = await fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
+    const unreleased = changelog.slice(
+      changelog.indexOf("## [Unreleased]"),
+      changelog.indexOf("## [", changelog.indexOf("## [Unreleased]") + 1),
+    );
+    assert.match(unreleased, /--register/);
+    assert.match(unreleased, /#475/);
+  });
+});

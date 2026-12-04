@@ -45,10 +45,8 @@ export interface AgentTool {
   pointer?: PointerSpec;
   /** Real-copy skill destination (every tool row except detect-only cursor). */
   skillHome?: (home: string) => string;
-  /**
-   * Engine-less rows (cursor) declare none of the three engines above:
-   * detected, never prompted, never mentioned (#178).
-   */
+  // Engine-less rows (cursor) declare none of the three engines above:
+  // detected, never prompted, never mentioned (#178).
 }
 
 function dirProbe(...segments: string[]): (home: string) => boolean {

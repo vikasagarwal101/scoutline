@@ -44,7 +44,7 @@ fixture, the affected success tests report explicit skips.
 
 | Mode | Behavior |
 | --- | --- |
-| Offline | Every test except the smoke and live files. No credentials. |
+| Offline | Every test except the smoke and live files. The tarball install can contact the configured npm registry, which may require npm authentication. |
 | Smoke | Only `cli-smoke.test.js` (executable spawn + CLI parsing). |
 | Live | Both opt-in live files (`mcp-live.test.js`, `provider-live.test.js`). Unconfigured Providers may skip. |
 | Live-release | Only `provider-live.test.js`. Both `Z_AI_API_KEY` and `MINIMAX_API_KEY` required (the runner preflight exits 2 if either is missing); fail-on-skip enforcement is gated on `SCOUTLINE_LIVE_MODE=release`, which `test:live:release` does not set. |

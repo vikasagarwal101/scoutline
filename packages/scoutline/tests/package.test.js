@@ -18,10 +18,9 @@
  *     generated tarball, expose its `bin` executable, and import its
  *     root `main` export without performing side effects. This is the
  *     NFR-001 / NFR-003 install-safety gate; the install uses
- *     `--prefer-offline --ignore-scripts --no-audit --no-fund` —
- *     tarballs from the ci-primed cache, registry contact only for the
- *     small packument metadata npm needs to resolve a tarball dep's
- *     tree (see installTarballOffline).
+ *     `--prefer-offline --ignore-scripts --no-audit --no-fund`.
+ *     npm prefers cached data and can fetch missing metadata or tarballs
+ *     from the configured registry (see installTarballOffline).
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -167,7 +166,7 @@ function installTarballOffline(tarballPath, destDir) {
         reject(
           new Error(
             `npm install --prefer-offline exited ${code}: ${stderr || stdout}\n` +
-              `Tarballs come from the npm ci-primed cache; only small registry metadata goes to the network.`,
+              `npm prefers cached data and can fetch missing metadata or tarballs from the configured registry.`,
           ),
         );
         return;

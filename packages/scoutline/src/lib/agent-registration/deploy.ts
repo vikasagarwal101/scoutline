@@ -190,8 +190,9 @@ async function validateAndPrepareLockStateDir(
   if (stat.isSymbolicLink() || !stat.isDirectory() || (!isOwnedBySelf && !isStickyRoot)) {
     throw new Error(`scoutline: refusing unsafe agent-registration lock parent ${dirPath}`);
   }
-  if (!isStickyRoot) return dirPath;
-  // Sticky shared parent (e.g. /tmp): isolate lock files in a private
+  const isGroupOrOtherWritable = uid !== undefined && (stat.mode & 0o022) !== 0;
+  if (!isStickyRoot && !isGroupOrOtherWritable) return dirPath;
+  // Sticky or group/other-writable parent: isolate lock files in a private
   // uid-owned 0700 namespace so other users cannot preclaim them.
   const nsDir = path.join(dirPath, `.scoutline-agent-reg-locks-${uid}`);
   assertTestSafeWrite(nsDir, "withAgentRegistrationLock");

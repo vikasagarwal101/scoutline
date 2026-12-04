@@ -145,7 +145,6 @@ export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  await fs.mkdir(configRoot, { recursive: true });
   return withAsyncFileLock(configRoot, "agent-registration", fn, {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,

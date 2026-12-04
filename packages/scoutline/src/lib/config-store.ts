@@ -1597,6 +1597,12 @@ export async function restoreConfigAgentRules(
  * so concurrent `config set` / `mergeConfigAgentRules` updates are never lost.
  */
 export async function clearConfigAgentRules(options: WriteConfigOptions = {}): Promise<void> {
+  const target = options.filePath ?? configFilePath();
+  const exists = await fs
+    .stat(target)
+    .then(() => true)
+    .catch(() => false);
+  if (!exists) return;
   return serializeConfigWrite(options, async () => {
     const inspection = await inspectConfig(options);
     if (inspection.status !== "valid" || inspection.config.agentRules === undefined) return;

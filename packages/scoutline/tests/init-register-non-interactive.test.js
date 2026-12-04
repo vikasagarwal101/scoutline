@@ -474,15 +474,27 @@ describe("init --register non-interactive agent registration (#475)", () => {
     });
 
     await enteredPromise;
+    let unregCompleted = false;
+    let markUnregStarted;
+    const unregStartedPromise = new Promise((resolve) => {
+      markUnregStarted = resolve;
+    });
     const ioUnreg = makeInvocation({ stdinIsTTY: false });
     const unregPromise = main(["init", "--unregister"], {
       invocation: ioUnreg.invocation,
       env: {},
       agentRegistrationRoots: { home, configRoot },
-      agentRegistrationCheck: async () => ({ refreshed: false }),
+      agentRegistrationCheck: async () => {
+        markUnregStarted();
+        return { refreshed: false };
+      },
+    }).then((code) => {
+      unregCompleted = true;
+      return code;
     });
-    // Give unreg a tick to reach the lock before releasing reg
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await unregStartedPromise;
+    await Promise.resolve();
+    assert.equal(unregCompleted, false, "unregister must block while register holds agent-registration lock");
     releaseAfterMerge();
 
     const [regExit, unregExit] = await Promise.all([regPromise, unregPromise]);

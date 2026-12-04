@@ -1,8 +1,20 @@
 import { createHash } from "node:crypto";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { atomicReplaceFile, inspectConfig, writeConfig } from "../config-store.js";
+import {
+  atomicReplaceFile,
+  clearConfigAgentRules,
+  inspectConfig,
+  writeConfig,
+} from "../config-store.js";
+import {
+  withAsyncFileLock,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_LOCK_STALE_MS,
+} from "../async-file-lock.js";
+import { assertTestSafeWrite } from "../test-isolation.js";
 import { resolveSkillSourceDir } from "../skill-source.js";
 import {
   backupPathFor,
@@ -131,7 +143,86 @@ async function writePointer(home: string, id: string, version: string): Promise<
   }
 }
 
-export async function registerAgentTools(options: {
+function resolveCanonicalConfigRoot(configRoot: string): string {
+  const resolved = path.resolve(configRoot);
+  const parts = resolved.split(path.sep);
+  for (let i = parts.length; i >= 1; i -= 1) {
+    const prefix = parts.slice(0, i).join(path.sep) || path.sep;
+    try {
+      const realPrefix = fsSync.realpathSync(prefix);
+      const rest = parts.slice(i);
+      return rest.length > 0 ? path.join(realPrefix, ...rest) : realPrefix;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      throw error;
+    }
+  }
+  return resolved;
+}
+
+async function validateAndPrepareLockStateDir(
+  dirPath: string,
+  uid: number | undefined,
+): Promise<string> {
+  const stat = await fs.lstat(dirPath);
+  const isOwnedBySelf = uid === undefined || stat.uid === uid;
+  const isStickyRoot = uid !== undefined && stat.uid === 0 && (stat.mode & 0o1000) !== 0;
+  if (stat.isSymbolicLink() || !stat.isDirectory() || (!isOwnedBySelf && !isStickyRoot)) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock parent ${dirPath}`);
+  }
+  const isGroupOrOtherWritable = uid !== undefined && (stat.mode & 0o022) !== 0;
+  if (!isStickyRoot && !isGroupOrOtherWritable) return dirPath;
+  // Sticky or group/other-writable parent: isolate lock files in a private
+  // uid-owned 0700 namespace so other users cannot preclaim them.
+  const nsDir = path.join(dirPath, `.scoutline-agent-reg-locks-${uid}`);
+  assertTestSafeWrite(nsDir, "withAgentRegistrationLock");
+  await fs.mkdir(nsDir, { recursive: true, mode: 0o700 });
+  const nsStat = await fs.lstat(nsDir);
+  if (nsStat.isSymbolicLink() || !nsStat.isDirectory() || nsStat.uid !== uid) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock namespace ${nsDir}`);
+  }
+  if ((nsStat.mode & 0o077) !== 0) {
+    await fs.chmod(nsDir, 0o700);
+  }
+  return nsDir;
+}
+
+export async function withAgentRegistrationLock<T>(
+  configRoot: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  // Validate test isolation on configRoot and its canonical immediate parent
+  // first, then create any missing intermediate parent directories solely for
+  // the lock. Using the canonical immediate parent unconditionally ensures
+  // every operation shares one immutable physical lock location (independent
+  // of TMPDIR/TMP/TEMP and directory-creation races) while never minting
+  // `configRoot` itself or `config.json` on empty `init --unregister`.
+  assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
+  const initialCanonicalRoot = resolveCanonicalConfigRoot(configRoot);
+  const initialTargetParent = path.dirname(initialCanonicalRoot);
+  assertTestSafeWrite(initialTargetParent, "withAgentRegistrationLock");
+  await fs.mkdir(initialTargetParent, { recursive: true });
+
+  const canonicalRoot = resolveCanonicalConfigRoot(configRoot);
+  const targetParent = path.dirname(canonicalRoot);
+  assertTestSafeWrite(targetParent, "withAgentRegistrationLock");
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const lockStateDir = await validateAndPrepareLockStateDir(targetParent, uid);
+
+  const lockKey = `.scoutline-agent-reg-${createHash("sha256")
+    .update(canonicalRoot)
+    .digest("hex")
+    .slice(0, 24)}`;
+  const lockOpts = {
+    timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+    staleMs: DEFAULT_LOCK_STALE_MS,
+    timeoutLabel: "Agent registration",
+  };
+  return withAsyncFileLock(lockStateDir, lockKey, fn, lockOpts);
+}
+
+export async function registerAgentToolsUnlocked(options: {
   home: string;
   configRoot: string;
   tools: readonly string[];
@@ -153,6 +244,18 @@ export async function registerAgentTools(options: {
     tools: stampTools,
     ruleTextHash: computeRuleTextHash(),
   });
+}
+
+export async function registerAgentTools(options: {
+  home: string;
+  configRoot: string;
+  tools: readonly string[];
+  version: string;
+}): Promise<void> {
+  await withAgentRegistrationLock(
+    options.configRoot,
+    () => registerAgentToolsUnlocked(options),
+  );
 }
 
 /**
@@ -199,61 +302,72 @@ export async function checkAgentRegistration(options: {
   writeStderr: (value: string) => void;
 }): Promise<{ refreshed: boolean }> {
   const { home, configRoot, version, writeStderr } = options;
-  const stamp = await readAgentRegistrationStamp(configRoot);
-  if (stamp === undefined) return { refreshed: false };
+  const precheckStamp = await readAgentRegistrationStamp(configRoot);
+  if (precheckStamp === undefined) return { refreshed: false };
 
-  const agentRules = options.agentRules ?? (await loadPersistedAgentRules(configRoot));
+  const precheckTools = Array.isArray(precheckStamp.tools) ? precheckStamp.tools : [];
+  const precheckVersionDrifted = precheckStamp.version !== version;
+  const precheckTextDrifted =
+    precheckTools.length > 0 && precheckStamp.ruleTextHash !== computeRuleTextHash();
+  if (!precheckVersionDrifted && !precheckTextDrifted) return { refreshed: false };
 
-  const tools = Array.isArray(stamp.tools) ? stamp.tools : [];
-  const versionDrifted = stamp.version !== version;
-  const textDrifted = tools.length > 0 && stamp.ruleTextHash !== computeRuleTextHash();
-  if (!versionDrifted && !textDrifted) return { refreshed: false };
+  return withAgentRegistrationLock(configRoot, async () => {
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    if (stamp === undefined) return { refreshed: false };
 
-  let refreshed = false;
-  let failed = false;
-  let attempted = 0;
-  let failures = 0;
-  for (const id of tools) {
-    if (agentRules?.[id] === false) continue;
-    attempted += 1;
-    try {
-      await deploySkills({ home, tools: [id] });
-      if (textDrifted) {
-        await writeDedicatedRules(home, id);
-        await writePointer(home, id, version);
+    const agentRules = options.agentRules ?? (await loadPersistedAgentRules(configRoot));
+
+    const tools = Array.isArray(stamp.tools) ? stamp.tools : [];
+    const versionDrifted = stamp.version !== version;
+    const textDrifted = tools.length > 0 && stamp.ruleTextHash !== computeRuleTextHash();
+    if (!versionDrifted && !textDrifted) return { refreshed: false };
+
+    let refreshed = false;
+    let failed = false;
+    let attempted = 0;
+    let failures = 0;
+    for (const id of tools) {
+      if (agentRules?.[id] === false) continue;
+      attempted += 1;
+      try {
+        await deploySkills({ home, tools: [id] });
+        if (textDrifted) {
+          await writeDedicatedRules(home, id);
+          await writePointer(home, id, version);
+        }
+        refreshed = true;
+      } catch (error) {
+        failed = true;
+        failures += 1;
+        writeStderr(
+          `scoutline: agent registration refresh failed for ${id} — ${error instanceof Error ? error.message : String(error)} (command continues)`,
+        );
       }
-      refreshed = true;
-    } catch (error) {
-      failed = true;
-      failures += 1;
+    }
+    // Total failure must not read as partial (#130): N per-tool notices alone
+    // are indistinguishable from "some tools failed, others refreshed" — one
+    // summary line names the all-fail case. Opted-out tools are not attempts,
+    // so a fully opted-out stamp stays quiet. The wording must not promise
+    // "unchanged": deploySkills rm's the existing skill dir before the copy,
+    // and rule/pointer writes can fail after earlier writes, so a failed
+    // refresh may leave registrations partially modified or deleted.
+    if (attempted > 0 && failures === attempted) {
       writeStderr(
-        `scoutline: agent registration refresh failed for ${id} — ${error instanceof Error ? error.message : String(error)} (command continues)`,
+        `scoutline: agent registration refresh failed for all ${attempted} registered tool${attempted === 1 ? "" : "s"} — registration may be partially modified or deleted; next run retries (command continues)`,
       );
     }
-  }
-  // Total failure must not read as partial (#130): N per-tool notices alone
-  // are indistinguishable from "some tools failed, others refreshed" — one
-  // summary line names the all-fail case. Opted-out tools are not attempts,
-  // so a fully opted-out stamp stays quiet. The wording must not promise
-  // "unchanged": deploySkills rm's the existing skill dir before the copy,
-  // and rule/pointer writes can fail after earlier writes, so a failed
-  // refresh may leave registrations partially modified or deleted.
-  if (attempted > 0 && failures === attempted) {
-    writeStderr(
-      `scoutline: agent registration refresh failed for all ${attempted} registered tool${attempted === 1 ? "" : "s"} — registration may be partially modified or deleted; next run retries (command continues)`,
-    );
-  }
-  // A partial failure must not stamp every tool fresh (issue #122): leave the
-  // stamp drifted so the next run retries the tool that failed. The return
-  // value still reports `refreshed` for the tools that did refresh.
-  if (refreshed && !failed) {
-    await writeStamp(configRoot, {
-      version,
-      tools,
-      ruleTextHash: computeRuleTextHash(),
-    });
-  }
-  return { refreshed };
+    // A partial failure must not stamp every tool fresh (issue #122): leave the
+    // stamp drifted so the next run retries the tool that failed. The return
+    // value still reports `refreshed` for the tools that did refresh.
+    if (refreshed && !failed) {
+      await writeStamp(configRoot, {
+        version,
+        tools,
+        ruleTextHash: computeRuleTextHash(),
+      });
+    }
+    return { refreshed };
+  });
 }
 
 /**
@@ -274,6 +388,7 @@ export async function unregisterAgentTools(options: {
   home: string;
   configRoot: string;
   configFilePath: string;
+  clearAgentRules?: () => Promise<void>;
   inspectConfig?: (o: { filePath: string }) => Promise<{
     status: "absent" | "valid" | "corrupt";
     config?: import("../config-store.js").ScoutlineConfig;
@@ -287,45 +402,53 @@ export async function unregisterAgentTools(options: {
   const inspect = options.inspectConfig ?? inspectConfig;
   const write = options.writeConfig ?? writeConfig;
 
-  for (const row of AGENT_TOOLS) {
-    const rulesFile = row.rulesFile?.(home);
-    if (rulesFile !== undefined) {
-      await fs.rm(rulesFile, { force: true });
-      await fs.rm(backupPathFor(rulesFile), { force: true });
-    }
-    const dest = skillDest(home, row.id);
-    if (dest !== undefined) {
-      await fs.rm(dest, { recursive: true, force: true });
-    }
-    const pointer = row.pointer?.target?.(home);
-    if (pointer !== undefined) {
-      if (row.pointer?.kind === "jsonArray") {
-        await jsonArrayRemove({
-          filePath: pointer,
-          element: `${dest ?? ""}/SKILL.md`,
-        });
-      } else if (row.pointer?.kind === "line") {
-        // Strip only OUR region: the marker pair's inner text must be our
-        // pointer line (a user-authored pair is foreign content, kept).
-        const line = LINE_POINTERS[row.id];
-        await stripManagedRegion(pointer, line ?? RULE_TEXT);
-      } else {
-        await stripManagedRegion(pointer, RULE_TEXT);
+  return withAgentRegistrationLock(configRoot, async () => {
+    for (const row of AGENT_TOOLS) {
+      const rulesFile = row.rulesFile?.(home);
+      if (rulesFile !== undefined) {
+        await fs.rm(rulesFile, { force: true });
+        await fs.rm(backupPathFor(rulesFile), { force: true });
       }
-      await fs.rm(backupPathFor(pointer), { force: true });
+      const dest = skillDest(home, row.id);
+      if (dest !== undefined) {
+        await fs.rm(dest, { recursive: true, force: true });
+      }
+      const pointer = row.pointer?.target?.(home);
+      if (pointer !== undefined) {
+        if (row.pointer?.kind === "jsonArray") {
+          await jsonArrayRemove({
+            filePath: pointer,
+            element: `${dest ?? ""}/SKILL.md`,
+          });
+        } else if (row.pointer?.kind === "line") {
+          // Strip only OUR region: the marker pair's inner text must be our
+          // pointer line (a user-authored pair is foreign content, kept).
+          const line = LINE_POINTERS[row.id];
+          await stripManagedRegion(pointer, line ?? RULE_TEXT);
+        } else {
+          await stripManagedRegion(pointer, RULE_TEXT);
+        }
+        await fs.rm(backupPathFor(pointer), { force: true });
+      }
     }
-  }
 
-  await fs.rm(path.join(configRoot, STAMP_NAME), { force: true });
+    await fs.rm(path.join(configRoot, STAMP_NAME), { force: true });
 
-  // agentRules cleared through the store; a corrupt/absent config is a
-  // no-op (nothing to clear, nothing minted — the safe re-run).
-  const inspection = await inspect({ filePath: options.configFilePath });
-  if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
-    const { agentRules: _cleared, ...rest } = inspection.config;
-    void _cleared;
-    await write(rest as import("../config-store.js").ScoutlineConfig, {
-      filePath: options.configFilePath,
-    });
-  }
+    // agentRules cleared through the store; a corrupt/absent config is a
+    // no-op (nothing to clear, nothing minted — the safe re-run).
+    if (options.clearAgentRules !== undefined) {
+      await options.clearAgentRules();
+    } else if (options.inspectConfig === undefined && options.writeConfig === undefined) {
+      await clearConfigAgentRules({ filePath: options.configFilePath });
+    } else {
+      const inspection = await inspect({ filePath: options.configFilePath });
+      if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
+        const { agentRules: _cleared, ...rest } = inspection.config;
+        void _cleared;
+        await write(rest as import("../config-store.js").ScoutlineConfig, {
+          filePath: options.configFilePath,
+        });
+      }
+    }
+  });
 }

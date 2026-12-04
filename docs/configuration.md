@@ -66,6 +66,20 @@ scoutline config set judge.openrouter.transmitConsent true
 scoutline config unset judge.openrouter.model
 ```
 
+### Non-Interactive Agent Registration
+
+For headless agent-skill/rule registration without a TTY, pass
+`scoutline init --register <agents>` (comma-separated or repeated; supported:
+`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`):
+
+```bash
+scoutline init --register claude,codex
+```
+
+Bare `scoutline init` remains the interactive TTY wizard. `--register` reuses
+the existing deploy and ownership rules while preserving existing provider
+config, judge settings and consent, and unrelated `agentRules` entries.
+
 Config get masks stored credentials; credential paths cannot be set or unset via
 arguments. Use the hidden init prompt or a secure environment instead. Views of
 enabled or env-only preferences do not authenticate. The optional stored shape is

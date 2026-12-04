@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Non-interactive agent registration (`scoutline init --register <agents>`) (#475):** Register named supported agent tools (`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`, comma-separated or repeated) without a TTY, reusing the atomic/idempotent deploy engine and ownership safeguards while preserving existing config, judge settings/consent, and unrelated `agentRules` entries. Bare `scoutline init` remains the interactive TTY wizard; unknown, missing, or detect-only (`cursor`) targets and corrupt configs are rejected before any side effects. Documented headless credential/consent setup and `--register` in `skills/scoutline/references/setup.md`, `init --help`, `README.md`, and `docs/configuration.md`.
+
 ### Fixed
 
 - **Shared crawl `--timeout` token validation (#526):** `scoutline crawl --timeout` now validates every raw `--timeout` occurrence at the shared CLI boundary before provider resolution or dispatch, rejecting malformed or valueless tokens (such as `150xyz`, `30s`, `1e3`, `12.5.6`, `--timeout=`, or `--timeout` with no value) with `VALIDATION_ERROR` across all crawl suppliers (`tavily`, `firecrawl`, `spider`) in both space and equals forms. Omitted/`--no-timeout`, valid integers, per-provider checks (Tavily's 10–150 s range; Firecrawl/Spider.cloud `UNSUPPORTED_OPTION`), and integer truncation for syntactically valid decimal fractions (`12.5` → `12`) are unchanged.

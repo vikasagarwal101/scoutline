@@ -143,6 +143,18 @@ never prompt, and a version or rule-text drift triggers a silent lazy
 refresh on the next CLI run (no re-prompt). Every shared-file mutation is
 idempotent, atomic, and byte-preserving outside the managed region.
 
+To register named agents without a TTY (for example in scripts or containers),
+pass `--register <agents>` (comma-separated or repeated) for any supported
+target (`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`):
+
+```bash
+scoutline init --register claude,codex
+```
+
+It reuses the same atomic/idempotent deploy engine and ownership rules, and
+preserves existing providers, judge settings/consent, and unrelated `agentRules`
+choices (while bare `scoutline init` remains the interactive TTY wizard).
+
 Reversal is first-class:
 
 ```bash

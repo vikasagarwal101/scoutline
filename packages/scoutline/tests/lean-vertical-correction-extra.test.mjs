@@ -89,11 +89,19 @@ for (const [route, keyName] of [['typesafe', 'TYPESAFE_API_KEY'], ['openrouter',
 });
 
 test('abort of ignored native headers settles locally without awaiting unresolved late response',async()=>{
- let resolveHeaders;
- const {deps}=setup(()=>new Promise(resolve=>{resolveHeaders=resolve}));const abort=new AbortController();
- const pending=deps.search('q',{signal:abort.signal,timeoutMs:15});setTimeout(()=>abort.abort(),3);
- try{const status=await Promise.race([pending.then(()=> 'resolved',()=> 'rejected'),new Promise(resolve=>setTimeout(()=>resolve('watchdog'),60))]);assert.equal(status,'rejected','unresponsive transport cannot make deadline wait infinite');}
- finally{resolveHeaders(json({results:[]}));await pending.catch(()=>{});}
+ // The fake reports its entry, then never answers. The abort waits for that entry, so the request it cancels is in flight.
+ // A 1 s deadline only backstops a request that never reaches the transport. The watchdog is armed at the abort, together with the bridge's own abort grace, so it stays behind that grace however late timers run.
+ let resolveHeaders,transportSignal,markEntered;const entered=new Promise(resolve=>{markEntered=()=>resolve('entered')});const abort=new AbortController();let watchdog;
+ const {deps}=setup((_input,init)=>{transportSignal=init.signal;markEntered();return new Promise(resolve=>{resolveHeaders=resolve})});
+ const settled=deps.search('q',{signal:abort.signal,timeoutMs:1000}).then(()=> 'resolved',error=>error);
+ try{
+  const boundary=await Promise.race([entered,settled]);
+  assert.equal(boundary,'entered',`transport must be entered before cancellation; the request settled first: ${boundary}`);
+  abort.abort();
+  assert.equal(transportSignal?.aborted,true,'abort must reach the signal handed to the transport');
+  const status=await Promise.race([settled,new Promise(resolve=>{watchdog=setTimeout(()=>resolve('watchdog'),60)})]);
+  assert.equal(status?.code,'TIMEOUT_ERROR',`unresponsive transport cannot make abort wait infinite: ${status}`);
+ }finally{clearTimeout(watchdog);resolveHeaders?.(json({results:[]}));await settled;}
 });
 
 test('caller abort cancels and settles an idle body promptly, not only at a distant deadline',async()=>{

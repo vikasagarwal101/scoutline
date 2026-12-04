@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ScoutlineError, ValidationError } from "../lib/errors.js";
+import { CancellationError, ScoutlineError, ValidationError } from "../lib/errors.js";
 import { executeCallerInvestigation, projectCallerInterruption, validateCallerRequest, validateCallerRequirementIds } from "../lib/caller-investigation.js";
 import { readCallerRecord } from "../lib/lean-caller-rounds.js";
 import { readRequirementsFileBounded, MAX_REQUIREMENTS_BYTES, withRequirementsRuntime, type InvestigateRequirementsDeps } from "./investigate-requirements.js";
@@ -27,9 +27,12 @@ EXPERIMENTAL caller-assisted operations:
   maxChars defaults to 16384 (1024..65536; mutating header minimum 8192).
   Records: SCOUTLINE_INVESTIGATIONS_DIR or <config-root>/investigations.
 `;
-/** Selected owned cancellation; a later abort must not replace a file error. */
-export class CallerInputInterruptedError extends ValidationError {
-  constructor() { super("Caller operation interrupted before record creation."); Object.assign(this,{exitCode:130}); }
+/** Selected owned cancellation: a later abort must not replace a file error.
+ *  The interrupt cancels the input read before any record exists, so it is
+ *  the shared cancellation contract (#520): `USER_CANCELLED`, exit 130, no
+ *  HTTP status — not an input defect. */
+export class CallerInputInterruptedError extends CancellationError {
+  constructor() { super("Caller operation interrupted before record creation."); }
 }
 function raceCallerInput(work:()=>Promise<string>,signal?:AbortSignal):Promise<string> {
   return new Promise((resolve,reject)=>{

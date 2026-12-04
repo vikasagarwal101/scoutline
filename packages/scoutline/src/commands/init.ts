@@ -2462,7 +2462,9 @@ export async function runNonInteractiveAgentRegistration(options: {
   writeStderr: (value: string) => void;
 }): Promise<number> {
   const { tools, roots, configStore, writeStdout, writeStderr } = options;
-  return withAgentRegistrationLock(roots.configRoot, async () => {
+  return withAgentRegistrationLock(
+    roots.configRoot,
+    async () => {
     const inspection = await configStore.inspect();
     if (inspection.status === "corrupt") {
       writeStderr(
@@ -2516,7 +2518,7 @@ export async function runNonInteractiveAgentRegistration(options: {
     }
     writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
     return 0;
-  });
+  }, { createMissingParent: true });
 }
 
 /**

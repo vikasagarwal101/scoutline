@@ -180,9 +180,36 @@ async function resolveExistingLockParent(dirPath: string): Promise<{ dir: string
   }
 }
 
+async function validateAndPrepareLockStateDir(
+  dirPath: string,
+  uid: number | undefined,
+): Promise<string> {
+  const stat = await fs.lstat(dirPath);
+  const isOwnedBySelf = uid === undefined || stat.uid === uid;
+  const isStickyRoot = uid !== undefined && stat.uid === 0 && (stat.mode & 0o1000) !== 0;
+  if (stat.isSymbolicLink() || !stat.isDirectory() || (!isOwnedBySelf && !isStickyRoot)) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock parent ${dirPath}`);
+  }
+  if (!isStickyRoot) return dirPath;
+  // Sticky shared parent (e.g. /tmp): isolate lock files in a private
+  // uid-owned 0700 namespace so other users cannot preclaim them.
+  const nsDir = path.join(dirPath, `.scoutline-agent-reg-locks-${uid}`);
+  assertTestSafeWrite(nsDir, "withAgentRegistrationLock");
+  await fs.mkdir(nsDir, { recursive: true, mode: 0o700 });
+  const nsStat = await fs.lstat(nsDir);
+  if (nsStat.isSymbolicLink() || !nsStat.isDirectory() || nsStat.uid !== uid) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock namespace ${nsDir}`);
+  }
+  if ((nsStat.mode & 0o077) !== 0) {
+    await fs.chmod(nsDir, 0o700);
+  }
+  return nsDir;
+}
+
 export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
+  options: { createMissingParent?: boolean } = {},
 ): Promise<T> {
   // Validate test isolation on configRoot first, then place the lock under
   // the deepest existing ancestor of configRoot's canonical parent
@@ -191,41 +218,40 @@ export async function withAgentRegistrationLock<T>(
   // intermediate parent directories on disk.
   assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
   const canonicalRoot = resolveCanonicalConfigRoot(configRoot);
-  const { dir: parentDir, stat: parentStat } = await resolveExistingLockParent(
-    path.dirname(canonicalRoot),
-  );
+  const targetParent = path.dirname(canonicalRoot);
+  const { dir: existingParent } = await resolveExistingLockParent(targetParent);
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  const isOwnedBySelf = uid === undefined || parentStat.uid === uid;
-  const isStickyRoot = uid !== undefined && parentStat.uid === 0 && (parentStat.mode & 0o1000) !== 0;
-  if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || (!isOwnedBySelf && !isStickyRoot)) {
-    throw new Error(`scoutline: refusing unsafe agent-registration lock parent ${parentDir}`);
-  }
-
-  let lockStateDir = parentDir;
-  if (isStickyRoot) {
-    // Sticky shared parent (e.g. /tmp): isolate lock files in a private
-    // uid-owned 0700 namespace so other users cannot preclaim them.
-    lockStateDir = path.join(parentDir, `.scoutline-agent-reg-locks-${uid}`);
-    assertTestSafeWrite(lockStateDir, "withAgentRegistrationLock");
-    await fs.mkdir(lockStateDir, { recursive: true, mode: 0o700 });
-    const nsStat = await fs.lstat(lockStateDir);
-    if (nsStat.isSymbolicLink() || !nsStat.isDirectory() || nsStat.uid !== uid) {
-      throw new Error(`scoutline: refusing unsafe agent-registration lock namespace ${lockStateDir}`);
-    }
-    if ((nsStat.mode & 0o077) !== 0) {
-      await fs.chmod(lockStateDir, 0o700);
-    }
-  }
+  const outerLockStateDir = await validateAndPrepareLockStateDir(existingParent, uid);
 
   const lockKey = `.scoutline-agent-reg-${createHash("sha256")
     .update(canonicalRoot)
     .digest("hex")
     .slice(0, 24)}`;
-  return withAsyncFileLock(lockStateDir, lockKey, fn, {
+  const lockOpts = {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,
     timeoutLabel: "Agent registration",
-  });
+  };
+  return withAsyncFileLock(
+    outerLockStateDir,
+    lockKey,
+    async () => {
+      if (options.createMissingParent && existingParent !== targetParent) {
+        // When registration is about to create missing intermediate parents
+        // (e.g. ~/.config/scoutline), create targetParent while holding the
+        // ancestor lock and also acquire targetParent's lock (strict
+        // ancestor -> descendant order) so callers arriving before or after
+        // targetParent creation serialize cleanly.
+        assertTestSafeWrite(targetParent, "withAgentRegistrationLock");
+        await fs.mkdir(targetParent, { recursive: true, mode: 0o700 });
+        const canonicalTargetParent = resolveCanonicalConfigRoot(targetParent);
+        const innerLockStateDir = await validateAndPrepareLockStateDir(canonicalTargetParent, uid);
+        return withAsyncFileLock(innerLockStateDir, lockKey, fn, lockOpts);
+      }
+      return fn();
+    },
+    lockOpts,
+  );
 }
 
 export async function registerAgentToolsUnlocked(options: {
@@ -258,7 +284,11 @@ export async function registerAgentTools(options: {
   tools: readonly string[];
   version: string;
 }): Promise<void> {
-  await withAgentRegistrationLock(options.configRoot, () => registerAgentToolsUnlocked(options));
+  await withAgentRegistrationLock(
+    options.configRoot,
+    () => registerAgentToolsUnlocked(options),
+    { createMissingParent: true },
+  );
 }
 
 /**

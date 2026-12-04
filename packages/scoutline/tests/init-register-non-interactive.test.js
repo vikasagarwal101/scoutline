@@ -8,6 +8,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -706,9 +707,15 @@ describe("init --register non-interactive agent registration (#475)", () => {
 
     await enteredClearPromise;
     let regDone = false;
-    const regProcPromise = runProcess(["init", "--register", "codex"], {
-      configDir: configRoot,
+    const binUrl = new URL("../bin/scoutline.js", import.meta.url).href;
+    const childScript = [
+      `process.stdout.write("READY\\n");`,
+      `process.argv = [process.execPath, "scoutline", "init", "--register", "codex"];`,
+      `await import(${JSON.stringify(binUrl)});`,
+    ].join(" ");
+    const child = spawn(process.execPath, ["--input-type=module", "-e", childScript], {
       env: {
+        ...process.env,
         HOME: sharedHome,
         USERPROFILE: sharedHome,
         SCOUTLINE_CONFIG_DIR: configRoot,
@@ -717,14 +724,32 @@ describe("init --register non-interactive agent registration (#475)", () => {
         TMP: tmpB,
         TEMP: tmpB,
       },
-    }).then((res) => {
-      regDone = true;
-      return res;
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let childStdout = "";
+    let childStderr = "";
+    let markChildReady;
+    const childReadyPromise = new Promise((resolve) => {
+      markChildReady = resolve;
+    });
+    child.stdout.on("data", (chunk) => {
+      childStdout += chunk.toString();
+      if (childStdout.includes("READY\n")) markChildReady();
+    });
+    child.stderr.on("data", (chunk) => {
+      childStderr += chunk.toString();
+    });
+    const regProcPromise = new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code) => {
+        regDone = true;
+        resolve({ code, stdout: childStdout, stderr: childStderr });
+      });
     });
 
-    // Give the child process time to spawn and reach the lock; it must stay blocked
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(regDone, false, "compiled CLI with distinct TMPDIR must block on canonical lock");
+    await childReadyPromise;
+    await Promise.resolve();
+    assert.equal(regDone, false, "child process with distinct TMPDIR must block on canonical lock");
     releaseClear();
 
     const [unregExit, regRes] = await Promise.all([unregPromise, regProcPromise]);

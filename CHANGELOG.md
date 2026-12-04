@@ -82,6 +82,21 @@
   provider serves the operation, and point to the per-record `stderr` notice
   that names the provider that served it. Output shape and behavior are
   unchanged; `scoutline vision batch` follows the same rules.
+- **Pre-dispatch investigation interrupts (#520):** A user interrupt that
+  cancels the caller-mode input read of `scoutline investigate
+  --caller-request`, or the awaited quota-snapshot read that precedes runtime
+  composition in `investigate --requirements` and in the `investigate
+  --workflow` comparison kind, now reports `code: "USER_CANCELLED"` with exit
+  130 and no `statusCode`. Each reported `VALIDATION_ERROR` with
+  `statusCode: 400`. The comparison's own pre-work and setup cancellation
+  carries the same contract. Stdout stays empty, nothing is composed or
+  dispatched, and each interrupt registration is released once. A real input
+  error keeps `VALIDATION_ERROR`. The quota-snapshot read is awaited only
+  when the caller supplied no snapshot. An interrupt later in the run keeps
+  its existing outcome: caller cancellation after input, before round dispatch
+  (with its ownership-release and retained-reference diagnostics), the monitor and
+  resolution workflows, and the requirements and comparison engine stage are
+  unchanged.
 
 ### Release notes selection and blank-note gate (#445, #481)
 
@@ -108,6 +123,17 @@
   message names the pushed commit and tag and includes available run details.
   `--skip-ci-wait` skips the wait during a GitHub Actions outage, and
   `--dry-run` stops before it.
+
+### Documentation
+
+- **Judge profile operation observations (#479):** the investigation-judge
+  guide records a dated table of claim and candidate judgment outcomes per
+  route and profile from the 2026-12-03 live run reported in #307, names the
+  profiles that run did not exercise, keeps retired profiles as history, and
+  separates an indeterminate answer from a rejected response identity, an
+  out-of-catalog request and an operation that is not integrated. The shipped
+  `skills/scoutline/references/advanced.md` points to the table. No judge
+  behavior, threshold or selectable profile changed.
 
 ## [0.25.0] - 2026-12-03
 

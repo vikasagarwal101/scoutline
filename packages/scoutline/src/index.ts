@@ -573,7 +573,7 @@ function parseInitRegisterTargets(args: readonly string[]): string[] | undefined
       if (!row) {
         throw new ValidationError(`Unknown agent "${id}"`, supportedHint);
       }
-      if (row.rulesFile === undefined && row.skillHome === undefined && row.pointer === undefined) {
+      if (!SUPPORTED_AGENT_TARGETS.includes(id)) {
         throw new ValidationError(
           `Agent "${id}" is detect-only and cannot be registered automatically`,
           supportedHint,
@@ -7486,12 +7486,31 @@ export async function main(
   }
 
   let initRegisterTargets: string[] | undefined;
+  let initRegisterRoots: { home: string; configRoot: string } | undefined;
+  let initRegisterStore: ReturnType<typeof createDefaultConfigStore> | undefined;
   if (command === "init" && !isHelpInvocation) {
     try {
       initRegisterTargets = parseInitRegisterTargets(commandArgs);
     } catch (error) {
       invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
       return getErrorExitCode(error);
+    }
+    if (initRegisterTargets !== undefined) {
+      initRegisterRoots =
+        dependencies.agentRegistrationRoots ??
+        (() => ({ home: os.homedir(), configRoot: resolveConfigRoot() }))();
+      const registerConfigPath = configFilePath(initRegisterRoots.configRoot);
+      initRegisterStore =
+        dependencies.initConfigStore ??
+        createDefaultConfigStore({ filePath: registerConfigPath });
+      const inspection = await initRegisterStore.inspect();
+      if (inspection.status === "corrupt") {
+        invocation.writeStderr(
+          `scoutline: config.json is corrupt (${inspection.error}) — refusing to overwrite during --register. ` +
+            `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
+        );
+        return 1;
+      }
     }
   }
 
@@ -7859,13 +7878,8 @@ export async function main(
       }
     }
     if (initRegisterTargets !== undefined && !isHelpInvocation) {
-      const roots =
-        dependencies.agentRegistrationRoots ??
-        (() => ({ home: os.homedir(), configRoot: resolveConfigRoot() }))();
-      const registerConfigPath = configFilePath(roots.configRoot);
-      const store =
-        dependencies.initConfigStore ??
-        createDefaultConfigStore({ filePath: registerConfigPath });
+      const roots = initRegisterRoots!;
+      const store = initRegisterStore!;
       try {
         return await runNonInteractiveAgentRegistration({
           tools: initRegisterTargets,

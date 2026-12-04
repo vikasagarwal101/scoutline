@@ -64,6 +64,7 @@ describe("init --register non-interactive agent registration (#475)", () => {
       configDir: configRoot,
       env: {
         HOME: home,
+        USERPROFILE: home,
         SCOUTLINE_CONFIG_DIR: configRoot,
       },
     });
@@ -84,7 +85,9 @@ describe("init --register non-interactive agent registration (#475)", () => {
     );
     assert.ok(Array.isArray(opencodeJson.instructions));
     assert.ok(
-      opencodeJson.instructions.some((entry) => entry.endsWith("/skills/scoutline/SKILL.md")),
+      opencodeJson.instructions.some((entry) =>
+        entry.endsWith(path.join("skills", "scoutline", "SKILL.md")),
+      ),
     );
 
     const codexMd = await fs.readFile(path.join(home, ".codex", "AGENTS.md"), "utf8");
@@ -260,15 +263,20 @@ describe("init --register non-interactive agent registration (#475)", () => {
     await fs.mkdir(configRoot, { recursive: true });
     await fs.writeFile(configPath, "{not valid json");
 
+    let refreshCalled = false;
     const io = makeInvocation({ stdinIsTTY: false });
     const exit = await main(["init", "--register", "claude"], {
       invocation: io.invocation,
       env: {},
       agentRegistrationRoots: { home, configRoot },
-      agentRegistrationCheck: async () => ({ refreshed: false }),
+      agentRegistrationCheck: async () => {
+        refreshCalled = true;
+        return { refreshed: false };
+      },
     });
 
     assert.equal(exit, 1);
+    assert.equal(refreshCalled, false, "lazy refresh must not run when config.json is corrupt");
     assert.match(io.stderr.join(""), /corrupt/i);
     assert.equal(await fs.readFile(configPath, "utf8"), "{not valid json");
     await assert.rejects(fs.stat(path.join(home, ".claude")));

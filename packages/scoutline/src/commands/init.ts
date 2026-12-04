@@ -2427,7 +2427,7 @@ export async function runNonInteractiveAgentRegistration(options: {
   const inspection = await configStore.inspect();
   if (inspection.status === "corrupt") {
     writeStderr(
-      `scoutline: config.json is corrupt (${inspection.error}) — refusing to overwrite during --register. ` +
+      `scoutline: config.json is corrupt (${inspection.error instanceof Error ? inspection.error.message : String(inspection.error)}) — refusing to overwrite during --register. ` +
         `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
     );
     return 1;

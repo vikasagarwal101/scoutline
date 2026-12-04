@@ -7506,7 +7506,7 @@ export async function main(
       const inspection = await initRegisterStore.inspect();
       if (inspection.status === "corrupt") {
         invocation.writeStderr(
-          `scoutline: config.json is corrupt (${inspection.error}) — refusing to overwrite during --register. ` +
+          `scoutline: config.json is corrupt (${inspection.error instanceof Error ? inspection.error.message : String(inspection.error)}) — refusing to overwrite during --register. ` +
             `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
         );
         return 1;

@@ -264,7 +264,8 @@ async function applyScienceOutputBudget(
     readonly deps: HandlerDependencies;
     readonly outputMode: OutputMode;
     readonly explicitProvider?: string;
-    readonly providerRouting?: ProviderRouting;
+    /** #518: the resolved routing — the same record the save hook receives. */
+    readonly providerRouting: ProviderRouting;
     /** #140 wave 1 (F1): rides the compaction artifact metadata. */
     readonly noCache?: boolean;
   },
@@ -287,11 +288,7 @@ async function applyScienceOutputBudget(
         ...(options.explicitProvider !== undefined ? { provider: options.explicitProvider } : {}),
         ...(options.noCache ? { "no-cache": true } : {}),
       },
-      provider: options.providerRouting ?? {
-        mode: "single",
-        ...(options.explicitProvider !== undefined ? { requested: options.explicitProvider } : {}),
-        effective: "science",
-      },
+      provider: options.providerRouting,
       outputFormat: options.outputMode,
     },
     {
@@ -1268,6 +1265,7 @@ export async function handleScience(
               deps,
               outputMode,
               ...(explicitProvider !== undefined ? { explicitProvider } : {}),
+              providerRouting: saveProvider,
               noCache,
             });
           }
@@ -1460,7 +1458,7 @@ export async function handleScience(
           deps,
           outputMode,
           ...(explicitProvider !== undefined ? { explicitProvider } : {}),
-          ...(fanoutRouting !== undefined ? { providerRouting: fanoutRouting } : {}),
+          providerRouting: saveProvider,
           noCache,
         });
       },
@@ -1647,6 +1645,7 @@ export async function handleScience(
         deps,
         outputMode,
         ...(explicitProvider !== undefined ? { explicitProvider } : {}),
+        providerRouting: saveProvider,
         noCache,
       });
     },

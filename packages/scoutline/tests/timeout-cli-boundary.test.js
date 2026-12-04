@@ -18,9 +18,11 @@ async function run(command, timeoutArgs, selectedProvider) {
       SCOUTLINE_ARTIFACTS_DIR: join(root, 'artifacts'), JINA_API_KEY: 'synthetic',
       PARALLEL_API_KEY: 'synthetic', TAVILY_API_KEY: 'synthetic', LEDGER: ledger };
     const provider = selectedProvider ?? (command === 'read' ? 'jina' : 'parallel');
-    const operand = command === 'read' ? 'https://example.test' : 'synthetic query';
+    const operand = command === 'read' || command === 'crawl' ? 'https://example.test' : 'synthetic query';
+    // crawl records no history entry, so it rejects --no-journal.
+    const journal = command === 'crawl' ? [] : ['--no-journal'];
     let result;
-    try { result = await exec(process.execPath, ['--import', preload, 'bin/scoutline.js', '--provider', provider, '--no-fallback', command, operand, '--no-cache', '--no-journal', ...timeoutArgs], { env }); }
+    try { result = await exec(process.execPath, ['--import', preload, 'bin/scoutline.js', '--provider', provider, '--no-fallback', command, operand, '--no-cache', ...journal, ...timeoutArgs], { env }); }
     catch (error) { result = error; }
     let rows = [];
     try { rows = (await readFile(ledger, 'utf8')).trim().split('\n').map(JSON.parse); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -93,4 +95,34 @@ test('Tavily buffered reader timer stays representable at the synthetic Node tim
   assert.equal(valid.code ?? 0, 0, valid.stderr);
   const request = valid.rows.find(row => row.url === 'https://api.tavily.com/extract');
   assert.equal(JSON.parse(request.body).timeout, 60);
+});
+
+// Tavily documents the crawl `timeout` body field as 10-150 seconds (#519).
+// 2147478 and 2147479 bracket the Node timer boundary of the buffered local
+// deadline; both are outside the wire contract.
+const crawlUrl = 'https://api.tavily.com/crawl';
+const usageUrl = 'https://api.tavily.com/usage';
+const requestsTo = (result, url) => result.rows.filter(row => row.url === url);
+
+test('crawl rejects a timeout outside the Tavily wire range before the crawl POST', async () => {
+  for (const seconds of ['9', '151', '2147478', '2147479', 'nope']) {
+    const result = await run('crawl', ['--timeout', seconds], 'tavily');
+    assert.ok(result.code > 0, seconds);
+    assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/, seconds);
+    // The after-command quota lookup shares the ledger; it is not the operation.
+    assert.equal(requestsTo(result, crawlUrl).length, 0, seconds);
+    assert.equal(requestsTo(result, usageUrl).length, 1, seconds);
+  }
+});
+
+test('crawl keeps omitted and supported timeouts on the wire, apart from quota housekeeping', async () => {
+  for (const [args, timeout] of [[[], undefined], [['--timeout', '10'], 10], [['--timeout', '150'], 150]]) {
+    const result = await run('crawl', args, 'tavily');
+    assert.equal(result.code ?? 0, 0, result.stderr);
+    const operation = requestsTo(result, crawlUrl);
+    assert.equal(operation.length, 1);
+    assert.equal(operation[0].method, 'POST');
+    assert.equal(JSON.parse(operation[0].body).timeout, timeout);
+    assert.equal(requestsTo(result, usageUrl).length, 1);
+  }
 });

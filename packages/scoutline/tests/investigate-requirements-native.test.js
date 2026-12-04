@@ -474,12 +474,30 @@ function childEnv(extra, runRoot = SCRATCH) {
 }
 
 async function readTraceSafe(tracePath) {
+  let text;
   try {
-    const text = await readFile(tracePath, "utf8");
-    return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  } catch {
-    return [];
+    text = await readFile(tracePath, "utf8");
+  } catch (error) {
+    return [{
+      event: "trace-read-error",
+      code: error?.code ?? null,
+      message: error instanceof Error ? error.message : String(error),
+    }];
   }
+  const events = [];
+  for (const line of text.trim().split("\n")) {
+    if (!line) continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch (error) {
+      events.push({
+        event: "trace-parse-error",
+        line: line.slice(0, 200),
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return events;
 }
 
 function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitForPendingStdin = false, lifetimeMs = 15000, onChild } = {}) {

@@ -277,7 +277,7 @@ Options:
   --instructions <t>   Natural language instructions for page selection
   --format <f>         Output format: markdown (default), text
   --content-size <s>   Extraction depth: medium (default), high
-  --timeout <s>        Request timeout in seconds (default: 150)
+  --timeout <s>        Request timeout in seconds (default: 150; Tavily accepts 10-150)
   --max-chars <n>      Fit the whole printed output in ~<n> chars (page
                         contents trim, trailing pages drop late; page urls
                         never cut; full untrimmed crawl saved to the

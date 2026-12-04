@@ -13,6 +13,11 @@ globalThis.fetch = async (url, init = {}) => {
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json({ results: [{ url: 'https://example.test', raw_content: 'Hello' }] });
   }
+  if (u === 'https://api.tavily.com/crawl') {
+    await delay(55);
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    return Response.json({ results: [{ url: 'https://example.test', raw_content: 'Hello' }] });
+  }
   if (u === 'https://api.parallel.ai/v1/extract') {
     await delay(55);
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');

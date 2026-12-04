@@ -18,11 +18,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createTavilyDescriptor } from "../dist/providers/tavily/adapter.js";
 import { fetchTavilyCrawl } from "../dist/providers/tavily/client.js";
 import { ApiError, AuthError, ValidationError } from "../dist/lib/errors.js";
 import { executeCachedOperation } from "../dist/lib/execution.js";
+import { TIMEOUT_MS_MAX } from "../dist/lib/timeout.js";
 
 const TEST_API_KEY = "tvly-test-key-DO-NOT-LEAK";
 const EXPECTED_FINGERPRINT = crypto.createHash("sha256").update(TEST_API_KEY).digest("hex");
@@ -343,6 +345,26 @@ describe("Tavily Crawl Adapter — validation", () => {
     );
   });
 
+  // Tavily documents the crawl `timeout` body field as 10-150 seconds (#519).
+  it("rejects a timeout outside the documented 10-150 seconds", () => {
+    const { adapter } = makeAdapter(async () => makeResponse());
+    for (const timeout of [9, 151, 0, NaN, Infinity, 2147479]) {
+      assert.throws(
+        () => adapter.crawl.fetch.validate({ url: "https://example.com", timeout }),
+        (e) => e instanceof ValidationError,
+        `timeout ${timeout}`,
+      );
+    }
+  });
+
+  it("accepts the documented 10 and 150 timeout bounds", () => {
+    const { adapter } = makeAdapter(async () => makeResponse());
+    // Should not throw.
+    for (const timeout of [10, 12.5, 150]) {
+      adapter.crawl.fetch.validate({ url: "https://example.com", timeout });
+    }
+  });
+
   it("accepts valid depth, breadth, and limit", () => {
     const { adapter } = makeAdapter(async () => makeResponse());
     // Should not throw.
@@ -555,5 +577,41 @@ describe("Tavily Crawl transport — client-side timeout (I-2)", () => {
     assert.equal(t.delays.length, 1);
     // default 150s → max(30000, 155000) = 155000
     assert.ok(t.delays[0] >= 150 * 1000 + 5000, `expected >= 155000, got ${t.delays[0]}`);
+  });
+
+  // 2147478 s is the last value whose buffered deadline (seconds * 1000 +
+  // 5000) fits a Node timer; 2147479 s is the first that overflows it, which
+  // Node wraps to a 1 ms timer (#519). These direct transport fixtures are
+  // outside Tavily's wire contract; the public adapter rejects them first.
+  it("client timeout stays inside the Node timer range for both sides of the boundary", async () => {
+    for (const [seconds, expected] of [
+      [2147478, 2147483000],
+      [2147479, TIMEOUT_MS_MAX],
+    ]) {
+      const t = recordingTimers();
+      await fetchTavilyCrawl("key", "https://example.com", { timeout: seconds }, {
+        fetch: async () => makeResponse({ json: { results: [] } }),
+        ...t,
+        env: {},
+      });
+      assert.equal(t.delays[0], expected, `timeout ${seconds}`);
+    }
+  });
+
+  it("a delayed response is not aborted on either side of the boundary, wire value retained", async () => {
+    const sent = [];
+    for (const seconds of [2147478, 2147479]) {
+      const raw = await fetchTavilyCrawl("key", "https://example.com", { timeout: seconds }, {
+        fetch: async (_url, init) => {
+          sent.push(JSON.parse(init.body).timeout);
+          await delay(40);
+          if (init.signal.aborted) throw new DOMException("aborted", "AbortError");
+          return makeResponse({ json: { results: [] } });
+        },
+        env: {},
+      });
+      assert.deepEqual(raw, { results: [] }, `timeout ${seconds}`);
+    }
+    assert.deepEqual(sent, [2147478, 2147479]);
   });
 });

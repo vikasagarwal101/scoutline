@@ -100,6 +100,10 @@ export interface TavilyCrawlParams {
   readonly instructions?: string;
   readonly format?: string;
   readonly extract_depth?: string;
+  /**
+   * Seconds the server may spend on the crawl. The /crawl API documents
+   * `timeout` as a float in [10, 150] with a 150 s default (#519).
+   */
   readonly timeout?: number;
 }
 
@@ -436,9 +440,13 @@ export async function fetchTavilyCrawl(
   // aborted client-side regardless of `--timeout`. Take the larger of the
   // transport default and (server ceiling * 1000 + 5s network buffer).
   const serverCeilingSeconds = params?.timeout ?? 150;
-  const clientTimeoutMs = Math.max(
-    resolveTimeoutMs(deps.env ?? process.env),
-    serverCeilingSeconds * 1000 + 5000,
+  // #519: keep the buffered deadline inside Node's timer range, mirroring
+  // fetchTavilyExtract. The Adapter rejects wire values outside Tavily's
+  // documented 10–150 s first; this bound guards direct transport callers,
+  // for whom an overflowing delay would otherwise wrap to a 1 ms timer.
+  const clientTimeoutMs = Math.min(
+    TIMEOUT_MS_MAX,
+    Math.max(resolveTimeoutMs(deps.env ?? process.env), serverCeilingSeconds * 1000 + 5000),
   );
   return postTavilyJson(apiKey, CRAWL_PATH, body, deps, "crawl", clientTimeoutMs);
 }

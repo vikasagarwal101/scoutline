@@ -729,8 +729,20 @@ describe("init --register non-interactive agent registration (#475)", () => {
     let childStdout = "";
     let childStderr = "";
     let markChildReady;
-    const childReadyPromise = new Promise((resolve) => {
+    let failChildReady;
+    const childReadyPromise = new Promise((resolve, reject) => {
       markChildReady = resolve;
+      failChildReady = reject;
+    });
+    const childTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+      failChildReady(new Error(`child timed out waiting for READY (stderr=${childStderr})`));
+    }, 15000);
+    t.after(() => {
+      clearTimeout(childTimer);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
     });
     child.stdout.on("data", (chunk) => {
       childStdout += chunk.toString();
@@ -740,9 +752,17 @@ describe("init --register non-interactive agent registration (#475)", () => {
       childStderr += chunk.toString();
     });
     const regProcPromise = new Promise((resolve, reject) => {
-      child.on("error", reject);
+      child.on("error", (err) => {
+        clearTimeout(childTimer);
+        failChildReady(err);
+        reject(err);
+      });
       child.on("close", (code) => {
+        clearTimeout(childTimer);
         regDone = true;
+        if (!childStdout.includes("READY\n")) {
+          failChildReady(new Error(`child exited (${code}) before READY (stderr=${childStderr})`));
+        }
         resolve({ code, stdout: childStdout, stderr: childStderr });
       });
     });

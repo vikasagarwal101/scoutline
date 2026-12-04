@@ -243,7 +243,7 @@ export async function withAgentRegistrationLock<T>(
         // ancestor -> descendant order) so callers arriving before or after
         // targetParent creation serialize cleanly.
         assertTestSafeWrite(targetParent, "withAgentRegistrationLock");
-        await fs.mkdir(targetParent, { recursive: true, mode: 0o700 });
+        await fs.mkdir(targetParent, { recursive: true });
         const canonicalTargetParent = resolveCanonicalConfigRoot(targetParent);
         const innerLockStateDir = await validateAndPrepareLockStateDir(canonicalTargetParent, uid);
         return withAsyncFileLock(innerLockStateDir, lockKey, fn, lockOpts);

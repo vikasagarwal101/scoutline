@@ -148,11 +148,24 @@ export async function withAgentRegistrationLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   // Validate test isolation on the logical configRoot first, then take the
-  // lock in a stable out-of-root temp directory keyed by resolved configRoot
-  // so first-run/empty `init --unregister` shares the lock without minting
-  // `configRoot` on disk.
+  // lock in a private, uid-scoped out-of-root temp directory keyed by resolved
+  // configRoot so first-run/empty `init --unregister` shares the lock without
+  // minting `configRoot` on disk.
   assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
-  const lockDir = path.join(os.tmpdir(), "scoutline-agent-reg-locks");
+  const uidSuffix = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  const lockDir = path.join(os.tmpdir(), `scoutline-agent-reg-locks${uidSuffix}`);
+  await fs.mkdir(lockDir, { recursive: true, mode: 0o700 });
+  const lockDirStat = await fs.lstat(lockDir);
+  if (
+    lockDirStat.isSymbolicLink() ||
+    !lockDirStat.isDirectory() ||
+    (typeof process.getuid === "function" && lockDirStat.uid !== process.getuid())
+  ) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock directory ${lockDir}`);
+  }
+  if (typeof process.getuid === "function" && (lockDirStat.mode & 0o077) !== 0) {
+    await fs.chmod(lockDir, 0o700);
+  }
   const lockKey = createHash("sha256")
     .update(path.resolve(configRoot))
     .digest("hex")

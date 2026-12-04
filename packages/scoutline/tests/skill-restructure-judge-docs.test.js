@@ -194,4 +194,28 @@ describe("operational judge guidance, gating, partials & labels (#478 + #479)", 
     assert.ok(investigation.includes("2026-12-03"));
     assert.ok(investigation.includes("support_unknown"));
   });
+
+  it("documents Z_AI_VISION_MCP, --vision/--no-vision precedence, and the five specialized vision subcommands (#535)", async () => {
+    const commands = await readSkill("references/commands.md");
+    const providers = await readSkill("references/providers.md");
+
+    assert.ok(commands.includes("Z_AI_VISION_MCP"));
+    assert.match(commands, /`0`\/`false`\s+disables/i);
+    assert.ok(commands.includes("--no-vision"));
+    assert.ok(commands.includes("--vision"));
+    assert.ok(
+      commands.includes("https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#vision-mcp"),
+    );
+    assert.doesNotMatch(commands, /doctor\s+--no-vision/);
+
+    for (const subcommand of [
+      "vision ui-to-code",
+      "vision extract-text",
+      "vision diagnose-error",
+      "vision diagram",
+      "vision chart",
+    ]) {
+      assert.ok(providers.includes(subcommand), `references/providers.md must document ${subcommand}`);
+    }
+  });
 });

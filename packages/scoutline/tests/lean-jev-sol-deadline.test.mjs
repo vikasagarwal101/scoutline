@@ -115,41 +115,52 @@ for (const method of ["judge", "candidateJudge"]) {
   });
 }
 
+// #522: the success path runs under controlled scheduling. No owned timer can
+// fire, and the judge clock is pinned, so host scheduling delay cannot turn
+// this disposal proof into a timeout. A timer leaves `active` only through an
+// explicit clear. Timeout and cancellation stay in the rows above and below.
 test("successful header/body races dispose every owned timer", async () => {
   const originalSet = globalThis.setTimeout;
   const originalClear = globalThis.clearTimeout;
   const active = new Set();
-  globalThis.setTimeout = (callback, delay, ...args) => {
-    let handle;
-    handle = originalSet(() => {
-      active.delete(handle);
-      callback(...args);
-    }, delay);
-    active.add(handle);
-    return handle;
+  let armed = 0;
+  globalThis.setTimeout = (callback) => {
+    const timer = { callback };
+    active.add(timer);
+    armed++;
+    return timer;
   };
-  globalThis.clearTimeout = (handle) => {
-    active.delete(handle);
-    return originalClear(handle);
-  };
+  globalThis.clearTimeout = (timer) => active.delete(timer);
   let result;
   let pending;
+  let watchdog;
   try {
     const profile = tsr.createTypesafeJudge({
       apiKey: CONFIG.apiKey,
       reserveAttempt: () => {},
       timeoutMs: CONFIG.timeoutMs,
+      now: () => 0,
       fetchLike: async () => new Response(JSON.stringify(payload)),
     });
-    result = await profile.judge(INPUT);
+    // A regression that waits on a real timer must fail here, never stall the gate.
+    result = await Promise.race([
+      profile.judge(INPUT),
+      new Promise((_, reject) => {
+        watchdog = originalSet(
+          () => reject(new Error("successful path did not settle under controlled scheduling")),
+          10_000,
+        );
+      }),
+    ]);
     pending = active.size;
   } finally {
-    for (const handle of active) originalClear(handle);
+    originalClear(watchdog);
     globalThis.setTimeout = originalSet;
     globalThis.clearTimeout = originalClear;
   }
   assert.ok(Array.isArray(result.documents));
-  assert.equal(pending, 0, "settled races must not leave timeout handles keeping process alive");
+  assert.ok(armed > 0, "the success path must arm an owned timer, or this row proves nothing");
+  assert.equal(pending, 0, `settled races must not leave owned timeout handles keeping the process alive (${armed} armed, ${pending} left)`);
 });
 
 test("late header response after timeout disposes its unread body", async () => {

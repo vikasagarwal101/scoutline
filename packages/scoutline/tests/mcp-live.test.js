@@ -59,6 +59,31 @@ const describeMiniMaxLive = runMiniMaxLive ? describe : describe.skip;
 
 const describeLive = runLive ? describe : describe.skip;
 
+function validateDiscoveredTool(tool) {
+  ToolSchema.parse({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputs,
+    ...(tool.outputs?.type === "object" ? { outputSchema: tool.outputs } : {}),
+  });
+}
+
+describe("MCP live metadata validation (offline)", () => {
+  it("maps only object-shaped legacy outputs into MCP outputSchema", () => {
+    const tool = {
+      name: "scoutline.zai.search.echo",
+      description: "Echo",
+      inputs: { type: "object", properties: {} },
+      outputs: { type: "string" },
+    };
+    assert.doesNotThrow(() => validateDiscoveredTool(tool));
+    assert.doesNotThrow(() => validateDiscoveredTool({
+      ...tool,
+      outputs: { type: "object", properties: { value: { type: "string" } } },
+    }));
+  });
+});
+
 describeLive("MCP Live Tests", () => {
   let client;
   let tools = [];
@@ -94,12 +119,7 @@ describeLive("MCP Live Tests", () => {
   it("discovers tools and validates tool schemas", () => {
     assert.ok(Array.isArray(tools) && tools.length > 0, "expected tools to be discovered");
     for (const tool of tools) {
-      ToolSchema.parse({
-        name: tool.name,
-        description: tool.description,
-        inputSchema: tool.inputs,
-        outputSchema: tool.outputs,
-      });
+      validateDiscoveredTool(tool);
       assert.ok(tool.name, "tool has name");
       assert.ok(tool.inputs, "tool has inputs");
       assert.ok(tool.outputs, "tool has outputs");

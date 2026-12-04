@@ -386,6 +386,78 @@ for (const [label, registration, probe] of [
   });
 }
 
+test("fresh programmatic discovery redacts every server credential without changing invocation", async t => {
+  isolateToolCache(t);
+  const credential = "synthetic-programmatic-key";
+  const wire = installWire({
+    [ENDPOINTS.search]: { tools: [ECHO_TOOL] },
+    [ENDPOINTS.reader]: { tools: [{ ...ECHO_TOOL, name: "read" }] },
+    [ENDPOINTS.zread]: { tools: [{ ...ECHO_TOOL, name: "explore" }] },
+  });
+  const client = new ZaiMcpClient({ env: zaiEnv({ Z_AI_API_KEY: credential }), noCache: true });
+  cleanup(t, client, wire);
+  const tools = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name), [
+    "scoutline.zai.search.echo",
+    "scoutline.zai.reader.read",
+    "scoutline.zai.zread.explore",
+  ]);
+  assert.doesNotMatch(JSON.stringify(tools), new RegExp(credential));
+  for (const tool of tools) {
+    assert.ok(tool.inputs);
+    assert.ok(tool.outputs);
+    const servers = tool.tool_call_template.config.mcpServers;
+    for (const name of ["search", "reader", "zread"]) {
+      assert.equal(servers[name].headers.Authorization, "[REDACTED]");
+    }
+  }
+  const internal = await client.getTool("scoutline.zai.search.echo");
+  assert.equal(internal.name, "scoutline_zai.search.echo");
+  assert.doesNotMatch(JSON.stringify(internal), new RegExp(credential));
+
+  assert.equal(await client.callToolRaw("scoutline.zai.search.echo", { message: "x" }), "ok");
+  const call = wire.ledger.find(entry => entry.method === "tools/call");
+  assert.equal(call.headers.authorization, `Bearer ${credential}`);
+});
+
+test("warm programmatic discovery keeps redacted metadata and skips transport", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "scoutline-legacy-warm-cache-"));
+  const previous = {
+    cacheDir: process.env.ZAI_CACHE_DIR,
+    toolCache: process.env.ZAI_MCP_TOOL_CACHE,
+  };
+  process.env.ZAI_CACHE_DIR = directory;
+  process.env.ZAI_MCP_TOOL_CACHE = "1";
+  t.after(async () => {
+    if (previous.cacheDir === undefined) delete process.env.ZAI_CACHE_DIR;
+    else process.env.ZAI_CACHE_DIR = previous.cacheDir;
+    if (previous.toolCache === undefined) delete process.env.ZAI_MCP_TOOL_CACHE;
+    else process.env.ZAI_MCP_TOOL_CACHE = previous.toolCache;
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const credential = "synthetic-warm-cache-key";
+  const env = zaiEnv({ Z_AI_API_KEY: credential, ZAI_CACHE_DIR: directory });
+  const wire = installZaiWire();
+  const first = new ZaiMcpClient({ env, noCache: true });
+  try {
+    await first.listTools();
+  } finally {
+    await first.close();
+  }
+  const requestsBeforeWarmRead = wire.ledger.length;
+  const second = new ZaiMcpClient({ env, noCache: true });
+  cleanup(t, second, wire);
+  const tools = await second.listTools();
+  assert.deepEqual(tools.map(tool => tool.name), ["scoutline.zai.search.echo"]);
+  assert.doesNotMatch(JSON.stringify(tools), new RegExp(credential));
+  assert.equal(
+    tools[0].tool_call_template.config.mcpServers.search.headers.Authorization,
+    "[REDACTED]",
+  );
+  assert.equal(wire.ledger.length, requestsBeforeWarmRead, "the warm read must not redial");
+});
+
 for (const disableRetry of [false, true]) {
   test(`ZaiMcpClient owns the one transient tools/call retry (disableRetry=${disableRetry})`, async t => {
     isolateToolCache(t);

@@ -29,7 +29,7 @@ import {
 import { loadConfig, getApiKey, getMcpEndpoints } from "./config.js";
 import { buildCacheKey, readCache, writeCache } from "./cache.js";
 import { readToolCache, writeToolCache, type ToolCacheConfig } from "./tool-cache.js";
-import { redactSecrets, configuredSecrets } from "./redact.js";
+import { redactSecrets, redactTool, configuredSecrets } from "./redact.js";
 import type { ReaderRawResponse } from "../capabilities/reader.js";
 import { clampTimeoutMs } from "./timeout.js";
 
@@ -588,11 +588,14 @@ export class ZaiMcpClient {
     if (!this.client) {
       throw new ApiError("MCP client not initialized", 500);
     }
-    const tools = await this.client.getTools();
+    // Fresh programmatic reads must match the already-redacted warm cache and
+    // CLI surfaces. Authenticated templates stay private to the transport.
+    const secrets = configuredSecrets(this.options.env);
+    const tools = (await this.client.getTools()).map((tool) => redactTool(tool, secrets));
     await writeToolCache(
       this.registeredToolCacheConfig ?? this.getToolCacheConfig(),
       tools,
-      configuredSecrets(this.options.env),
+      secrets,
       this.options.env,
     );
     return tools;

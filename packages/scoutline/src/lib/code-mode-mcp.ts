@@ -389,7 +389,7 @@ export class DirectCodeModeClient implements CodeModeClient {
     return { success: true, errors: [] };
   }
 
-  /** Return the persisted UTCP-compatible tool shape after legacy registration. */
+  /** Internal discovery metadata; ZaiMcpClient redacts it at the outward boundary. */
   async getTools(): Promise<Tool[]> {
     return [...this.tools.values()].map(({ metadata, template }) => ({
       name: metadata.name,

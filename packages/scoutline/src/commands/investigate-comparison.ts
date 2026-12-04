@@ -71,6 +71,7 @@ import {
   type LeanResult,
 } from "../lib/lean-investigation.js";
 import {
+  hasUnresolvedWithoutJudge,
   withRequirementsRuntime,
   type InvestigateRequirementsDeps,
 } from "./investigate-requirements.js";
@@ -855,6 +856,9 @@ export async function runEvidenceComparison(
   };
   // Hash the FINAL delivered form — after metadata redaction, never before.
   const resultSha256 = sha256Hex(JSON.stringify(matrix));
+  if (!run.interrupted && run.judgeTransmissionDisabled && run.value.hasUnresolvedWithoutJudge) {
+    deps.onJudgeDisabled?.();
+  }
   // Exit derives from the RAW typed status — never the redacted copy.
   return {
     kind: "data",
@@ -881,11 +885,13 @@ async function executeComparisonRun(
   projected: CommandResult;
   secrets: readonly string[];
   interrupted: boolean;
+  judgeTransmissionDisabled: boolean;
   value: {
     rows: Record<string, ComparisonCellResult>;
     provenance: Record<string, EvidenceServeProvenance>;
     rawStatus: LeanResult["status"];
     rawAssessment: LeanResult["assessment"];
+    hasUnresolvedWithoutJudge: boolean;
   };
 }> {
   return withRequirementsRuntime(
@@ -901,6 +907,7 @@ async function executeComparisonRun(
           provenance: joinServeProvenance(result, readProvenance?.()),
           rawStatus: result.status,
           rawAssessment: result.assessment,
+          hasUnresolvedWithoutJudge: hasUnresolvedWithoutJudge(result.requirements),
         },
       };
     },

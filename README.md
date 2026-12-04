@@ -302,6 +302,11 @@ with `SCOUTLINE_JUDGE=typesafe`. Explicit consent and the selected route’s own
 are required. Selected Liquid, Baseten, Nace and Perplexity decision models
 are also available on OpenRouter. See [judge setup and migration](docs/configuration.md#investigation-judge).
 
+When effective judge transmission is off and an eligible semantic field remains
+unresolved for lack of a judge, requirements, caller start/continue, and
+judge-backed workflows emit one stderr notice per run. Other partial reasons
+keep their existing diagnostics, and stdout keeps its existing format and data.
+
 Caller URL acquisition screens local hostname forms and non-public IP literals
 before the reader callback; remote Reader Providers retain control of DNS and
 redirects. Investigation input modes honor `--help`/`-h` before doing lane work.

@@ -1,0 +1,39 @@
+# Dependabot configuration for Scoutline.
+# - Weekly grouped minor/patch updates for packages/scoutline.
+# - Major updates are ignored so breaking changes stay under manual review.
+# - Pinned MCP dependencies (@modelcontextprotocol/sdk, @utcp/mcp) are excluded
+#   from version-update grouping so any bump is reviewed individually.
+# - mmx-cli is pinned to 1.0.16 for live envelope-parity tests (asserted by
+#   tests/package.test.js) and is excluded from automated VERSION updates only:
+#   `version-update:*` ignore rules do not suppress security-update PRs, so once
+#   automated-security-fixes is enabled an mmx-cli advisory will still open a
+#   security PR that bumps the pin and fails that assertion; handle it manually.
+# - All Dependabot PRs run through .github/workflows/ci.yml and require manual
+#   review (no auto-merge).
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/packages/scoutline"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "@modelcontextprotocol/sdk"
+          - "@utcp/mcp"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "mmx-cli"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"

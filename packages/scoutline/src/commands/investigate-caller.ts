@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { CancellationError, ScoutlineError, ValidationError } from "../lib/errors.js";
 import { executeCallerInvestigation, projectCallerInterruption, validateCallerRequest, validateCallerRequirementIds } from "../lib/caller-investigation.js";
 import { readCallerRecord } from "../lib/lean-caller-rounds.js";
-import { readRequirementsFileBounded, MAX_REQUIREMENTS_BYTES, withRequirementsRuntime, type InvestigateRequirementsDeps } from "./investigate-requirements.js";
+import { hasUnresolvedWithoutJudge, readRequirementsFileBounded, MAX_REQUIREMENTS_BYTES, withRequirementsRuntime, type InvestigateRequirementsDeps } from "./investigate-requirements.js";
 import { collectJudgeSecrets, type JudgeDescriptor } from "../lib/judge-config.js";
+import { compileLeanContract } from "../lib/lean-investigation.js";
 import type { CommandResult } from "../command-invocation.js";
 
 export const INVESTIGATE_CALLER_HELP = `
@@ -120,6 +121,9 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
   }
   const contract=req.requirements??(await readCallerRecord(storeRoot,req.investigationRef)).baselineContract;
   validateCallerRequirementIds(contract);
+  // The executable round takes these fields from the submitted or baseline
+  // contract. Per-round clamps only change limits. Compile before mutation.
+  const fields = deps.onJudgeDisabled === undefined ? undefined : compileLeanContract(contract).fields;
   const runtime=await withRequirementsRuntime(contract,{...deps,onRuntimeSecrets:values=>{
     for(const value of values)if(value&&!secrets.includes(value))secrets.push(value);
     deps.onRuntimeSecrets?.(values);
@@ -140,8 +144,18 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
       throw error;
     }
     const retained=await readCallerRecord(storeRoot,data.investigationRef,data.revision);
-    return {result:retained.payload.result,value:data};
+    return {result:retained.payload.result,value:{data,retained}};
   });
-  const data=runtime.interrupted ? projectCallerInterruption(runtime.value,req.maxChars??16384,secrets) : runtime.value;
-  return {kind:"data",data,exitCode:runtime.interrupted||data.stopReason==="cancelled"?130:data.status==="complete"?0:1};
+  const { data: handoff, retained } = runtime.value;
+  const data = runtime.interrupted ? projectCallerInterruption(handoff, req.maxChars??16384, secrets) : handoff;
+  const cancelled = runtime.interrupted || data.stopReason === "cancelled";
+  if (!cancelled && runtime.judgeTransmissionDisabled && deps.onJudgeDisabled !== undefined) {
+    // Caller rounds can supply a source-bound extraction for a specific value field.
+    if (hasUnresolvedWithoutJudge(retained.payload.result.requirements, id =>
+      fields?.some(field => field.id === id && field.schema.mode === "classification") === true ||
+      retained.payload.proposals.some(proposal =>
+        proposal.fieldId === id && proposal.mode === "string" && proposal.representationId !== undefined),
+    )) deps.onJudgeDisabled();
+  }
+  return {kind:"data",data,exitCode:cancelled?130:data.status==="complete"?0:1};
 }

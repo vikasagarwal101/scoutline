@@ -807,6 +807,102 @@ describe("init --register non-interactive agent registration (#475)", () => {
     );
   });
 
+  it("keeps one immutable immediate-parent lock across missing nested parents and waiter-to-new-operation handoff", async (t) => {
+    const nestedHome = await mkTemp(t, "scoutline-475-nested-parent-home-");
+    const nestedConfigRoot = path.join(nestedHome, ".config", "scoutline");
+    const nestedConfigPath = path.join(nestedConfigRoot, "config.json");
+
+    let enteredInitialLock;
+    const enteredInitialLockPromise = new Promise((resolve) => {
+      enteredInitialLock = resolve;
+    });
+    let releaseInitialLock;
+    const initialLockPromise = withAgentRegistrationLock(nestedConfigRoot, async () => {
+      enteredInitialLock();
+      await new Promise((resolve) => {
+        releaseInitialLock = resolve;
+      });
+    });
+
+    await enteredInitialLockPromise;
+    // Parent exists solely for the lock; configRoot and config.json are not minted.
+    await fs.stat(path.dirname(nestedConfigRoot));
+    await assert.rejects(fs.stat(nestedConfigRoot));
+
+    let unregEnteredClear = false;
+    let markEnteredClear;
+    const enteredClearPromise = new Promise((resolve) => {
+      markEnteredClear = resolve;
+    });
+    let releaseClear;
+    const baseStore = createDefaultConfigStore({ filePath: nestedConfigPath });
+    const barrierUnregStore = {
+      ...baseStore,
+      async clearAgentRules(opts) {
+        unregEnteredClear = true;
+        markEnteredClear();
+        await new Promise((resolve) => {
+          releaseClear = resolve;
+        });
+        return baseStore.clearAgentRules(opts);
+      },
+    };
+
+    const ioUnreg = makeInvocation({ stdinIsTTY: false });
+    const unregPromise = main(["init", "--unregister"], {
+      invocation: ioUnreg.invocation,
+      env: {},
+      agentRegistrationRoots: { home: nestedHome, configRoot: nestedConfigRoot },
+      initConfigStore: barrierUnregStore,
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(unregEnteredClear, false, "unregister waiter must block on initial canonical lock");
+    releaseInitialLock();
+    await initialLockPromise;
+
+    await enteredClearPromise;
+    let regCompleted = false;
+    let markRegStarted;
+    const regStartedPromise = new Promise((resolve) => {
+      markRegStarted = resolve;
+    });
+    const ioReg = makeInvocation({ stdinIsTTY: false });
+    const regPromise = main(["init", "--register", "codex"], {
+      invocation: ioReg.invocation,
+      env: {},
+      agentRegistrationRoots: { home: nestedHome, configRoot: nestedConfigRoot },
+      agentRegistrationCheck: async () => {
+        markRegStarted();
+        return { refreshed: false };
+      },
+    }).then((code) => {
+      regCompleted = true;
+      return code;
+    });
+
+    await regStartedPromise;
+    await Promise.resolve();
+    assert.equal(
+      regCompleted,
+      false,
+      "register must block on the same canonical immediate-parent lock held by the former waiter",
+    );
+    releaseClear();
+
+    const [unregExit, regExit] = await Promise.all([unregPromise, regPromise]);
+    assert.equal(unregExit, 0, ioUnreg.stderr.join(""));
+    assert.equal(regExit, 0, ioReg.stderr.join(""));
+
+    await fs.stat(path.join(nestedHome, ".codex", "skills", "scoutline", "SKILL.md"));
+    const stamp = await readAgentRegistrationStamp(nestedConfigRoot);
+    assert.deepEqual(stamp?.tools, ["codex"]);
+    const cfg = await inspectConfig({ filePath: nestedConfigPath });
+    assert.equal(cfg.status, "valid");
+    assert.deepEqual(cfg.config.agentRules, { codex: true });
+  });
+
   it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {
     assert.match(INIT_HELP, /--register <agents>/);
 

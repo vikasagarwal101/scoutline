@@ -161,25 +161,6 @@ function resolveCanonicalConfigRoot(configRoot: string): string {
   return resolved;
 }
 
-async function resolveExistingLockParent(dirPath: string): Promise<{ dir: string; stat: fsSync.Stats }> {
-  let current = dirPath;
-  for (;;) {
-    try {
-      const stat = await fs.lstat(current);
-      return { dir: current, stat };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        const next = path.dirname(current);
-        if (next !== current) {
-          current = next;
-          continue;
-        }
-      }
-      throw error;
-    }
-  }
-}
-
 async function validateAndPrepareLockStateDir(
   dirPath: string,
   uid: number | undefined,
@@ -210,19 +191,24 @@ async function validateAndPrepareLockStateDir(
 export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
-  options: { createMissingParent?: boolean } = {},
 ): Promise<T> {
-  // Validate test isolation on configRoot first, then place the lock under
-  // the deepest existing ancestor of configRoot's canonical parent
-  // (independent of TMPDIR/TMP/TEMP) so first-run/empty `init --unregister`
-  // shares one canonical lock without minting `configRoot` or missing
-  // intermediate parent directories on disk.
+  // Validate test isolation on configRoot and its canonical immediate parent
+  // first, then create any missing intermediate parent directories solely for
+  // the lock. Using the canonical immediate parent unconditionally ensures
+  // every operation shares one immutable physical lock location (independent
+  // of TMPDIR/TMP/TEMP and directory-creation races) while never minting
+  // `configRoot` itself or `config.json` on empty `init --unregister`.
   assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
+  const initialCanonicalRoot = resolveCanonicalConfigRoot(configRoot);
+  const initialTargetParent = path.dirname(initialCanonicalRoot);
+  assertTestSafeWrite(initialTargetParent, "withAgentRegistrationLock");
+  await fs.mkdir(initialTargetParent, { recursive: true });
+
   const canonicalRoot = resolveCanonicalConfigRoot(configRoot);
   const targetParent = path.dirname(canonicalRoot);
-  const { dir: existingParent } = await resolveExistingLockParent(targetParent);
+  assertTestSafeWrite(targetParent, "withAgentRegistrationLock");
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  const outerLockStateDir = await validateAndPrepareLockStateDir(existingParent, uid);
+  const lockStateDir = await validateAndPrepareLockStateDir(targetParent, uid);
 
   const lockKey = `.scoutline-agent-reg-${createHash("sha256")
     .update(canonicalRoot)
@@ -233,26 +219,7 @@ export async function withAgentRegistrationLock<T>(
     staleMs: DEFAULT_LOCK_STALE_MS,
     timeoutLabel: "Agent registration",
   };
-  return withAsyncFileLock(
-    outerLockStateDir,
-    lockKey,
-    async () => {
-      if (options.createMissingParent && existingParent !== targetParent) {
-        // When registration is about to create missing intermediate parents
-        // (e.g. ~/.config/scoutline), create targetParent while holding the
-        // ancestor lock and also acquire targetParent's lock (strict
-        // ancestor -> descendant order) so callers arriving before or after
-        // targetParent creation serialize cleanly.
-        assertTestSafeWrite(targetParent, "withAgentRegistrationLock");
-        await fs.mkdir(targetParent, { recursive: true });
-        const canonicalTargetParent = resolveCanonicalConfigRoot(targetParent);
-        const innerLockStateDir = await validateAndPrepareLockStateDir(canonicalTargetParent, uid);
-        return withAsyncFileLock(innerLockStateDir, lockKey, fn, lockOpts);
-      }
-      return fn();
-    },
-    lockOpts,
-  );
+  return withAsyncFileLock(lockStateDir, lockKey, fn, lockOpts);
 }
 
 export async function registerAgentToolsUnlocked(options: {
@@ -288,7 +255,6 @@ export async function registerAgentTools(options: {
   await withAgentRegistrationLock(
     options.configRoot,
     () => registerAgentToolsUnlocked(options),
-    { createMissingParent: true },
   );
 }
 

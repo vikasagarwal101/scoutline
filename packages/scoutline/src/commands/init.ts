@@ -2518,7 +2518,7 @@ export async function runNonInteractiveAgentRegistration(options: {
     }
     writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
     return 0;
-  }, { createMissingParent: true });
+  });
 }
 
 /**

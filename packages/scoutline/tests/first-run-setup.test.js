@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, chmodSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,13 @@ async function seedCallerRecord(storeRoot) {
   },{providerDescriptors:[callerDescriptor],env:{},secrets:[]});
   assert.equal(result.kind,'data');
   return result.data;
+}
+
+function recordSnapshot(root) {
+  return readdirSync(root,{recursive:true}).sort().flatMap(relative=>{
+    const path=join(root,relative),stat=statSync(path);
+    return stat.isFile()?[{relative,bytes:readFileSync(path),ino:stat.ino,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs}]:[];
+  });
 }
 
 function run(args, extra = {}) {
@@ -70,12 +77,10 @@ test('caller continue without credentials emits one setup error without mutating
   const root=mkdtempSync(join(tmpdir(),'scoutline-caller-continue-first-run-'));
   try {
     const seeded=await seedCallerRecord(root);
+    const before=recordSnapshot(root);
     const result=run(['investigate','--caller-request-json',JSON.stringify({schemaVersion:1,operation:'continue',investigationRef:seeded.investigationRef,expectedRevision:seeded.committedRevision,dataScope:'synthetic'})],{SCOUTLINE_INVESTIGATIONS_DIR:root});
     assertFirstRun(result);
-    const {readCallerRecord}=await import('../dist/lib/lean-caller-rounds.js');
-    const retained=await readCallerRecord(root,seeded.investigationRef);
-    assert.equal(retained.snapshot.revision,1);
-    assert.equal(retained.history.length,1);
+    assert.deepEqual(recordSnapshot(root),before,'record files, identities and timestamps stay unchanged');
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 

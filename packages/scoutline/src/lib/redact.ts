@@ -20,7 +20,7 @@
  * credential is covered in one pass.
  */
 
-import type { Tool } from "@utcp/sdk";
+import type { Tool } from "./mcp-tool.js";
 
 /**
  * Canonical credential-shaped key names. Lowercased so case-insensitive

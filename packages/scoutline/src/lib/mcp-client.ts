@@ -1,5 +1,5 @@
 /**
- * MCP (Model Context Protocol) client for Z.AI services using UTCP
+ * MCP (Model Context Protocol) client for Z.AI services using the direct MCP SDK
  *
  * Supports four MCP servers:
  * - Vision: Image and video analysis (stdio)
@@ -8,8 +8,8 @@
  * - Web Reader: Web page content extraction
  */
 
-import { UtcpClient, type Tool } from "@utcp/sdk";
-import "@utcp/mcp";
+import { DirectCodeModeClient } from "./code-mode-mcp.js";
+import type { Tool } from "./mcp-tool.js";
 import {
   buildMcpRegistration,
   buildToolCacheConfig,
@@ -29,7 +29,7 @@ import {
 import { loadConfig, getApiKey, getMcpEndpoints } from "./config.js";
 import { buildCacheKey, readCache, writeCache } from "./cache.js";
 import { readToolCache, writeToolCache, type ToolCacheConfig } from "./tool-cache.js";
-import { redactSecrets, configuredSecrets } from "./redact.js";
+import { redactSecrets, redactTool, configuredSecrets } from "./redact.js";
 import type { ReaderRawResponse } from "../capabilities/reader.js";
 import { clampTimeoutMs } from "./timeout.js";
 
@@ -119,10 +119,10 @@ export interface WebSearchResult {
 }
 
 /**
- * Minimal structural surface of the UTCP client consumed by
- * {@link ZaiMcpClient}. Production code uses `UtcpClient.create()` which
- * structurally satisfies this interface. The `close` method is optional
- * because test doubles may omit it — the real `UtcpClient` always has it.
+ * Minimal structural surface of the MCP client consumed by
+ * {@link ZaiMcpClient}. Production uses the DirectCodeModeClient legacy
+ * adapter. The `close` method is optional because test doubles may omit it;
+ * the production client always has it.
  * This keeps the lib → providers dependency direction intact (no import
  * of the providers port) while avoiding an `as unknown as` cast at the
  * adapter boundary.
@@ -138,9 +138,9 @@ interface McpUtcpClient {
 /**
  * Constructor options for {@link ZaiMcpClient}.
  *
- * `utcpFactory` is a behaviour-preserving injection seam: when omitted the
- * production path uses `UtcpClient.create()`. Tests inject a fake to avoid
- * touching process globals.
+ * `utcpFactory` retains its historical name as a behaviour-preserving
+ * injection seam: when omitted the production path uses the direct MCP SDK.
+ * Tests inject a fake to avoid touching process globals.
  *
  * `disableRetry` (P2-03) lets the Z.AI Search Adapter hand retry policy
  * to shared execution. When omitted, the client retains its existing
@@ -202,7 +202,17 @@ export class ZaiMcpClient {
 
   private async _doInit(): Promise<void> {
     try {
-      const factory = this.options.utcpFactory || (() => UtcpClient.create());
+      const factory: () => Promise<McpUtcpClient> = this.options.utcpFactory || (async () => {
+        const direct = new DirectCodeModeClient();
+        return {
+          registerManual: (template: unknown) => direct.registerLegacyManual(
+            template as Parameters<DirectCodeModeClient["registerLegacyManual"]>[0],
+          ),
+          getTools: () => direct.getTools(),
+          callTool: (name: string, args: Record<string, unknown>) => direct.callTool(name, args),
+          close: () => direct.close(),
+        };
+      });
       this.client = await factory();
       // T2b: pass the captured env (if any) so the registration template
       // authorises with the resolved credential rather than ambient state,
@@ -578,11 +588,14 @@ export class ZaiMcpClient {
     if (!this.client) {
       throw new ApiError("MCP client not initialized", 500);
     }
-    const tools = await this.client.getTools();
+    // Fresh programmatic reads must match the already-redacted warm cache and
+    // CLI surfaces. Authenticated templates stay private to the transport.
+    const secrets = configuredSecrets(this.options.env);
+    const tools = (await this.client.getTools()).map((tool) => redactTool(tool, secrets));
     await writeToolCache(
       this.registeredToolCacheConfig ?? this.getToolCacheConfig(),
       tools,
-      configuredSecrets(this.options.env),
+      secrets,
       this.options.env,
     );
     return tools;

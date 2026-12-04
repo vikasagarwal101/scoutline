@@ -62,8 +62,6 @@
     "@inquirer/prompts": "^8.5.2",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@utcp/mcp": "1.2.0",
-    "@utcp/sdk": "^1.1.2",
     "quickjs-emscripten-core": "0.32.0"
   },
   "devDependencies": {

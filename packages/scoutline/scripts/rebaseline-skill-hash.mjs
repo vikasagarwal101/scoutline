@@ -31,10 +31,15 @@ const skillText = await readFile(skillPath, "utf8");
 const fence = skillText.match(/^---\n([\s\S]*?)\n---\n/);
 if (!fence) fail(`${skillPath} has no frontmatter fence`);
 const body = skillText.slice(fence[0].length);
-for (const marker of ["## Capability Matrix", "## Commands"]) {
+const providersRefPath = join(packageRoot, "skills", "scoutline", "references", "providers.md");
+for (const marker of ["## References", "## Commands", "## Invocation Essentials", "## Examples"]) {
   if (!body.includes(marker)) {
     fail(`SKILL.md body missing structural marker: ${marker}`);
   }
+}
+const providersText = await readFile(providersRefPath, "utf8");
+if (!providersText.includes("## Capability Matrix")) {
+  fail(`references/providers.md missing structural marker: ## Capability Matrix`);
 }
 
 // Byte-identical recipe to the pin test: hash of everything after the fence.

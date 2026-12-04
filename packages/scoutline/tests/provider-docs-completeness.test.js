@@ -21,7 +21,10 @@ import {
 } from "../dist/providers/catalog.js";
 
 const architecture = fs.readFile(new URL("../../../docs/architecture.md", import.meta.url), "utf8");
-const skill = fs.readFile(new URL("../skills/scoutline/SKILL.md", import.meta.url), "utf8");
+const skillProvidersRef = fs.readFile(
+  new URL("../skills/scoutline/references/providers.md", import.meta.url),
+  "utf8",
+);
 
 function expectedMatrixHeader() {
   const labels = PROVIDER_IDS.map((id) => {
@@ -71,11 +74,11 @@ describe("doc completeness — architecture.md and SKILL.md follow PROVIDER_IDS 
     );
   });
 
-  it("SKILL.md capability matrix header lists every registry display name", async () => {
-    const text = await skill;
+  it("skills/scoutline/references/providers.md capability matrix header lists every registry display name", async () => {
+    const text = await skillProvidersRef;
     assert.ok(
       text.includes(expectedMatrixHeader()),
-      `SKILL.md capability matrix must include: ${expectedMatrixHeader()}`,
+      `references/providers.md capability matrix must include: ${expectedMatrixHeader()}`,
     );
   });
 

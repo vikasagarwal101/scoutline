@@ -500,7 +500,22 @@ async function readTraceSafe(tracePath) {
   return events;
 }
 
-function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitForPendingStdin = false, lifetimeMs = 15000, onChild } = {}) {
+function appendParentMarker(tracePath, event, extra = {}, errors = [], appendTrace = appendFileSync) {
+  try {
+    appendTrace(tracePath, JSON.stringify({ event, ...extra }) + "\n");
+  } catch (error) {
+    if (errors.length < 16) {
+      errors.push({
+        event: "parent-trace-write-error",
+        failedEvent: event,
+        code: error?.code ?? null,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitForPendingStdin = false, lifetimeMs = 15000, onChild, appendTrace = appendFileSync } = {}) {
   return new Promise((resolve, reject) => {
     // Isolate every child invocation in its own config/cache/artifacts/trace root
     // so an intentional SIGKILL watchdog can never orphan config-write.lock for
@@ -520,13 +535,14 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
     }
     let out = "", err = "", failure, closed = false, settled = false, pollTimer;
     let polling = Promise.resolve();
+    const markerErrors = [];
     const mark = (event, extra = {}) =>
-      appendFileSync(env.COLD_TRACE, JSON.stringify({ event, ...extra }) + "\n");
+      appendParentMarker(env.COLD_TRACE, event, extra, markerErrors, appendTrace);
     const fail = (code) => {
       if (closed || failure) return;
-      mark("parent-watchdog", { code, childPid: child.pid });
       failure = Object.assign(new Error(`native fixture failure: ${code}`), { code, childPid: child.pid, tracePath: env.COLD_TRACE });
-      child.kill("SIGKILL");
+      try { child.kill("SIGKILL"); } catch { /* Best-effort kill; close listener settles. */ }
+      mark("parent-watchdog", { code, childPid: child.pid });
     };
     // This lifetime owner is independent of readiness/dispatch polls.
     const watchdog = setTimeout(() => fail("NATIVE_FIXTURE_WATCHDOG"), lifetimeMs);
@@ -541,8 +557,8 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
       clearTimeout(pollTimer);
       mark("parent-close", { code, signal });
       // Join every in-flight poll/write continuation before settlement.
-      await polling;
-      const trace = await readTraceSafe(env.COLD_TRACE);
+      await polling.catch(() => undefined);
+      const trace = [...(await readTraceSafe(env.COLD_TRACE)), ...markerErrors];
       if (settled) return;
       settled = true;
       if (failure) {
@@ -598,10 +614,14 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
 // watchdog. It always joins the exact child and helper outcome before returning.
 async function runBinWithOuter(args, extraEnv, options, outerMs = 2000) {
   let child, closed, tracePath, configDir, outerExpired = false;
+  const outerMarkerErrors = [];
+  const appendTrace = options?.appendTrace ?? appendFileSync;
   const timer = setTimeout(() => {
     outerExpired = true;
-    if (tracePath) appendFileSync(tracePath, JSON.stringify({ event: "outer-expired" }) + "\n");
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* Best-effort outer cleanup. */ }
+    }
+    if (tracePath) appendParentMarker(tracePath, "outer-expired", {}, outerMarkerErrors, appendTrace);
   }, outerMs);
   let observed;
   try {
@@ -613,11 +633,14 @@ async function runBinWithOuter(args, extraEnv, options, outerMs = 2000) {
     } }).then(result => ({ result }), error => ({ error }));
     const outcome = await observed;
     const close = await closed;
-    const trace = outcome.result?.trace ?? outcome.error?.trace ?? (tracePath ? await readTraceSafe(tracePath) : []);
+    const baseTrace = outcome.result?.trace ?? outcome.error?.trace ?? (tracePath ? await readTraceSafe(tracePath) : []);
+    const trace = outerMarkerErrors.length > 0 ? [...baseTrace, ...outerMarkerErrors] : baseTrace;
     return { ...outcome, outerExpired, close, pid: child.pid, trace, tracePath, configDir };
   } finally {
     clearTimeout(timer);
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* Best-effort outer cleanup. */ }
+    }
     await closed;
     await observed;
   }
@@ -719,6 +742,32 @@ test("compiled bin: orphaned config-write.lock in prior SIGKILL run cannot block
   assert.notEqual(second.configDir, first.configDir, "each child invocation owns an isolated config dir");
   assert.equal(second.signal, null);
   assert.equal(second.code, 130);
+});
+
+test("compiled helper watchdog: marker write failure cannot block SIGKILL cleanup or settlement", async () => {
+  const enospcAppend = () => {
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  };
+  const inner = await runBinWithOuter(
+    ["investigate", "--provider", "tavily", "--requirements", "-"], {},
+    { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 150, appendTrace: enospcAppend },
+    2000,
+  );
+  assert.equal(inner.error?.code, "NATIVE_FIXTURE_WATCHDOG", "primary watchdog error preserved under ENOSPC");
+  assert.equal(inner.error?.childPid, inner.pid);
+  assert.equal(inner.outerExpired, false);
+  assert.deepEqual(inner.close, { code: null, signal: "SIGKILL" }, "watchdog SIGKILL still executes");
+  assert.ok(inner.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "parent-watchdog" && e.code === "ENOSPC"), "watchdog write failure recorded");
+  assert.ok(inner.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "parent-close" && e.code === "ENOSPC"), "close write failure recorded");
+
+  const outer = await runBinWithOuter(
+    ["investigate", "--provider", "tavily", "--requirements", "-"], {},
+    { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 5000, appendTrace: enospcAppend },
+    150,
+  );
+  assert.equal(outer.outerExpired, true, "outer owner expiration settles cleanly under ENOSPC");
+  assert.deepEqual(outer.close, { code: null, signal: "SIGKILL" }, "outer SIGKILL still executes");
+  assert.ok(outer.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "outer-expired" && e.code === "ENOSPC"), "outer write failure recorded");
 });
 
 

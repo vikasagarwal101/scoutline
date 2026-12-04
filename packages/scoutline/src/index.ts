@@ -7860,11 +7860,14 @@ export async function main(
           home: roots.home,
           configRoot: roots.configRoot,
           configFilePath: unregisterConfigPath,
-          // Route through the store's own captured options — passing the
-          // production configFilePath() here would override a test-injected
-          // temp path and write outside the injected roots.
-          inspectConfig: () => store.inspect(),
-          writeConfig: (config) => store.write(config),
+          ...(store.clearAgentRules
+            ? { clearAgentRules: () => store.clearAgentRules!({ filePath: unregisterConfigPath }) }
+            : {
+                // Injected test doubles without clearAgentRules keep using
+                // their own inspect/write callbacks.
+                inspectConfig: () => store.inspect(),
+                writeConfig: (config) => store.write(config),
+              }),
         });
         invocation.writeStdout(`scoutline: agent registration removed\n`);
         return 0;

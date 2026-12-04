@@ -13,7 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { main } from "../dist/index.js";
-import { INIT_HELP, SUPPORTED_AGENT_TARGETS } from "../dist/commands/init.js";
+import { INIT_HELP, SUPPORTED_AGENT_TARGETS, createDefaultConfigStore } from "../dist/commands/init.js";
 import { AGENT_TOOLS, RULE_TEXT } from "../dist/lib/agent-registration/registry.js";
 import { readAgentRegistrationStamp } from "../dist/lib/agent-registration/deploy.js";
 import { inspectConfig, writeConfig } from "../dist/lib/config-store.js";
@@ -422,6 +422,141 @@ describe("init --register non-interactive agent registration (#475)", () => {
     const cfg = await inspectConfig({ filePath: configPath });
     assert.equal(cfg.status, "valid");
     assert.deepEqual(cfg.config.agentRules, { gemini: false });
+  });
+
+  it("holds agent-registration lock across register merge+deploy+rollback so unregister cannot split-brain state", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-order-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    await writeConfig(
+      {
+        version: 1,
+        fallbackEnabled: true,
+        providers: {},
+        judge: {
+          route: "openrouter",
+          openrouter: { model: "typesafe/jev-1.14", transmitConsent: true },
+        },
+        agentRules: { gemini: false },
+      },
+      { filePath: configPath },
+    );
+
+    // Barrier inside mergeAgentRules: forces register to yield after config merge
+    // while holding agent-registration lock; unregister must wait until register
+    // finishes deploy before it can run.
+    let releaseAfterMerge;
+    let enteredMerge;
+    const enteredPromise = new Promise((resolve) => {
+      enteredMerge = resolve;
+    });
+    const baseStore = createDefaultConfigStore({ filePath: configPath });
+    const barrierStore = {
+      ...baseStore,
+      async mergeAgentRules(tools, opts) {
+        const prev = await baseStore.mergeAgentRules(tools, opts);
+        enteredMerge();
+        await new Promise((resolve) => {
+          releaseAfterMerge = resolve;
+        });
+        return prev;
+      },
+    };
+
+    const ioReg = makeInvocation({ stdinIsTTY: false });
+    const regPromise = main(["init", "--register", "codex"], {
+      invocation: ioReg.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      initConfigStore: barrierStore,
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    await enteredPromise;
+    const ioUnreg = makeInvocation({ stdinIsTTY: false });
+    const unregPromise = main(["init", "--unregister"], {
+      invocation: ioUnreg.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    // Give unreg a tick to reach the lock before releasing reg
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    releaseAfterMerge();
+
+    const [regExit, unregExit] = await Promise.all([regPromise, unregPromise]);
+    assert.equal(regExit, 0, ioReg.stderr.join(""));
+    assert.equal(unregExit, 0, ioUnreg.stderr.join(""));
+
+    // Since register acquired the lock first, unregister ran strictly after register
+    // completed deploy — neither skill, stamp, nor agentRules may remain split-brain.
+    await assert.rejects(fs.stat(path.join(home, ".codex", "skills", "scoutline", "SKILL.md")));
+    assert.equal(await readAgentRegistrationStamp(configRoot), undefined);
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.equal(cfg.config.agentRules, undefined);
+    assert.equal(cfg.config.judge?.openrouter?.transmitConsent, true);
+  });
+
+  it("serializes production init --unregister config clear with competing config writers and preserves injected store doubles", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-unreg-conc-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    await writeConfig(
+      {
+        version: 1,
+        fallbackEnabled: true,
+        journal: true,
+        providers: {},
+        agentRules: { codex: true },
+      },
+      { filePath: configPath },
+    );
+    await fs.mkdir(path.join(home, ".codex"), { recursive: true });
+
+    const env = { HOME: home, USERPROFILE: home, SCOUTLINE_CONFIG_DIR: configRoot };
+    const [resUnreg, resConfig] = await Promise.all([
+      runProcess(["init", "--unregister"], { configDir: configRoot, env }),
+      runProcess(["config", "set", "journal", "false"], { configDir: configRoot, env }),
+    ]);
+
+    assert.equal(resUnreg.code, 0, resUnreg.stderr);
+    assert.equal(resConfig.code, 0, resConfig.stderr);
+
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.equal(cfg.config.agentRules, undefined);
+    assert.equal(cfg.config.journal, false);
+
+    // Also verify injected minimal { inspect, write } store (no clearAgentRules) still works
+    let customWrites = 0;
+    let stored = {
+      version: 1,
+      fallbackEnabled: true,
+      providers: {},
+      agentRules: { claude: true },
+    };
+    const ioCustom = makeInvocation({ stdinIsTTY: false });
+    const customExit = await main(["init", "--unregister"], {
+      invocation: ioCustom.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+      initConfigStore: {
+        async inspect() {
+          return { status: "valid", config: stored, filePath: configPath, warnings: [] };
+        },
+        async write(next) {
+          customWrites += 1;
+          stored = next;
+        },
+      },
+    });
+    assert.equal(customExit, 0, ioCustom.stderr.join(""));
+    assert.equal(customWrites, 1);
+    assert.equal(stored.agentRules, undefined);
   });
 
   it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {

@@ -141,14 +141,39 @@ async function writePointer(home: string, id: string, version: string): Promise<
   }
 }
 
-async function withAgentRegistrationLock<T>(
+export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
 ): Promise<T> {
+  await fs.mkdir(configRoot, { recursive: true });
   return withAsyncFileLock(configRoot, "agent-registration", fn, {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,
     timeoutLabel: "Agent registration",
+  });
+}
+
+export async function registerAgentToolsUnlocked(options: {
+  home: string;
+  configRoot: string;
+  tools: readonly string[];
+  version: string;
+}): Promise<void> {
+  const { home, configRoot, tools, version } = options;
+  for (const id of tools) {
+    await writeDedicatedRules(home, id);
+    await writePointer(home, id, version);
+  }
+  await deploySkills({ home, tools });
+  // Union with the existing stamp (D5 refresh iterates stamp.tools): a
+  // later wizard visit registering a NEW tool must never erase previously
+  // registered tools from the stamp.
+  const priorStamp = await readAgentRegistrationStamp(configRoot);
+  const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
+  await writeStamp(configRoot, {
+    version,
+    tools: stampTools,
+    ruleTextHash: computeRuleTextHash(),
   });
 }
 
@@ -158,25 +183,7 @@ export async function registerAgentTools(options: {
   tools: readonly string[];
   version: string;
 }): Promise<void> {
-  const { home, configRoot, tools, version } = options;
-  await fs.mkdir(configRoot, { recursive: true });
-  await withAgentRegistrationLock(configRoot, async () => {
-    for (const id of tools) {
-      await writeDedicatedRules(home, id);
-      await writePointer(home, id, version);
-    }
-    await deploySkills({ home, tools });
-    // Union with the existing stamp (D5 refresh iterates stamp.tools): a
-    // later wizard visit registering a NEW tool must never erase previously
-    // registered tools from the stamp.
-    const priorStamp = await readAgentRegistrationStamp(configRoot);
-    const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
-    await writeStamp(configRoot, {
-      version,
-      tools: stampTools,
-      ruleTextHash: computeRuleTextHash(),
-    });
-  });
+  await withAgentRegistrationLock(options.configRoot, () => registerAgentToolsUnlocked(options));
 }
 
 /**
@@ -309,6 +316,7 @@ export async function unregisterAgentTools(options: {
   home: string;
   configRoot: string;
   configFilePath: string;
+  clearAgentRules?: () => Promise<void>;
   inspectConfig?: (o: { filePath: string }) => Promise<{
     status: "absent" | "valid" | "corrupt";
     config?: import("../config-store.js").ScoutlineConfig;
@@ -360,7 +368,9 @@ export async function unregisterAgentTools(options: {
 
     // agentRules cleared through the store; a corrupt/absent config is a
     // no-op (nothing to clear, nothing minted — the safe re-run).
-    if (options.inspectConfig === undefined && options.writeConfig === undefined) {
+    if (options.clearAgentRules !== undefined) {
+      await options.clearAgentRules();
+    } else if (options.inspectConfig === undefined && options.writeConfig === undefined) {
       await clearConfigAgentRules({ filePath: options.configFilePath });
     } else {
       const inspection = await inspect({ filePath: options.configFilePath });

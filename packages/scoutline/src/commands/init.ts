@@ -64,6 +64,7 @@ import {
   writeConfig,
   mergeConfigAgentRules,
   restoreConfigAgentRules,
+  clearConfigAgentRules,
 } from "../lib/config-store.js";
 import type { DiagnosticOptions, DiagnosticsCapability } from "../capabilities/diagnostics.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
@@ -78,7 +79,11 @@ import {
 } from "../lib/judge-config.js";
 import { CLI_VERSION } from "../lib/artifacts.js";
 import { AGENT_TOOLS } from "../lib/agent-registration/registry.js";
-import { registerAgentTools } from "../lib/agent-registration/deploy.js";
+import {
+  registerAgentTools,
+  registerAgentToolsUnlocked,
+  withAgentRegistrationLock,
+} from "../lib/agent-registration/deploy.js";
 
 /** Agent-registration home/config roots (injectable for hermetic tests). */
 export interface AgentRegistrationRoots {
@@ -493,6 +498,7 @@ export interface InitConfigStore {
     previous: Readonly<Record<string, boolean | undefined>>,
     options?: WriteConfigOptions,
   ): Promise<void>;
+  clearAgentRules?(options?: WriteConfigOptions): Promise<void>;
 }
 
 /**
@@ -526,6 +532,12 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
         ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
         : options;
       await restoreConfigAgentRules(tools, previous, merged);
+    },
+    async clearAgentRules(writeOptions) {
+      const merged = writeOptions
+        ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
+        : options;
+      await clearConfigAgentRules(merged);
     },
   };
 }
@@ -2450,61 +2462,61 @@ export async function runNonInteractiveAgentRegistration(options: {
   writeStderr: (value: string) => void;
 }): Promise<number> {
   const { tools, roots, configStore, writeStdout, writeStderr } = options;
-  const inspection = await configStore.inspect();
-  if (inspection.status === "corrupt") {
-    writeStderr(
-      `scoutline: config.json is corrupt (${inspection.error instanceof Error ? inspection.error.message : String(inspection.error)}) — refusing to overwrite during --register. ` +
-        `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
-    );
-    return 1;
-  }
+  return withAgentRegistrationLock(roots.configRoot, async () => {
+    const inspection = await configStore.inspect();
+    if (inspection.status === "corrupt") {
+      writeStderr(
+        `scoutline: config.json is corrupt (${inspection.error instanceof Error ? inspection.error.message : String(inspection.error)}) — refusing to overwrite during --register. ` +
+          `Run \`scoutline init\` in a TTY to repair, or fix/remove ${inspection.filePath}.\n`,
+      );
+      return 1;
+    }
 
-  if (configStore.mergeAgentRules) {
-    // Persist agentRules under the serialized config-write lock first so an
-    // unwritable config fails before touching agent homes, and concurrent
-    // registrations/config writers never lose updates. If deploy fails, restore
-    // only the named tools' prior agentRules entries without touching any
-    // user-owned files.
-    const previous = await configStore.mergeAgentRules(tools);
-    try {
-      await registerAgentTools({
+    if (configStore.mergeAgentRules) {
+      // Hold outer agent-registration lock across config merge + deploy +
+      // rollback (with inner config-write lock inside merge/restore) so
+      // unregister/refresh/register never interleave between config and disk.
+      const previous = await configStore.mergeAgentRules(tools);
+      try {
+        await registerAgentToolsUnlocked({
+          home: roots.home,
+          configRoot: roots.configRoot,
+          tools,
+          version: CLI_VERSION,
+        });
+      } catch (error) {
+        await configStore.restoreAgentRules?.(tools, previous).catch(() => {});
+        throw error;
+      }
+    } else {
+      await registerAgentToolsUnlocked({
         home: roots.home,
         configRoot: roots.configRoot,
         tools,
         version: CLI_VERSION,
       });
-    } catch (error) {
-      await configStore.restoreAgentRules?.(tools, previous).catch(() => {});
-      throw error;
-    }
-  } else {
-    await registerAgentTools({
-      home: roots.home,
-      configRoot: roots.configRoot,
-      tools,
-      version: CLI_VERSION,
-    });
 
-    const nextChoices: Record<string, boolean> = {};
-    for (const id of tools) {
-      nextChoices[id] = true;
+      const nextChoices: Record<string, boolean> = {};
+      for (const id of tools) {
+        nextChoices[id] = true;
+      }
+      const agentRules = {
+        ...(inspection.status === "valid" ? inspection.config.agentRules : undefined),
+        ...nextChoices,
+      };
+      await configStore.write(
+        {
+          version: 1,
+          fallbackEnabled: true,
+          ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
+          agentRules,
+        },
+        { filePath: inspection.filePath },
+      );
     }
-    const agentRules = {
-      ...(inspection.status === "valid" ? inspection.config.agentRules : undefined),
-      ...nextChoices,
-    };
-    await configStore.write(
-      {
-        version: 1,
-        fallbackEnabled: true,
-        ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
-        agentRules,
-      },
-      { filePath: inspection.filePath },
-    );
-  }
-  writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
-  return 0;
+    writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
+    return 0;
+  });
 }
 
 /**

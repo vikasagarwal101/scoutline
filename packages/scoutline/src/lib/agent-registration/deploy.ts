@@ -136,6 +136,17 @@ async function writePointer(home: string, id: string, version: string): Promise<
   }
 }
 
+async function withAgentRegistrationLock<T>(
+  configRoot: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withAsyncFileLock(configRoot, "agent-registration", fn, {
+    timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+    staleMs: DEFAULT_LOCK_STALE_MS,
+    timeoutLabel: "Agent registration",
+  });
+}
+
 export async function registerAgentTools(options: {
   home: string;
   configRoot: string;
@@ -144,32 +155,23 @@ export async function registerAgentTools(options: {
 }): Promise<void> {
   const { home, configRoot, tools, version } = options;
   await fs.mkdir(configRoot, { recursive: true });
-  await withAsyncFileLock(
-    configRoot,
-    "agent-registration",
-    async () => {
-      for (const id of tools) {
-        await writeDedicatedRules(home, id);
-        await writePointer(home, id, version);
-      }
-      await deploySkills({ home, tools });
-      // Union with the existing stamp (D5 refresh iterates stamp.tools): a
-      // later wizard visit registering a NEW tool must never erase previously
-      // registered tools from the stamp.
-      const priorStamp = await readAgentRegistrationStamp(configRoot);
-      const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
-      await writeStamp(configRoot, {
-        version,
-        tools: stampTools,
-        ruleTextHash: computeRuleTextHash(),
-      });
-    },
-    {
-      timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
-      staleMs: DEFAULT_LOCK_STALE_MS,
-      timeoutLabel: "Agent registration",
-    },
-  );
+  await withAgentRegistrationLock(configRoot, async () => {
+    for (const id of tools) {
+      await writeDedicatedRules(home, id);
+      await writePointer(home, id, version);
+    }
+    await deploySkills({ home, tools });
+    // Union with the existing stamp (D5 refresh iterates stamp.tools): a
+    // later wizard visit registering a NEW tool must never erase previously
+    // registered tools from the stamp.
+    const priorStamp = await readAgentRegistrationStamp(configRoot);
+    const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
+    await writeStamp(configRoot, {
+      version,
+      tools: stampTools,
+      ruleTextHash: computeRuleTextHash(),
+    });
+  });
 }
 
 /**
@@ -216,61 +218,72 @@ export async function checkAgentRegistration(options: {
   writeStderr: (value: string) => void;
 }): Promise<{ refreshed: boolean }> {
   const { home, configRoot, version, writeStderr } = options;
-  const stamp = await readAgentRegistrationStamp(configRoot);
-  if (stamp === undefined) return { refreshed: false };
+  const precheckStamp = await readAgentRegistrationStamp(configRoot);
+  if (precheckStamp === undefined) return { refreshed: false };
 
-  const agentRules = options.agentRules ?? (await loadPersistedAgentRules(configRoot));
+  const precheckTools = Array.isArray(precheckStamp.tools) ? precheckStamp.tools : [];
+  const precheckVersionDrifted = precheckStamp.version !== version;
+  const precheckTextDrifted =
+    precheckTools.length > 0 && precheckStamp.ruleTextHash !== computeRuleTextHash();
+  if (!precheckVersionDrifted && !precheckTextDrifted) return { refreshed: false };
 
-  const tools = Array.isArray(stamp.tools) ? stamp.tools : [];
-  const versionDrifted = stamp.version !== version;
-  const textDrifted = tools.length > 0 && stamp.ruleTextHash !== computeRuleTextHash();
-  if (!versionDrifted && !textDrifted) return { refreshed: false };
+  return withAgentRegistrationLock(configRoot, async () => {
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    if (stamp === undefined) return { refreshed: false };
 
-  let refreshed = false;
-  let failed = false;
-  let attempted = 0;
-  let failures = 0;
-  for (const id of tools) {
-    if (agentRules?.[id] === false) continue;
-    attempted += 1;
-    try {
-      await deploySkills({ home, tools: [id] });
-      if (textDrifted) {
-        await writeDedicatedRules(home, id);
-        await writePointer(home, id, version);
+    const agentRules = options.agentRules ?? (await loadPersistedAgentRules(configRoot));
+
+    const tools = Array.isArray(stamp.tools) ? stamp.tools : [];
+    const versionDrifted = stamp.version !== version;
+    const textDrifted = tools.length > 0 && stamp.ruleTextHash !== computeRuleTextHash();
+    if (!versionDrifted && !textDrifted) return { refreshed: false };
+
+    let refreshed = false;
+    let failed = false;
+    let attempted = 0;
+    let failures = 0;
+    for (const id of tools) {
+      if (agentRules?.[id] === false) continue;
+      attempted += 1;
+      try {
+        await deploySkills({ home, tools: [id] });
+        if (textDrifted) {
+          await writeDedicatedRules(home, id);
+          await writePointer(home, id, version);
+        }
+        refreshed = true;
+      } catch (error) {
+        failed = true;
+        failures += 1;
+        writeStderr(
+          `scoutline: agent registration refresh failed for ${id} — ${error instanceof Error ? error.message : String(error)} (command continues)`,
+        );
       }
-      refreshed = true;
-    } catch (error) {
-      failed = true;
-      failures += 1;
+    }
+    // Total failure must not read as partial (#130): N per-tool notices alone
+    // are indistinguishable from "some tools failed, others refreshed" — one
+    // summary line names the all-fail case. Opted-out tools are not attempts,
+    // so a fully opted-out stamp stays quiet. The wording must not promise
+    // "unchanged": deploySkills rm's the existing skill dir before the copy,
+    // and rule/pointer writes can fail after earlier writes, so a failed
+    // refresh may leave registrations partially modified or deleted.
+    if (attempted > 0 && failures === attempted) {
       writeStderr(
-        `scoutline: agent registration refresh failed for ${id} — ${error instanceof Error ? error.message : String(error)} (command continues)`,
+        `scoutline: agent registration refresh failed for all ${attempted} registered tool${attempted === 1 ? "" : "s"} — registration may be partially modified or deleted; next run retries (command continues)`,
       );
     }
-  }
-  // Total failure must not read as partial (#130): N per-tool notices alone
-  // are indistinguishable from "some tools failed, others refreshed" — one
-  // summary line names the all-fail case. Opted-out tools are not attempts,
-  // so a fully opted-out stamp stays quiet. The wording must not promise
-  // "unchanged": deploySkills rm's the existing skill dir before the copy,
-  // and rule/pointer writes can fail after earlier writes, so a failed
-  // refresh may leave registrations partially modified or deleted.
-  if (attempted > 0 && failures === attempted) {
-    writeStderr(
-      `scoutline: agent registration refresh failed for all ${attempted} registered tool${attempted === 1 ? "" : "s"} — registration may be partially modified or deleted; next run retries (command continues)`,
-    );
-  }
-  // A partial failure must not stamp every tool fresh (issue #122): leave the
-  // stamp drifted so the next run retries the tool that failed. The return
-  // value still reports `refreshed` for the tools that did refresh.
-  if (refreshed && !failed) {
-    await writeStamp(configRoot, {
-      version,
-      tools,
-      ruleTextHash: computeRuleTextHash(),
-    });
-  }
-  return { refreshed };
+    // A partial failure must not stamp every tool fresh (issue #122): leave the
+    // stamp drifted so the next run retries the tool that failed. The return
+    // value still reports `refreshed` for the tools that did refresh.
+    if (refreshed && !failed) {
+      await writeStamp(configRoot, {
+        version,
+        tools,
+        ruleTextHash: computeRuleTextHash(),
+      });
+    }
+    return { refreshed };
+  });
 }
 
 /**
@@ -304,45 +317,56 @@ export async function unregisterAgentTools(options: {
   const inspect = options.inspectConfig ?? inspectConfig;
   const write = options.writeConfig ?? writeConfig;
 
-  for (const row of AGENT_TOOLS) {
-    const rulesFile = row.rulesFile?.(home);
-    if (rulesFile !== undefined) {
-      await fs.rm(rulesFile, { force: true });
-      await fs.rm(backupPathFor(rulesFile), { force: true });
-    }
-    const dest = skillDest(home, row.id);
-    if (dest !== undefined) {
-      await fs.rm(dest, { recursive: true, force: true });
-    }
-    const pointer = row.pointer?.target?.(home);
-    if (pointer !== undefined) {
-      if (row.pointer?.kind === "jsonArray") {
-        await jsonArrayRemove({
-          filePath: pointer,
-          element: `${dest ?? ""}/SKILL.md`,
-        });
-      } else if (row.pointer?.kind === "line") {
-        // Strip only OUR region: the marker pair's inner text must be our
-        // pointer line (a user-authored pair is foreign content, kept).
-        const line = LINE_POINTERS[row.id];
-        await stripManagedRegion(pointer, line ?? RULE_TEXT);
-      } else {
-        await stripManagedRegion(pointer, RULE_TEXT);
+  const configRootExists = await fs
+    .stat(configRoot)
+    .then((stat) => stat.isDirectory())
+    .catch(() => false);
+  const runUnregister = async () => {
+    for (const row of AGENT_TOOLS) {
+      const rulesFile = row.rulesFile?.(home);
+      if (rulesFile !== undefined) {
+        await fs.rm(rulesFile, { force: true });
+        await fs.rm(backupPathFor(rulesFile), { force: true });
       }
-      await fs.rm(backupPathFor(pointer), { force: true });
+      const dest = skillDest(home, row.id);
+      if (dest !== undefined) {
+        await fs.rm(dest, { recursive: true, force: true });
+      }
+      const pointer = row.pointer?.target?.(home);
+      if (pointer !== undefined) {
+        if (row.pointer?.kind === "jsonArray") {
+          await jsonArrayRemove({
+            filePath: pointer,
+            element: `${dest ?? ""}/SKILL.md`,
+          });
+        } else if (row.pointer?.kind === "line") {
+          // Strip only OUR region: the marker pair's inner text must be our
+          // pointer line (a user-authored pair is foreign content, kept).
+          const line = LINE_POINTERS[row.id];
+          await stripManagedRegion(pointer, line ?? RULE_TEXT);
+        } else {
+          await stripManagedRegion(pointer, RULE_TEXT);
+        }
+        await fs.rm(backupPathFor(pointer), { force: true });
+      }
     }
-  }
 
-  await fs.rm(path.join(configRoot, STAMP_NAME), { force: true });
+    await fs.rm(path.join(configRoot, STAMP_NAME), { force: true });
 
-  // agentRules cleared through the store; a corrupt/absent config is a
-  // no-op (nothing to clear, nothing minted — the safe re-run).
-  const inspection = await inspect({ filePath: options.configFilePath });
-  if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
-    const { agentRules: _cleared, ...rest } = inspection.config;
-    void _cleared;
-    await write(rest as import("../config-store.js").ScoutlineConfig, {
-      filePath: options.configFilePath,
-    });
+    // agentRules cleared through the store; a corrupt/absent config is a
+    // no-op (nothing to clear, nothing minted — the safe re-run).
+    const inspection = await inspect({ filePath: options.configFilePath });
+    if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
+      const { agentRules: _cleared, ...rest } = inspection.config;
+      void _cleared;
+      await write(rest as import("../config-store.js").ScoutlineConfig, {
+        filePath: options.configFilePath,
+      });
+    }
+  };
+  if (configRootExists) {
+    await withAgentRegistrationLock(configRoot, runUnregister);
+  } else {
+    await runUnregister();
   }
 }

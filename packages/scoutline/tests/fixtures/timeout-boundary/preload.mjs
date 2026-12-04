@@ -18,6 +18,28 @@ globalThis.fetch = async (url, init = {}) => {
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     return Response.json({ results: [{ url: 'https://example.test', raw_content: 'Hello' }] });
   }
+  if (u === 'https://api.firecrawl.dev/v2/crawl/active') {
+    return Response.json({ success: true, crawls: [] });
+  }
+  if (u === 'https://api.firecrawl.dev/v2/crawl') {
+    await delay(55);
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    return Response.json({ success: true, id: 'fc-crawl-1', url: 'https://api.firecrawl.dev/v2/crawl/fc-crawl-1' });
+  }
+  if (u === 'https://api.firecrawl.dev/v2/crawl/fc-crawl-1') {
+    return Response.json({
+      success: true,
+      status: 'completed',
+      total: 1,
+      completed: 1,
+      data: [{ markdown: 'Hello', metadata: { sourceURL: 'https://example.test', statusCode: 200 } }],
+    });
+  }
+  if (u === 'https://api.spider.cloud/crawl') {
+    await delay(55);
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    return Response.json([{ url: 'https://example.test', content: 'Hello', status: 200 }]);
+  }
   if (u === 'https://api.parallel.ai/v1/extract') {
     await delay(55);
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');

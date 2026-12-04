@@ -2691,6 +2691,38 @@ function parseMapCrawlInteger(
   return value;
 }
 
+/**
+ * Validate every `--timeout` occurrence at the shared `crawl` CLI boundary
+ * (#526) before provider resolution or dispatch. Rejects missing values and
+ * malformed tokens (e.g. `150xyz`, `30s`, `1e3`, `12.5.6`) while preserving
+ * omitted/`--no-timeout` behavior, valid integers (so per-provider range and
+ * unsupported-option checks still run), and integer truncation for
+ * syntactically valid decimal fractions (e.g. `12.5` -> `12`).
+ */
+function parseCrawlTimeout(args: string[]): number | undefined {
+  const values = collectLongFlagValues(args, "timeout");
+  let last: number | undefined;
+  for (const raw of values) {
+    if (typeof raw !== "string" || !/^\d+(?:\.\d+)?$/.test(raw)) {
+      throw new ValidationError(
+        typeof raw === "string"
+          ? `Invalid --timeout value "${raw}".`
+          : "Missing --timeout value.",
+        "Pass a non-negative number of seconds (fractional values are truncated to whole seconds).",
+      );
+    }
+    const parsed = parseInt(raw, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new ValidationError(
+        `Invalid --timeout value "${raw}".`,
+        "Pass a safe integer number of seconds.",
+      );
+    }
+    last = parsed;
+  }
+  return last;
+}
+
 async function handleCrawl(
   args: string[],
   outputMode: OutputMode,
@@ -2720,6 +2752,7 @@ async function handleCrawl(
   const depth = parseMapCrawlInteger(flags.depth, "--depth");
   const breadth = parseMapCrawlInteger(flags.breadth, "--breadth");
   const limit = parseMapCrawlInteger(flags.limit, "--limit");
+  const timeout = parseCrawlTimeout(args);
 
   // Resolve the effective Provider (DESIGN.md §6, FR-001–FR-005):
   // explicit --provider > SCOUTLINE_PROVIDER > quota-ranked pick.
@@ -2797,7 +2830,7 @@ async function handleCrawl(
               instructions: flags.instructions as string | undefined,
               format: flags.format as "markdown" | "text" | undefined,
               contentSize: flags["content-size"] as "medium" | "high" | undefined,
-              timeout: flags.timeout ? parseInt(flags.timeout as string, 10) : undefined,
+              timeout,
               noCache: flags["no-cache"] === true,
             },
             {

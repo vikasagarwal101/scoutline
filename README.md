@@ -668,6 +668,7 @@ scoutline --provider tavily read https://example.com/
 scoutline crawl https://docs.example.com --depth 2 --breadth 10 --limit 20
 scoutline crawl https://example.com --select-paths "/api/.*,/guide/.*" --exclude-paths "/blog/.*"
 scoutline crawl https://docs.example.com --instructions "API reference pages only"
+scoutline --provider tavily crawl https://docs.example.com --timeout 60  # shared CLI validates whole --timeout token (10-150s on Tavily; fractional values truncate to whole seconds)
 
 # Map
 scoutline map https://docs.example.com --depth 2 --breadth 10

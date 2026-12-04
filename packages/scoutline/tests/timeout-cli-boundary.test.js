@@ -16,7 +16,9 @@ async function run(command, timeoutArgs, selectedProvider) {
     const env = { PATH: process.env.PATH, HOME: join(root, 'home'), TMPDIR: root,
       SCOUTLINE_CONFIG_DIR: join(root, 'config'), SCOUTLINE_CACHE_DIR: join(root, 'cache'),
       SCOUTLINE_ARTIFACTS_DIR: join(root, 'artifacts'), JINA_API_KEY: 'synthetic',
-      PARALLEL_API_KEY: 'synthetic', TAVILY_API_KEY: 'synthetic', LEDGER: ledger };
+      PARALLEL_API_KEY: 'synthetic', TAVILY_API_KEY: 'synthetic',
+      FIRECRAWL_API_KEY: 'fc-synthetic', FIRECRAWL_CRAWL_POLL_INTERVAL_MS: '1',
+      SPIDER_API_KEY: 'synthetic', LEDGER: ledger };
     const provider = selectedProvider ?? (command === 'read' ? 'jina' : 'parallel');
     const operand = command === 'read' || command === 'crawl' ? 'https://example.test' : 'synthetic query';
     // crawl records no history entry, so it rejects --no-journal.
@@ -64,9 +66,9 @@ test('Jina buffered timer survives both sides of Node limit and retains wire cap
 });
 
 test('explicit command help takes precedence over a malformed timeout', async () => {
-  for (const command of ['read', 'research']) {
+  for (const command of ['read', 'research', 'crawl']) {
     for (const args of [['--help', '--timeout', 'nope'], ['--help', '--timeout']]) {
-      const result = await run(command, args);
+      const result = await run(command, args, command === 'crawl' ? 'tavily' : undefined);
       assert.equal(result.code ?? 0, 0, result.stderr);
       assert.match(result.stdout, /--timeout/);
       assert.equal(result.rows.length, 0);
@@ -100,29 +102,99 @@ test('Tavily buffered reader timer stays representable at the synthetic Node tim
 // Tavily documents the crawl `timeout` body field as 10-150 seconds (#519).
 // 2147478 and 2147479 bracket the Node timer boundary of the buffered local
 // deadline; both are outside the wire contract.
+const crawlProviders = [
+  { provider: 'tavily', crawlUrl: 'https://api.tavily.com/crawl', usageUrl: 'https://api.tavily.com/usage' },
+  { provider: 'firecrawl', crawlUrl: 'https://api.firecrawl.dev/v2/crawl', usageUrl: 'https://api.firecrawl.dev/v2/team/credit-usage' },
+  { provider: 'spider', crawlUrl: 'https://api.spider.cloud/crawl', usageUrl: 'https://api.spider.cloud/data/credits' },
+];
 const crawlUrl = 'https://api.tavily.com/crawl';
 const usageUrl = 'https://api.tavily.com/usage';
 const requestsTo = (result, url) => result.rows.filter(row => row.url === url);
 
-test('crawl rejects a timeout outside the Tavily wire range before the crawl POST', async () => {
-  for (const seconds of ['9', '151', '2147478', '2147479', 'nope']) {
-    const result = await run('crawl', ['--timeout', seconds], 'tavily');
-    assert.ok(result.code > 0, seconds);
-    assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/, seconds);
-    // The after-command quota lookup shares the ledger; it is not the operation.
-    assert.equal(requestsTo(result, crawlUrl).length, 0, seconds);
-    assert.equal(requestsTo(result, usageUrl).length, 1, seconds);
+test('crawl rejects malformed --timeout tokens at the shared CLI boundary before dispatch across providers', async () => {
+  const malformedCases = [
+    ['--timeout', '150xyz'],
+    ['--timeout=150xyz'],
+    ['--timeout', '30xyz'],
+    ['--timeout=30xyz'],
+    ['--timeout', '30s'],
+    ['--timeout=1e3'],
+    ['--timeout', '12.5.6'],
+    ['--timeout', '12.'],
+    ['--timeout', '.5'],
+    ['--timeout', '+10'],
+    ['--timeout', '-5'],
+    ['--timeout=-5'],
+    ['--timeout'],
+    ['--timeout='],
+    ['--timeout', '--no-cache'],
+    ['--timeout', '150xyz', '--timeout', '60'],
+    ['--timeout', '9007199254740992'],
+  ];
+  for (const { provider, crawlUrl: opUrl, usageUrl: quotaUrl } of crawlProviders) {
+    for (const args of malformedCases) {
+      const result = await run('crawl', args, provider);
+      assert.ok(result.code > 0, `${provider} ${JSON.stringify(args)}`);
+      assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/, `${provider} ${JSON.stringify(args)}`);
+      assert.match(result.stderr + result.stdout, /--timeout/, `${provider} ${JSON.stringify(args)}`);
+      // Quota housekeeping shares the ledger; it is not the crawl operation.
+      assert.equal(requestsTo(result, opUrl).length, 0, `${provider} ${JSON.stringify(args)}`);
+      assert.equal(requestsTo(result, quotaUrl).length, 1, `${provider} ${JSON.stringify(args)}`);
+    }
   }
 });
 
-test('crawl keeps omitted and supported timeouts on the wire, apart from quota housekeeping', async () => {
-  for (const [args, timeout] of [[[], undefined], [['--timeout', '10'], 10], [['--timeout', '150'], 150]]) {
+test('crawl rejects a valid integer timeout outside the Tavily wire range before the crawl POST', async () => {
+  for (const args of [
+    ['--timeout', '0'],
+    ['--timeout', '9'],
+    ['--timeout=9'],
+    ['--timeout', '151'],
+    ['--timeout', '2147478'],
+    ['--timeout', '2147479'],
+  ]) {
     const result = await run('crawl', args, 'tavily');
-    assert.equal(result.code ?? 0, 0, result.stderr);
+    assert.ok(result.code > 0, JSON.stringify(args));
+    assert.match(result.stderr + result.stdout, /VALIDATION_ERROR/, JSON.stringify(args));
+    assert.match(result.stderr + result.stdout, /10 and 150 seconds for Tavily crawl/, JSON.stringify(args));
+    assert.equal(requestsTo(result, crawlUrl).length, 0, JSON.stringify(args));
+    assert.equal(requestsTo(result, usageUrl).length, 1, JSON.stringify(args));
+  }
+});
+
+test('crawl keeps omitted, valid integer, and truncated decimal-fraction timeouts on Tavily, apart from quota housekeeping', async () => {
+  for (const [args, timeout] of [
+    [[], undefined],
+    [['--no-timeout'], undefined],
+    [['--timeout', '10'], 10],
+    [['--timeout=60'], 60],
+    [['--timeout', '150'], 150],
+    [['--timeout', '12.5'], 12],
+    [['--timeout=12.5'], 12],
+  ]) {
+    const result = await run('crawl', args, 'tavily');
+    assert.equal(result.code ?? 0, 0, `${JSON.stringify(args)}: ${result.stderr}`);
     const operation = requestsTo(result, crawlUrl);
-    assert.equal(operation.length, 1);
+    assert.equal(operation.length, 1, JSON.stringify(args));
     assert.equal(operation[0].method, 'POST');
-    assert.equal(JSON.parse(operation[0].body).timeout, timeout);
-    assert.equal(requestsTo(result, usageUrl).length, 1);
+    assert.equal(JSON.parse(operation[0].body).timeout, timeout, JSON.stringify(args));
+    assert.equal(requestsTo(result, usageUrl).length, 1, JSON.stringify(args));
+  }
+});
+
+test('crawl preserves omitted and valid-operand UNSUPPORTED_OPTION controls on Firecrawl and Spider', async () => {
+  for (const { provider, crawlUrl: opUrl, usageUrl: quotaUrl } of crawlProviders.slice(1)) {
+    const omitted = await run('crawl', [], provider);
+    assert.equal(omitted.code ?? 0, 0, `${provider} omitted: ${omitted.stderr}`);
+    assert.equal(requestsTo(omitted, opUrl).length, 1, `${provider} omitted`);
+    assert.equal(requestsTo(omitted, quotaUrl).length, 1, `${provider} omitted quota`);
+
+    for (const args of [['--timeout', '60'], ['--timeout=60']]) {
+      const rejected = await run('crawl', args, provider);
+      assert.ok(rejected.code > 0, `${provider} ${JSON.stringify(args)}`);
+      assert.match(rejected.stderr + rejected.stdout, /UNSUPPORTED_OPTION/, `${provider} ${JSON.stringify(args)}`);
+      assert.equal(requestsTo(rejected, opUrl).length, 0, `${provider} ${JSON.stringify(args)}`);
+      assert.equal(requestsTo(rejected, quotaUrl).length, 1, `${provider} ${JSON.stringify(args)} quota`);
+    }
   }
 });

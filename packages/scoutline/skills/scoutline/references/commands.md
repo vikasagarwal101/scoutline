@@ -120,7 +120,7 @@ manifest.json | scoutline batch -`, `--dry-run`, `--concurrency 1..8` default 4,
 - `scoutline tool <name> [--no-vision]`
 - `scoutline call <tool> [--json <json> | --file <path> | --stdin] [--dry-run] [--no-vision]`
 - `scoutline code run <file.js|file.ts>` / `code eval "<js>"` / `code interfaces`: executes in QuickJS. `.ts` supports erasable TypeScript syntax only (no `tsconfig`, runtime enums, JSX, or imports). Guest names normalize dotted/punctuated tool names (`scoutline_zai.<server>_<tool>`); name collisions fail fast with `VALIDATION_ERROR`. Tool errors throw `MCP tool call failed` without provider diagnostic leakage or retries. Execution/syntax/deadline errors report `CODE_EXECUTION_ERROR` (exit 1; `--logs` may truncate without marker). Draft-07 tuple `minItems`/`maxItems` and `additionalItems` guide interfaces but are not runtime validation.
-- Z.AI MCP env tuning: `ZAI_MCP_VISION_RETRY_COUNT` (default `2`), `ZAI_MCP_RETRY_COUNT` (default `1`), `Z_AI_TIMEOUT` (ms, default `300000`).
+- Z.AI MCP env tuning: `ZAI_MCP_VISION_RETRY_COUNT` (default `2`), `ZAI_MCP_RETRY_COUNT` (default `1`), `Z_AI_TIMEOUT` (ms, default `30000`), and `Z_AI_VISION_MCP` (default enabled; `0`/`false` disables the vision MCP server for faster non-vision startup — `--no-vision` is the per-run equivalent on `tools`/`tool`/`call`, and explicit `--vision` overrides it on non-TypeScript `tools`, `tool`, and `call`; see [Vision MCP configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#vision-mcp)).
 
 ## Output, Quota, Doctor, Cache & Usage Ledger
 

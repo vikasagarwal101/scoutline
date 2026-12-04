@@ -42,6 +42,7 @@ import {
   type OwnedInterruption,
   physicalAttemptCeiling,
   selectRequirementsJudge,
+  hasUnresolvedWithoutJudge,
   withRequirementsRuntime,
   type ComposedLeanRuntime,
   type InvestigateRequirementsDeps,
@@ -461,16 +462,23 @@ export async function handleInvestigateWorkflow(
         for (const field of prepared.compiled.fields) assertWorkflowId(field.id, basis);
         let measurement: ReturnType<typeof workflowMeasurement> | undefined;
         let evidence: ReturnType<typeof deliverEvidenceRows> = [];
+        let judgeBlocked = false;
         const report = await runPreparedFactMonitorTick(stateRoot, prepared, runtime.unified, tickOptions, (outcome) => {
           const records = outcome.kind === "result" ? outcome.result.evidence : [];
           for (const record of records) assertWorkflowId(record.evidenceId, basis);
           measurement = workflowMeasurement(runtime, records);
           evidence = deliverEvidenceRows(records, basis);
+          judgeBlocked = runtime.judgeTransmissionDisabled && outcome.kind === "result" &&
+            hasUnresolvedWithoutJudge(outcome.result.requirements, id =>
+              prepared.compiled.fields.some(field => field.id === id && field.schema.mode === "classification"),
+            );
         });
-        return projectWorkflowResult(
+        const projected = projectWorkflowResult(
           "fact-monitor-tick", { report, evidence, measurement }, basis,
           report.rejection === "late_commit" ? 2 : report.engine.status === "complete" ? 0 : 1,
         );
+        if (judgeBlocked && report.committed && !owned.interrupted()) deps.onJudgeDisabled?.();
+        return projected;
       } catch (error) {
         if (error instanceof FactMonitorCancelledError) {
           return projectWorkflowResult("fact-monitor-tick", { monitorId, cancelled: true }, basis, 130);
@@ -513,6 +521,7 @@ export async function handleInvestigateWorkflow(
       settleExtractionInterrupt(owned);
 
       let authorizedJudge: NonNullable<Parameters<typeof investigateReleaseManifest>[1]>["authorizedRuntimeJudge"];
+      let judgeTransmissionDisabled: boolean;
       let composed: ComposedLeanRuntime | undefined;
       let judgeReservations = 0;
       let reservationsRefused = 0;
@@ -542,6 +551,7 @@ export async function handleInvestigateWorkflow(
         };
         composed = await composeLeanRuntime(deps, host, extractionOwned);
         authorizedJudge = composed.unified.candidateJudge ?? undefined;
+        judgeTransmissionDisabled = composed.judgeTransmissionDisabled;
       } else {
         const ceiling = physicalAttemptCeiling(host.env);
         const selection = selectRequirementsJudge(host.env ?? {}, () => {
@@ -551,6 +561,7 @@ export async function handleInvestigateWorkflow(
           }
           judgeReservations += 1;
         }, host.judgeSettings);
+        judgeTransmissionDisabled = selection.candidateJudge === null;
         authorizedJudge = countingSeam(
           selection.candidateJudge,
           (count) => {
@@ -608,7 +619,7 @@ export async function handleInvestigateWorkflow(
         measurement = workflowMeasurement(composed, [outcome.record]);
       }
       const interrupted = owned.interrupted() || outcome.cancelled;
-      return projectWorkflowResult(
+      const projected = projectWorkflowResult(
         "manifest-extraction",
         {
           materialClass: outcome.materialClass,
@@ -623,6 +634,11 @@ export async function handleInvestigateWorkflow(
         basis,
         interrupted ? 130 : outcome.result.status === "complete" ? 0 : 1,
       );
+      if (!interrupted && judgeTransmissionDisabled &&
+        hasUnresolvedWithoutJudge(outcome.result.requirements, id =>
+          outcome.parse.fields.some(field => field.fieldId === id && field.status === "proposed"),
+        )) deps.onJudgeDisabled?.();
+      return projected;
     }
 
     if (kind === "audit") {
@@ -714,12 +730,19 @@ export async function handleInvestigateWorkflow(
     for (const record of outcome.engineResult.evidence) assertWorkflowId(record.evidenceId, basis);
     const measurement = workflowMeasurement(composed, outcome.engineResult.evidence);
     const evidence = deliverEvidenceRows(outcome.engineResult.evidence, basis);
-    return projectWorkflowResult(
+    const projected = projectWorkflowResult(
       "conflict-resolution",
       { resolution: outcome.resolution, ...(outcome.cancelled ? { cancelled: true } : {}), evidence, measurement },
       basis,
       outcome.cancelled ? 130 : outcome.resolution?.status === "resolved" ? 0 : 1,
     );
+    // Resolution's license value needs an extractor, which the native
+    // acquisition runtime does not supply. Its other fields are classifications.
+    if (!outcome.cancelled && !owned.interrupted() && composed.judgeTransmissionDisabled &&
+      hasUnresolvedWithoutJudge(outcome.engineResult.requirements, id => id !== "license")) {
+      deps.onJudgeDisabled?.();
+    }
+    return projected;
   } finally {
     owned.release();
   }

@@ -5174,6 +5174,10 @@ export function parseAndValidateSources(raw: unknown): number | undefined {
   return parsed;
 }
 
+function writeJudgeDisabledNotice(invocation: CommandInvocationAdapter): void {
+  invocation.writeStderr("semantic judging disabled; enable with SCOUTLINE_JUDGE_TRANSMIT=1 or run `scoutline init`\n");
+}
+
 async function handleInvestigate(
   args: string[],
   outputMode: OutputMode,
@@ -5283,6 +5287,7 @@ async function handleInvestigate(
     });
     let usedProviderAcquisition = false;
     const workflowDeps: InvestigateRequirementsDeps = {
+      onJudgeDisabled: () => writeJudgeDisabledNotice(deps.invocation),
       onProviderAcquisition: () => { usedProviderAcquisition = true; },
       onResolvedProvider: (provider) => {
         workflowRouting.effective = provider;
@@ -5487,6 +5492,7 @@ async function handleInvestigate(
         ]),
       ];
       const reqDeps: InvestigateRequirementsDeps = {
+        onJudgeDisabled: () => writeJudgeDisabledNotice(deps.invocation),
         onResolvedProvider: (provider) => {
           requirementsRouting.effective = provider;
         },
@@ -8108,6 +8114,7 @@ export async function main(
     try {
       const root = resolvedEnv.SCOUTLINE_INVESTIGATIONS_DIR ?? path.join(resolveConfigRootPure(resolvedEnv,{homedir:os.homedir()}),"investigations");
       return await invokeCommand(invocation,()=>handleInvestigateCaller(callerRequest,root,{
+        onJudgeDisabled: () => writeJudgeDisabledNotice(invocation),
         readFile:p=>readRequirementsFileBounded(p,MAX_REQUIREMENTS_BYTES_HANDLER),readStdin:s=>invocation.readStdin(MAX_REQUIREMENTS_BYTES_HANDLER,s),now:Date.now,
         requirementsRuntime:dependencies.requirementsRuntime,
         registerUserInterrupt: listener => {const abort=()=>listener();callerInterrupt!.signal.addEventListener("abort",abort);if(callerInterrupt!.signal.aborted)listener();return ()=>callerInterrupt!.signal.removeEventListener("abort",abort);},

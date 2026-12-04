@@ -92,8 +92,8 @@
   dispatched, and each interrupt registration is released once. A real input
   error keeps `VALIDATION_ERROR`. The quota-snapshot read is awaited only
   when the caller supplied no snapshot. An interrupt later in the run keeps
-  its existing outcome: caller cancellation before dispatch (with its
-  ownership-release and retained-reference diagnostics), the monitor and
+  its existing outcome: caller cancellation after input, before round dispatch
+  (with its ownership-release and retained-reference diagnostics), the monitor and
   resolution workflows, and the requirements and comparison engine stage are
   unchanged.
 

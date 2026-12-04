@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const bin = fileURLToPath(new URL('../bin/scoutline.js', import.meta.url));
+const contract = JSON.stringify({schemaVersion:1, question:'What version?', scope:{entity:'Example'}, requirements:{version:{question:'Which version?',schema:{type:'string'}}}});
+function run(args, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'scoutline-first-run-'));
+  try {
+    for (const dir of ['home','tmp','cache']) mkdirSync(join(root, dir));
+    const preload = join(root, 'block-network.cjs');
+    const attempts = join(root, 'network-attempts');
+    writeFileSync(preload, `const fs=require('node:fs'); const net=require('node:net'); const hit=()=>{fs.appendFileSync(${JSON.stringify(attempts)},'attempt'); throw Error('network blocked');}; global.fetch=hit; net.Socket.prototype.connect=hit;`);
+    const result = spawnSync(process.execPath, [bin, ...args], { encoding:'utf8', env:{ PATH:process.env.PATH, HOME:join(root,'home'), TMPDIR:join(root,'tmp'), SCOUTLINE_CACHE_DIR:join(root,'cache'), NODE_OPTIONS:`--require=${preload}`, NO_COLOR:'1', ...extra } });
+    assert.equal(existsSync(attempts), false, 'no network dispatch');
+    return result;
+  } finally { rmSync(root,{recursive:true,force:true}); }
+}
+for (const args of [['search','test'], ['investigate','test'], ['investigate','--requirements-json',contract]]) {
+  test(`first-run setup: ${args[0]} ${args[1]}`, () => {
+    const result=run(args);
+    assert.equal(result.status,3, result.stderr);
+    const lines=result.stderr.trim().split('\n');
+    assert.equal(lines.length,1, result.stderr);
+    const error=JSON.parse(lines[0]);
+    assert.equal(error.code,'CONFIGURATION_ERROR');
+    assert.match(error.error,/scoutline init/);
+    assert.match(error.error,/Z_AI_API_KEY/);
+    assert.doesNotMatch(result.stderr,/no-fallback|skipping/);
+  });
+}
+test('doctor preserves matrix and adds one setup hint',()=>{
+  const result=run(['doctor','--no-tools']);
+  assert.equal(result.status,1);
+  assert.ok(JSON.parse(result.stdout).capabilityMatrix.length > 0);
+  assert.equal(result.stderr.trim().split('\n').length,1);
+  assert.match(result.stderr,/scoutline init/);
+});
+test('explicit provider, invalid input and help retain their behavior',()=>{
+  for (const env of [{}, {SCOUTLINE_PROVIDER:'tavily'}]) {
+    const result=run(['search','test',...(env.SCOUTLINE_PROVIDER ? [] : ['--provider','tavily']), '--no-fallback'],env);
+    assert.equal(result.status,3);
+    assert.match(result.stderr,/TAVILY_API_KEY/);
+    assert.doesNotMatch(result.stderr,/scoutline init/);
+  }
+  for(const args of [['search','test','--count','nope'],['investigate','--requirements-json','{bad'],['investigate','--requirements-json',contract,'--depth','2']]) {
+    const result=run(args); assert.equal(result.status,1); assert.equal(JSON.parse(result.stderr).code,'VALIDATION_ERROR');
+  }
+  assert.equal(run(['search','--help']).status,0);
+  assert.equal(run(['investigate','--help']).status,0);
+});
+
+test('configured but incapable supplier does not trigger first-run setup', async () => {
+  const { main } = await import('../dist/index.js');
+  const { hermeticMainDeps } = await import('./helpers/hermetic-main.js');
+  const stderr = [];
+  const descriptor = { id: 'zai', isConfigured: () => true, capabilities: () => new Set(), create: () => { throw Error('must not create'); } };
+  const deps = hermeticMainDeps({ env: {}, providerDescriptors: [descriptor], invocation: { stdoutIsTTY: false, stdinIsTTY: false, environmentOutputMode: 'data', writeStdout: () => {}, writeStderr: s => stderr.push(s), runQuietly: fn => fn(), setExitCode: () => {} } });
+  assert.equal(await main(['search', 'test', '--no-fallback'], deps), 1);
+  assert.equal(JSON.parse(stderr.join('')).code, 'UNSUPPORTED_CAPABILITY');
+  assert.doesNotMatch(stderr.join(''), /scoutline init/);
+});
+
+test('first-run preserves question, verify and context validation', () => {
+  const root=mkdtempSync(join(tmpdir(),'scoutline-first-run-input-'));
+  try {
+    const binary=join(root,'binary'); const large=join(root,'large'); const valid=join(root,'valid');
+    writeFileSync(binary,Buffer.from([0,1,2])); writeFileSync(large,Buffer.alloc(262145,65));
+    writeFileSync(valid,'# Notes\nWhich version?');
+    const nine=Array.from({length:9},(_,i)=>`Claim ${i}.`).join(' ');
+    for (const [args,code] of [
+      [['investigate','   '],'VALIDATION_ERROR'],
+      [['investigate','   ','--verify'],'VALIDATION_ERROR'],
+      [['investigate',nine,'--verify'],'VALIDATION_ERROR'],
+      [['search','test','--context',join(root,'missing')],'FILE_ERROR'],
+      [['investigate','test','--context',join(root,'missing')],'FILE_ERROR'],
+      [['search','test','--context',binary],'FILE_ERROR'],
+      [['investigate','test','--context',large],'VALIDATION_ERROR'],
+    ]) {
+      const result=run(args); assert.equal(result.status,1,result.stderr);
+      assert.equal(JSON.parse(result.stderr).code,code,result.stderr);
+    }
+    for (const command of ['search','investigate']) {
+      const result=run([command,'test','--context',valid]);
+      assert.equal(result.status,3,result.stderr);
+      assert.equal(result.stderr.trim().split('\n').length,1,result.stderr);
+      assert.equal(JSON.parse(result.stderr).code,'CONFIGURATION_ERROR');
+    }
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('keyless non-search readiness does not suppress setup guidance', async () => {
+  const { main } = await import('../dist/index.js');
+  const { hermeticMainDeps } = await import('./helpers/hermetic-main.js');
+  const stderr=[]; const capabilities=[];
+  const descriptor={id:'zai',isConfigured:(_env,capability)=>{capabilities.push(capability);return capability !== 'search';},capabilities:()=>new Set(['reader']),create:()=>{throw Error('must not create');}};
+  const deps=hermeticMainDeps({env:{},providerDescriptors:[descriptor],invocation:{stdoutIsTTY:false,stdinIsTTY:false,environmentOutputMode:'data',writeStdout:()=>{},writeStderr:s=>stderr.push(s),runQuietly:fn=>fn(),setExitCode:()=>{}}});
+  assert.equal(await main(['search','test'],deps),3);
+  assert.equal(JSON.parse(stderr.join('')).code,'CONFIGURATION_ERROR');
+  assert.ok(capabilities.includes('search'));
+});
+
+test('requirements injected runtime and unknown env are not presumed unconfigured', async () => {
+  const { handleInvestigateRequirements } = await import('../dist/commands/investigate-requirements.js');
+  const sentinel=new Error('runtime reached');
+  const descriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set(['search']),create:()=>{throw Error('must not create');}};
+  const source={kind:'inline',value:contract};
+  for (const host of [{providerDescriptors:[descriptor]}, {providerDescriptors:[descriptor],env:{}}]) {
+    await assert.rejects(handleInvestigateRequirements({source},{now:()=>0,requirementsRuntime:()=>{throw sentinel;}},host),error=>error===sentinel);
+  }
+  await assert.rejects(handleInvestigateRequirements({source},{now:()=>0},{providerDescriptors:[descriptor]}), error=>error.code === 'VALIDATION_ERROR');
+  await assert.rejects(handleInvestigateRequirements({source},{now:()=>0},{providerDescriptors:[descriptor],env:{}}), error=>error.code === 'CONFIGURATION_ERROR');
+});
+
+test('unreadable context reports a file error before setup', {skip: process.getuid?.() === 0 ? 'requires an unprivileged user' : false}, () => {
+  const root=mkdtempSync(join(tmpdir(),'scoutline-first-run-permission-'));
+  try {
+    const file=join(root,'unreadable'); writeFileSync(file,'notes'); chmodSync(file,0);
+    const result=run(['search','test','--context',file]);
+    assert.equal(result.status,1,result.stderr);
+    assert.equal(JSON.parse(result.stderr).code,'FILE_ERROR');
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('investigation admission follows one context read', async () => {
+  const { investigate }=await import('../dist/commands/investigate.js');
+  let reads=0; const sentinel=new Error('admission reached');
+  await assert.rejects(investigate('test',{contextFile:'notes'}, {
+    loadContextText:async()=>{reads++; return '# Notes\nWhich version?';},
+    beforeAcquisition:()=>{throw sentinel;},
+  }),error=>error===sentinel);
+  assert.equal(reads,1);
+});

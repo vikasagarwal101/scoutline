@@ -30,8 +30,10 @@ npm test
 | `node scripts/bench-tools.mjs` | Compare tool-discovery performance with cache enabled and disabled. |
 
 Live modes set `SCOUTLINE_LIVE_TESTS=1` in the spawned child and require
-explicit credentials. Offline and smoke modes clear the variable so a stray
-shell setting cannot accidentally trigger network calls.
+explicit credentials. Offline and smoke modes clear the variable to keep
+live Provider tests disabled. The offline suite's
+[tarball installation test](#package-and-publication) can still access the
+configured npm registry when the cache lacks required data.
 
 Batch and vision CLI output-success tests need an owned ext4 fixture. If
 `TMPDIR` is on an unsupported filesystem such as XFS, set
@@ -42,7 +44,7 @@ fixture, the affected success tests report explicit skips.
 
 | Mode | Behavior |
 | --- | --- |
-| Offline | Every test except the smoke and live files. No credentials. |
+| Offline | Every test except the smoke and live files. The tarball install can contact the configured npm registry, which may require npm authentication. |
 | Smoke | Only `cli-smoke.test.js` (executable spawn + CLI parsing). |
 | Live | Both opt-in live files (`mcp-live.test.js`, `provider-live.test.js`). Unconfigured Providers may skip. |
 | Live-release | Only `provider-live.test.js`. Both `Z_AI_API_KEY` and `MINIMAX_API_KEY` required (the runner preflight exits 2 if either is missing); fail-on-skip enforcement is gated on `SCOUTLINE_LIVE_MODE=release`, which `test:live:release` does not set. |
@@ -107,10 +109,18 @@ green offline build fails fast.
 
 `tests/package.test.js` verifies the pack contents, the root export, the
 `mmx-cli@1.0.16` pin, and a generated-tarball install. The install test uses
-`--prefer-offline --ignore-scripts --no-audit --no-fund` so it never contacts
-the npm registry: npm cannot resolve a tarball dependency's tree from cache
-alone (`npm install <tgz> --offline` fails), so `--prefer-offline` serves every
-request from the cache.
+`--prefer-offline --ignore-scripts --no-audit --no-fund`. `--prefer-offline`
+prefers cached data and skips staleness checks. npm can still fetch missing
+data from the configured registry. Even after `npm ci` caches dependency
+tarballs, this install can need missing registry packuments (package metadata)
+to resolve the dependency tree. An `npm install <tgz> --offline` control fails
+with `ENOTCACHED` while the required metadata is missing.
+
+The test uses the caller's npm registry configuration, including `.npmrc` and
+npm environment settings. It removes `npm_config_allow_scripts` from the
+install's child environment. The public registry can serve this metadata
+anonymously. A configured registry may require npm authentication. This lookup
+is independent of Provider credentials and opt-in live Provider tests.
 
 ## MiniMax transport
 

@@ -1,3 +1,4 @@
+import { requireSearchSetup } from "../lib/first-run-setup.js";
 /**
  * Requirements-mode investigate handler (unified-investigation
  * public-command-integration). EXPERIMENTAL surface — the plain
@@ -763,14 +764,27 @@ export async function raceWithInterrupt<T>(work: Promise<T>, owned: OwnedInterru
   }
 }
 
+/**
+ * `settleComposition` (optional, #520): the typed settlement for an
+ * interrupt that cancels the run's PRE-DISPATCH composition — the awaited
+ * quota-snapshot read, the only raced stage of `composeLeanRuntime`, where
+ * nothing is composed or dispatched yet. A lane that supplies it settles the
+ * shared cancellation contract there; every other stage, the listener and
+ * release lifecycle, and callers that omit it (the caller lane, direct
+ * callers) are unchanged — the owned view itself is handed to composition.
+ */
 export async function withRequirementsRuntime<T>(input: unknown, deps: InvestigateRequirementsDeps, host: RuntimeContextHost,
-  execute: (input: unknown, unified: LeanUnifiedDeps, observation: () => CallerPhysicalSnapshot, judgeDescriptor?: JudgeDescriptor, readProvenance?: () => readonly (LeanReadProvenance & { servedAt: number })[]) => Promise<{ result: LeanResult; value: T }>, signal?: AbortSignal): Promise<{ value: T; projected: CommandResult; secrets: string[]; interrupted: boolean }> {
+  execute: (input: unknown, unified: LeanUnifiedDeps, observation: () => CallerPhysicalSnapshot, judgeDescriptor?: JudgeDescriptor, readProvenance?: () => readonly (LeanReadProvenance & { servedAt: number })[]) => Promise<{ result: LeanResult; value: T }>, signal?: AbortSignal,
+  settleComposition?: (owned: OwnedInterruption) => void): Promise<{ value: T; projected: CommandResult; secrets: string[]; interrupted: boolean }> {
   const owned = beginOwnedInterruption(deps);
   const abort = (): void => owned.controller.abort();
   signal?.addEventListener("abort", abort, { once: true }); if (signal?.aborted) abort();
   try {
     let value!: T;
-    const run = await runWithRuntime(input, deps, host, owned, async (contract, unified, observation, judgeDescriptor, readProvenance) => {
+    const run = await runWithRuntime(input, deps, host, settleComposition === undefined ? owned : {
+      ...owned,
+      settle: () => settleComposition(owned),
+    }, async (contract, unified, observation, judgeDescriptor, readProvenance) => {
       const answer = await execute(contract, unified, observation, judgeDescriptor, readProvenance); value = answer.value; return answer.result;
     });
     // Caller adapter returns an inspectable cancelled handoff; ordinary requirements still settle 130 above.
@@ -818,7 +832,31 @@ export async function handleInvestigateRequirements(
     owned.settle();
 
     const runHost = host ?? {};
-    const result = await runWithRuntime(input, deps, runHost, owned);
+    // Only the production runtime has a known descriptor/environment basis.
+    // An omitted environment or an injected runtime cannot establish that
+    // its acquisition suppliers are unconfigured.
+    if (
+      host?.providerDescriptors !== undefined &&
+      host.env !== undefined &&
+      deps.requirementsRuntime === undefined
+    ) {
+      requireSearchSetup(host.env, host.providerDescriptors, host.provider);
+    }
+    // Pre-dispatch composition (the awaited quota-snapshot read, the one
+    // raced stage of composition): the input is accepted and nothing is
+    // composed or dispatched yet, so an interrupt there is the shared
+    // cancellation contract (#520). The view covers composition ONLY; the
+    // engine-stage checkpoint below keeps the owned settlement.
+    const result = await runWithRuntime(input, deps, runHost, {
+      ...owned,
+      settle: () => {
+        if (owned.interrupted()) {
+          throw new CancellationError(
+            "requirements investigation interrupted by user (SIGINT) before anything was dispatched.",
+          );
+        }
+      },
+    });
     owned.settle();
     // Same merged set the dispatcher hands invokeCommand (findings 2/3):
     // the envelope is projected against that one merged list.

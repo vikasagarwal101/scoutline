@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- First-run search and investigation errors now give one actionable provider setup hint; doctor keeps its diagnostic matrix and adds the hint (#472).
 - **Tavily crawl timeout range (#519):** With Tavily, `scoutline crawl --timeout` now exits 1 with `VALIDATION_ERROR` for a value outside the documented 10–150 seconds, before any crawl request. A malformed value such as `--timeout nope` is rejected the same way; it previously sent `"timeout": null` and then failed with `TIMEOUT_ERROR` reporting `NaN` ms. The Tavily crawl transport also keeps its buffered local deadline inside Node's timer range, as the Reader transports do (#441, #443): a value whose deadline overflowed that range, such as `2147479`, previously sent the crawl request and then aborted at once with `TIMEOUT_ERROR`. Omitted and in-range timeouts, including 10 and 150, are unchanged, as are the other crawl suppliers.
 - **Science fan-out saved and compacted attribution (#459):** `scoutline science search` fan-out `--save` artifacts and `--max-chars` full compaction masters now record `{ mode: "fanout", arms }` using the deterministic settled surviving suppliers in D5 arm order regardless of completion order, including one-survivor fan-out runs and `--no-journal` runs, while preserving pinned single-provider save metadata, saved report bodies, and the journal `saveRef` cross-link.
 - **Archive raw replay newline fidelity (#444):** `scoutline archive get --raw` no longer appends a line feed to replayed text when `--raw` selects the output mode itself (no explicit `-O`), so the decoded text keeps its trailing-newline state: a body without one keeps none, a body that already ends in one is not doubled, and an empty text capture writes zero bytes. Output is still redacted, so redacted output can differ from the served body; a binary capture still reports its newline-terminated status line; JSON/data envelopes and explicit `-O` text presentations keep their ordinary terminators and envelopes. Legacy charset decoding (invalid UTF-8 is replaced during decode, and a leading BOM is consumed) and byte-faithful binary export remain out of scope.
@@ -82,6 +83,21 @@
   provider serves the operation, and point to the per-record `stderr` notice
   that names the provider that served it. Output shape and behavior are
   unchanged; `scoutline vision batch` follows the same rules.
+- **Pre-dispatch investigation interrupts (#520):** A user interrupt that
+  cancels the caller-mode input read of `scoutline investigate
+  --caller-request`, or the awaited quota-snapshot read that precedes runtime
+  composition in `investigate --requirements` and in the `investigate
+  --workflow` comparison kind, now reports `code: "USER_CANCELLED"` with exit
+  130 and no `statusCode`. Each reported `VALIDATION_ERROR` with
+  `statusCode: 400`. The comparison's own pre-work and setup cancellation
+  carries the same contract. Stdout stays empty, nothing is composed or
+  dispatched, and each interrupt registration is released once. A real input
+  error keeps `VALIDATION_ERROR`. The quota-snapshot read is awaited only
+  when the caller supplied no snapshot. An interrupt later in the run keeps
+  its existing outcome: caller cancellation after input, before round dispatch
+  (with its ownership-release and retained-reference diagnostics), the monitor and
+  resolution workflows, and the requirements and comparison engine stage are
+  unchanged.
 
 ### Release notes selection and blank-note gate (#445, #481)
 
@@ -108,6 +124,17 @@
   message names the pushed commit and tag and includes available run details.
   `--skip-ci-wait` skips the wait during a GitHub Actions outage, and
   `--dry-run` stops before it.
+
+### Documentation
+
+- **Judge profile operation observations (#479):** the investigation-judge
+  guide records a dated table of claim and candidate judgment outcomes per
+  route and profile from the 2026-12-03 live run reported in #307, names the
+  profiles that run did not exercise, keeps retired profiles as history, and
+  separates an indeterminate answer from a rejected response identity, an
+  out-of-catalog request and an operation that is not integrated. The shipped
+  `skills/scoutline/references/advanced.md` points to the table. No judge
+  behavior, threshold or selectable profile changed.
 
 ## [0.25.0] - 2026-12-03
 

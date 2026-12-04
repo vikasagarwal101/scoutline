@@ -571,6 +571,92 @@ describe("init --register non-interactive agent registration (#475)", () => {
     assert.equal(stored.agentRules, undefined);
   });
 
+  it("shares agent-registration lock even when configRoot is absent at first-run unregister, while minting nothing on empty unregister", async (t) => {
+    // 1. Truly empty non-overlapping unregister with absent configRoot + legacy owned file
+    const emptyHome = await mkTemp(t, "scoutline-475-empty-unreg-home-");
+    const emptyConfigRoot = path.join(emptyHome, ".scoutline");
+    await fs.mkdir(path.join(emptyHome, ".claude", "rules"), { recursive: true });
+    await fs.writeFile(path.join(emptyHome, ".claude", "rules", "scoutline.md"), RULE_TEXT);
+
+    const ioEmpty = makeInvocation({ stdinIsTTY: false });
+    const emptyExit = await main(["init", "--unregister"], {
+      invocation: ioEmpty.invocation,
+      env: {},
+      agentRegistrationRoots: { home: emptyHome, configRoot: emptyConfigRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(emptyExit, 0, ioEmpty.stderr.join(""));
+    await assert.rejects(fs.stat(path.join(emptyHome, ".claude", "rules", "scoutline.md")));
+    await assert.rejects(fs.stat(emptyConfigRoot), "empty unregister must not mint configRoot");
+
+    // 2. Absent configRoot + barrier right before clearAgentRules + overlapping register
+    const home = await mkTemp(t, "scoutline-475-absent-root-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    let enteredClear;
+    const enteredClearPromise = new Promise((resolve) => {
+      enteredClear = resolve;
+    });
+    let releaseClear;
+    const baseStore = createDefaultConfigStore({ filePath: configPath });
+    const barrierUnregStore = {
+      ...baseStore,
+      async clearAgentRules(opts) {
+        enteredClear();
+        await new Promise((resolve) => {
+          releaseClear = resolve;
+        });
+        return baseStore.clearAgentRules(opts);
+      },
+    };
+
+    const ioUnreg = makeInvocation({ stdinIsTTY: false });
+    const unregPromise = main(["init", "--unregister"], {
+      invocation: ioUnreg.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      initConfigStore: barrierUnregStore,
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    await enteredClearPromise;
+    let regCompleted = false;
+    let regStarted;
+    const regStartedPromise = new Promise((resolve) => {
+      regStarted = resolve;
+    });
+    const ioReg = makeInvocation({ stdinIsTTY: false });
+    const regPromise = main(["init", "--register", "codex"], {
+      invocation: ioReg.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => {
+        regStarted();
+        return { refreshed: false };
+      },
+    }).then((code) => {
+      regCompleted = true;
+      return code;
+    });
+
+    await regStartedPromise;
+    await Promise.resolve();
+    assert.equal(regCompleted, false, "register must block while first-run unregister holds lock");
+    releaseClear();
+
+    const [unregExit, regExit] = await Promise.all([unregPromise, regPromise]);
+    assert.equal(unregExit, 0, ioUnreg.stderr.join(""));
+    assert.equal(regExit, 0, ioReg.stderr.join(""));
+
+    await fs.stat(path.join(home, ".codex", "skills", "scoutline", "SKILL.md"));
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    assert.deepEqual(stamp?.tools, ["codex"]);
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.deepEqual(cfg.config.agentRules, { codex: true });
+  });
+
   it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {
     assert.match(INIT_HELP, /--register <agents>/);
 

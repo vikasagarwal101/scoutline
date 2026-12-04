@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import {
@@ -13,6 +14,7 @@ import {
   DEFAULT_LOCK_TIMEOUT_MS,
   DEFAULT_LOCK_STALE_MS,
 } from "../async-file-lock.js";
+import { assertTestSafeWrite } from "../test-isolation.js";
 import { resolveSkillSourceDir } from "../skill-source.js";
 import {
   backupPathFor,
@@ -145,7 +147,17 @@ export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return withAsyncFileLock(configRoot, "agent-registration", fn, {
+  // Validate test isolation on the logical configRoot first, then take the
+  // lock in a stable out-of-root temp directory keyed by resolved configRoot
+  // so first-run/empty `init --unregister` shares the lock without minting
+  // `configRoot` on disk.
+  assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
+  const lockDir = path.join(os.tmpdir(), "scoutline-agent-reg-locks");
+  const lockKey = createHash("sha256")
+    .update(path.resolve(configRoot))
+    .digest("hex")
+    .slice(0, 24);
+  return withAsyncFileLock(lockDir, lockKey, fn, {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,
     timeoutLabel: "Agent registration",
@@ -329,11 +341,7 @@ export async function unregisterAgentTools(options: {
   const inspect = options.inspectConfig ?? inspectConfig;
   const write = options.writeConfig ?? writeConfig;
 
-  const configRootExists = await fs
-    .stat(configRoot)
-    .then((stat) => stat.isDirectory())
-    .catch(() => false);
-  const runUnregister = async () => {
+  return withAgentRegistrationLock(configRoot, async () => {
     for (const row of AGENT_TOOLS) {
       const rulesFile = row.rulesFile?.(home);
       if (rulesFile !== undefined) {
@@ -381,10 +389,5 @@ export async function unregisterAgentTools(options: {
         });
       }
     }
-  };
-  if (configRootExists) {
-    await withAgentRegistrationLock(configRoot, runUnregister);
-  } else {
-    await runUnregister();
-  }
+  });
 }

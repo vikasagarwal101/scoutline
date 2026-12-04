@@ -344,6 +344,86 @@ describe("init --register non-interactive agent registration (#475)", () => {
     assert.ok(promptCount >= 1, "TTY init must enter the interactive prompt wizard");
   });
 
+  it("serializes concurrent init --register calls and competing config writers without lost updates", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-conc-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    await writeConfig(
+      {
+        version: 1,
+        fallbackEnabled: true,
+        providers: {},
+        judge: {
+          route: "openrouter",
+          openrouter: { model: "typesafe/jev-1.14", transmitConsent: true },
+        },
+        agentRules: { gemini: false },
+      },
+      { filePath: configPath },
+    );
+
+    const env = { HOME: home, USERPROFILE: home, SCOUTLINE_CONFIG_DIR: configRoot };
+    const [resClaude, resCodex, resConfig] = await Promise.all([
+      runProcess(["init", "--register", "claude"], { configDir: configRoot, env }),
+      runProcess(["init", "--register", "codex"], { configDir: configRoot, env }),
+      runProcess(["config", "set", "journal", "false"], { configDir: configRoot, env }),
+    ]);
+
+    assert.equal(resClaude.code, 0, `claude stderr=${resClaude.stderr}`);
+    assert.equal(resCodex.code, 0, `codex stderr=${resCodex.stderr}`);
+    assert.equal(resConfig.code, 0, `config set stderr=${resConfig.stderr}`);
+
+    await fs.stat(path.join(home, ".claude", "skills", "scoutline", "SKILL.md"));
+    await fs.stat(path.join(home, ".codex", "skills", "scoutline", "SKILL.md"));
+
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    assert.ok(stamp);
+    assert.deepEqual([...stamp.tools].sort(), ["claude", "codex"]);
+
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.equal(cfg.config.journal, false);
+    assert.equal(cfg.config.judge?.openrouter?.transmitConsent, true);
+    assert.deepEqual(cfg.config.agentRules, {
+      gemini: false,
+      claude: true,
+      codex: true,
+    });
+  });
+
+  it("rolls back only the newly added agentRules key if deployment fails, without touching existing user files", async (t) => {
+    const home = await mkTemp(t, "scoutline-475-rollback-home-");
+    const configRoot = path.join(home, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    await writeConfig(
+      {
+        version: 1,
+        fallbackEnabled: true,
+        providers: {},
+        agentRules: { gemini: false },
+      },
+      { filePath: configPath },
+    );
+    // Block ~/.claude/rules creation with a regular file at ~/.claude
+    await fs.writeFile(path.join(home, ".claude"), "user-file");
+
+    const io = makeInvocation({ stdinIsTTY: false });
+    const exit = await main(["init", "--register", "claude"], {
+      invocation: io.invocation,
+      env: {},
+      agentRegistrationRoots: { home, configRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    assert.notEqual(exit, 0);
+    assert.equal(await fs.readFile(path.join(home, ".claude"), "utf8"), "user-file");
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.deepEqual(cfg.config.agentRules, { gemini: false });
+  });
+
   it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {
     assert.match(INIT_HELP, /--register <agents>/);
 

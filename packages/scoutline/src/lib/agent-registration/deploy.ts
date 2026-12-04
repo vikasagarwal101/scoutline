@@ -3,6 +3,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { atomicReplaceFile, inspectConfig, writeConfig } from "../config-store.js";
+import {
+  withAsyncFileLock,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_LOCK_STALE_MS,
+} from "../async-file-lock.js";
 import { resolveSkillSourceDir } from "../skill-source.js";
 import {
   backupPathFor,
@@ -138,21 +143,33 @@ export async function registerAgentTools(options: {
   version: string;
 }): Promise<void> {
   const { home, configRoot, tools, version } = options;
-  for (const id of tools) {
-    await writeDedicatedRules(home, id);
-    await writePointer(home, id, version);
-  }
-  await deploySkills({ home, tools });
-  // Union with the existing stamp (D5 refresh iterates stamp.tools): a
-  // later wizard visit registering a NEW tool must never erase previously
-  // registered tools from the stamp.
-  const priorStamp = await readAgentRegistrationStamp(configRoot);
-  const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
-  await writeStamp(configRoot, {
-    version,
-    tools: stampTools,
-    ruleTextHash: computeRuleTextHash(),
-  });
+  await fs.mkdir(configRoot, { recursive: true });
+  await withAsyncFileLock(
+    configRoot,
+    "agent-registration",
+    async () => {
+      for (const id of tools) {
+        await writeDedicatedRules(home, id);
+        await writePointer(home, id, version);
+      }
+      await deploySkills({ home, tools });
+      // Union with the existing stamp (D5 refresh iterates stamp.tools): a
+      // later wizard visit registering a NEW tool must never erase previously
+      // registered tools from the stamp.
+      const priorStamp = await readAgentRegistrationStamp(configRoot);
+      const stampTools = [...new Set([...(priorStamp?.tools ?? []), ...tools])];
+      await writeStamp(configRoot, {
+        version,
+        tools: stampTools,
+        ruleTextHash: computeRuleTextHash(),
+      });
+    },
+    {
+      timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+      staleMs: DEFAULT_LOCK_STALE_MS,
+      timeoutLabel: "Agent registration",
+    },
+  );
 }
 
 /**

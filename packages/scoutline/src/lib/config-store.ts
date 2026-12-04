@@ -1521,3 +1521,73 @@ export function createDefaultHintShownStore(options: WriteConfigOptions = {}): H
     },
   };
 }
+
+/**
+ * Serialized read-modify-write for `agentRules` (#475): inspects and merges
+ * `tools` (`true`) inside {@link serializeConfigWrite} so concurrent
+ * `init --register` or `config set` writers never clobber each other's
+ * updates. Returns the previous `agentRules` value for each named tool so
+ * callers can roll back only those keys if file deployment subsequently fails.
+ * Throws `inspection.error` if `config.json` is corrupt.
+ */
+export async function mergeConfigAgentRules(
+  tools: readonly string[],
+  options: WriteConfigOptions = {},
+): Promise<Record<string, boolean | undefined>> {
+  return serializeConfigWrite(options, async () => {
+    const inspection = await inspectConfig(options);
+    if (inspection.status === "corrupt") {
+      throw inspection.error;
+    }
+    const prior = inspection.status === "valid" ? inspection.config.agentRules : undefined;
+    const previous: Record<string, boolean | undefined> = {};
+    const nextChoices: Record<string, boolean> = {};
+    for (const id of tools) {
+      previous[id] = prior?.[id];
+      nextChoices[id] = true;
+    }
+    const agentRules = {
+      ...prior,
+      ...nextChoices,
+    };
+    const updated: ScoutlineConfig = {
+      version: CONFIG_VERSION,
+      fallbackEnabled: true,
+      ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
+      agentRules,
+    };
+    await writeConfigUnlocked(updated, options);
+    return previous;
+  });
+}
+
+/**
+ * Serialized rollback for `agentRules` keys modified by
+ * {@link mergeConfigAgentRules} when subsequent agent deployment fails.
+ * Restores only the named tools' prior entries while preserving all other
+ * config keys and concurrent updates.
+ */
+export async function restoreConfigAgentRules(
+  tools: readonly string[],
+  previous: Readonly<Record<string, boolean | undefined>>,
+  options: WriteConfigOptions = {},
+): Promise<void> {
+  return serializeConfigWrite(options, async () => {
+    const inspection = await inspectConfig(options);
+    if (inspection.status !== "valid") return;
+    const agentRules: Record<string, boolean> = { ...inspection.config.agentRules };
+    for (const id of tools) {
+      const priorValue = previous[id];
+      if (priorValue === undefined) {
+        delete agentRules[id];
+      } else {
+        agentRules[id] = priorValue;
+      }
+    }
+    const { agentRules: _drop, ...rest } = inspection.config;
+    void _drop;
+    const updated: ScoutlineConfig =
+      Object.keys(agentRules).length > 0 ? { ...rest, agentRules } : rest;
+    await writeConfigUnlocked(updated, options);
+  });
+}

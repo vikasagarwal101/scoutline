@@ -59,7 +59,12 @@ import type {
   ScoutlineConfig,
   WriteConfigOptions,
 } from "../lib/config-store.js";
-import { inspectConfig, writeConfig } from "../lib/config-store.js";
+import {
+  inspectConfig,
+  writeConfig,
+  mergeConfigAgentRules,
+  restoreConfigAgentRules,
+} from "../lib/config-store.js";
 import type { DiagnosticOptions, DiagnosticsCapability } from "../capabilities/diagnostics.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { PROVIDER_CAPABILITIES, PROVIDER_IDS } from "../providers/types.js";
@@ -479,6 +484,15 @@ export interface InitPrompts {
 export interface InitConfigStore {
   inspect(): Promise<ConfigInspection>;
   write(config: ScoutlineConfig, options?: WriteConfigOptions): Promise<void>;
+  mergeAgentRules?(
+    tools: readonly string[],
+    options?: WriteConfigOptions,
+  ): Promise<Record<string, boolean | undefined>>;
+  restoreAgentRules?(
+    tools: readonly string[],
+    previous: Readonly<Record<string, boolean | undefined>>,
+    options?: WriteConfigOptions,
+  ): Promise<void>;
 }
 
 /**
@@ -500,6 +514,18 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
         ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
         : options;
       await writeConfig(config, merged);
+    },
+    async mergeAgentRules(tools, writeOptions) {
+      const merged = writeOptions
+        ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
+        : options;
+      return mergeConfigAgentRules(tools, merged);
+    },
+    async restoreAgentRules(tools, previous, writeOptions) {
+      const merged = writeOptions
+        ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
+        : options;
+      await restoreConfigAgentRules(tools, previous, merged);
     },
   };
 }
@@ -2433,30 +2459,50 @@ export async function runNonInteractiveAgentRegistration(options: {
     return 1;
   }
 
-  await registerAgentTools({
-    home: roots.home,
-    configRoot: roots.configRoot,
-    tools,
-    version: CLI_VERSION,
-  });
+  if (configStore.mergeAgentRules) {
+    // Persist agentRules under the serialized config-write lock first so an
+    // unwritable config fails before touching agent homes, and concurrent
+    // registrations/config writers never lose updates. If deploy fails, restore
+    // only the named tools' prior agentRules entries without touching any
+    // user-owned files.
+    const previous = await configStore.mergeAgentRules(tools);
+    try {
+      await registerAgentTools({
+        home: roots.home,
+        configRoot: roots.configRoot,
+        tools,
+        version: CLI_VERSION,
+      });
+    } catch (error) {
+      await configStore.restoreAgentRules?.(tools, previous).catch(() => {});
+      throw error;
+    }
+  } else {
+    await registerAgentTools({
+      home: roots.home,
+      configRoot: roots.configRoot,
+      tools,
+      version: CLI_VERSION,
+    });
 
-  const nextChoices: Record<string, boolean> = {};
-  for (const id of tools) {
-    nextChoices[id] = true;
+    const nextChoices: Record<string, boolean> = {};
+    for (const id of tools) {
+      nextChoices[id] = true;
+    }
+    const agentRules = {
+      ...(inspection.status === "valid" ? inspection.config.agentRules : undefined),
+      ...nextChoices,
+    };
+    await configStore.write(
+      {
+        version: 1,
+        fallbackEnabled: true,
+        ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
+        agentRules,
+      },
+      { filePath: inspection.filePath },
+    );
   }
-  const agentRules = {
-    ...(inspection.status === "valid" ? inspection.config.agentRules : undefined),
-    ...nextChoices,
-  };
-  await configStore.write(
-    {
-      version: 1,
-      fallbackEnabled: true,
-      ...(inspection.status === "valid" ? inspection.config : { providers: {} }),
-      agentRules,
-    },
-    { filePath: inspection.filePath },
-  );
   writeStdout(`scoutline: registered agent tools: ${tools.join(", ")}\n`);
   return 0;
 }

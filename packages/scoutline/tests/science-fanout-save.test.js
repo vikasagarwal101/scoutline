@@ -392,7 +392,10 @@ describe("science search fan-out supplier attribution for saved output and compa
         ["OpenAlex Synthetic Study"],
       );
 
-      // Single-operation compaction policy remains unchanged (outside scope).
+      // #518: the single-provider compaction entry carries the same
+      // routing as the save entry above (it recorded effective
+      // "science" before). The full matrix lives in
+      // tests/science-single-compaction-routing.test.js.
       const pinnedCompactRun = await runCli(
         [
           "science",
@@ -413,7 +416,8 @@ describe("science search fan-out supplier attribution for saved output and compa
       assert.deepStrictEqual(savePinnedCompact.provider, {
         mode: "single",
         requested: "openalex",
-        effective: "science",
+        effective: "openalex",
+        servedFrom: "live",
       });
 
       const allRun = await runCli(

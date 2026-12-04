@@ -2700,15 +2700,26 @@ function parseMapCrawlInteger(
  * syntactically valid decimal fractions (e.g. `12.5` -> `12`).
  */
 function parseCrawlTimeout(args: string[]): number | undefined {
-  const values = collectLongFlagValues(args, "timeout");
   let last: number | undefined;
-  for (const raw of values) {
-    if (typeof raw !== "string" || !/^\d+(?:\.\d+)?$/.test(raw)) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--no-timeout") {
+      // Mirror parseArgs' two-spelling contract (#242): `--no-timeout` resets
+      // any earlier `--timeout <n>` to `undefined`.
+      last = undefined;
+      continue;
+    }
+    if (args[i] !== "--timeout") continue;
+    const raw = args[i + 1];
+    if (!raw || raw.startsWith("-")) {
       throw new ValidationError(
-        typeof raw === "string"
-          ? `Invalid --timeout value "${raw}".`
-          : "Missing --timeout value.",
-        "Pass a non-negative number of seconds (fractional values are truncated to whole seconds).",
+        "Missing --timeout value.",
+        "Pass whole seconds or decimal seconds truncated to whole seconds (e.g. 12.5 -> 12).",
+      );
+    }
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+      throw new ValidationError(
+        `Invalid --timeout value "${raw}".`,
+        "Pass whole seconds or decimal seconds truncated to whole seconds (e.g. 12.5 -> 12).",
       );
     }
     const parsed = parseInt(raw, 10);
@@ -2719,6 +2730,7 @@ function parseCrawlTimeout(args: string[]): number | undefined {
       );
     }
     last = parsed;
+    i += 1;
   }
   return last;
 }

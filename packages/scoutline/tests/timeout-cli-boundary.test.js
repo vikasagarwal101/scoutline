@@ -166,6 +166,7 @@ test('crawl keeps omitted, valid integer, and truncated decimal-fraction timeout
   for (const [args, timeout] of [
     [[], undefined],
     [['--no-timeout'], undefined],
+    [['--timeout', '150', '--no-timeout'], undefined],
     [['--timeout', '10'], 10],
     [['--timeout=60'], 60],
     [['--timeout', '150'], 150],

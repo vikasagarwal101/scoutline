@@ -7889,12 +7889,8 @@ export async function main(
           writeStderr: (value) => invocation.writeStderr(value),
         });
       } catch (error) {
-        invocation.writeStderr(
-          `scoutline: init --register failed — ${
-            error instanceof Error ? error.message : String(error)
-          }\n`,
-        );
-        return 1;
+        invocation.writeStderr(formatErrorOutput(error, outputMode, envSecrets));
+        return getErrorExitCode(error);
       }
     }
     const initDeps: InitDependencies = {

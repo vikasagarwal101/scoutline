@@ -116,10 +116,10 @@ other inputs, later dates or other operations.
 | --- | --- | --- | --- | --- |
 | `openrouter` | `typesafe/jev-1.14` | `typesafe/jev-1.14-20261014` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
 | `typesafe` | `jev-1.14.0` | `jev-1.14.0` | 3 judgments, `supportsClaim: true` | Complete, values accepted |
-| `openrouter` | `liquid/d1.2` | `liquid/d1.2-20261116` | 3 judgments, `supportsClaim: true` | Fail-closed: `support_unknown`, `rawSupport` 0.811 |
+| `openrouter` | `liquid/d1.2` | `liquid/d1.2-20261116` | 3 judgments, `supportsClaim: true` | Indeterminate: `support_unknown`, `rawSupport` 0.811 |
 | `openrouter` | `nace-ai/drex-v1.5` | `nace-ai/drex-v1.5-20261009` | 3 judgments, all true | Complete, values accepted |
 | `openrouter` | `perplexity/pplx-decider-v1.2` | `perplexity/pplx-decider-v1.2-20261016` | 3 judgments, all true | Complete, values accepted |
-| `openrouter` | `baseten/joey-1` | `baseten/joey-1-20261029` | 3 judgments, all classifications `null` | Fail-closed: `support_unknown`, `rawSupport` 0.402 |
+| `openrouter` | `baseten/joey-1` | `baseten/joey-1-20261029` | 3 judgments, all classifications `null` | Indeterminate: `support_unknown`, `rawSupport` 0.402 |
 
 - **Accepted:** the judgment counted and its values were used.
 - **Indeterminate:** a valid judgment can leave the claim or candidate field

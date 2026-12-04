@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { atomicReplaceFile, inspectConfig, writeConfig } from "../config-store.js";
+import {
+  atomicReplaceFile,
+  clearConfigAgentRules,
+  inspectConfig,
+  writeConfig,
+} from "../config-store.js";
 import {
   withAsyncFileLock,
   DEFAULT_LOCK_TIMEOUT_MS,
@@ -355,13 +360,17 @@ export async function unregisterAgentTools(options: {
 
     // agentRules cleared through the store; a corrupt/absent config is a
     // no-op (nothing to clear, nothing minted — the safe re-run).
-    const inspection = await inspect({ filePath: options.configFilePath });
-    if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
-      const { agentRules: _cleared, ...rest } = inspection.config;
-      void _cleared;
-      await write(rest as import("../config-store.js").ScoutlineConfig, {
-        filePath: options.configFilePath,
-      });
+    if (options.inspectConfig === undefined && options.writeConfig === undefined) {
+      await clearConfigAgentRules({ filePath: options.configFilePath });
+    } else {
+      const inspection = await inspect({ filePath: options.configFilePath });
+      if (inspection.status === "valid" && inspection.config?.agentRules !== undefined) {
+        const { agentRules: _cleared, ...rest } = inspection.config;
+        void _cleared;
+        await write(rest as import("../config-store.js").ScoutlineConfig, {
+          filePath: options.configFilePath,
+        });
+      }
     }
   };
   if (configRootExists) {

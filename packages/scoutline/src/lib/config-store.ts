@@ -1591,3 +1591,17 @@ export async function restoreConfigAgentRules(
     await writeConfigUnlocked(updated, options);
   });
 }
+
+/**
+ * Serialized clear of the top-level `agentRules` key for `init --unregister`
+ * so concurrent `config set` / `mergeConfigAgentRules` updates are never lost.
+ */
+export async function clearConfigAgentRules(options: WriteConfigOptions = {}): Promise<void> {
+  return serializeConfigWrite(options, async () => {
+    const inspection = await inspectConfig(options);
+    if (inspection.status !== "valid" || inspection.config.agentRules === undefined) return;
+    const { agentRules: _cleared, ...rest } = inspection.config;
+    void _cleared;
+    await writeConfigUnlocked(rest, options);
+  });
+}

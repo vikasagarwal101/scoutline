@@ -942,6 +942,10 @@ test("cell evidence references resolve into the delivered evidence set", async (
 // --- cancellation (fix2: no whole-run race; shared setup races; entered
 //     work keeps its settled ledger) ----------------------------------------
 
+// Both pre-work/setup cancellations are the shared cancellation contract
+// (#520): USER_CANCELLED, exit 130, no statusCode. They reported
+// VALIDATION_ERROR with exit 130.
+
 test("a pre-aborted signal settles 130 before any expansion leak, composition or HTTP", async () => {
   const runtime = makeRuntime({ docs: [DOC("Community", "2.4.0", "supports")] });
   const controller = new AbortController();
@@ -953,13 +957,15 @@ test("a pre-aborted signal settles 130 before any expansion leak, composition or
       { env: { ...ENV }, provider: "tavily", noCache: true, cache: { get: async () => null, set: async () => {} }, sleep: async () => {}, random: () => 0 },
       controller.signal,
     ),
-    (error) => error.code === "VALIDATION_ERROR" && error.exitCode === 130 && /interrupted before any work/.test(error.message),
+    (error) => error.code === "USER_CANCELLED" && error.exitCode === 130 && error.statusCode === undefined && /interrupted before any work/.test(error.message),
   );
   assert.equal(runtime.composedCount(), 0);
   assert.equal(runtime.world.httpLog.length, 0);
 });
 
-test("a real stalled quota read cancelled by the signal settles the shared 130 before composition", async () => {
+// The stalled read has no timer of its own: without the signal link the run
+// never settles, so the row carries a timeout instead of hanging the suite.
+test("a real stalled quota read cancelled by the signal settles the shared 130 before composition", { timeout: 4000 }, async () => {
   const runtime = makeRuntime({ docs: [DOC("Community", "2.4.0", "supports")] });
   const controller = new AbortController();
   const attempt = runEvidenceComparison(
@@ -980,7 +986,7 @@ test("a real stalled quota read cancelled by the signal settles the shared 130 b
   controller.abort();
   await assert.rejects(
     attempt,
-    (error) => error.code === "VALIDATION_ERROR" && error.exitCode === 130,
+    (error) => error.code === "USER_CANCELLED" && error.exitCode === 130 && error.statusCode === undefined,
   );
   assert.equal(runtime.composedCount(), 0, "quota read precedes composition; nothing composed");
   assert.equal(runtime.world.httpLog.length, 0);

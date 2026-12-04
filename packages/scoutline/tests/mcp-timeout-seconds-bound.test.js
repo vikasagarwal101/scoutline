@@ -21,9 +21,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 
-import { UtcpClient } from "@utcp/sdk";
-import "@utcp/mcp";
-
 import {
   buildMcpCallTemplate,
   MCP_TIMEOUT_SECONDS_MAX,
@@ -224,13 +221,13 @@ describe("#419 real consumers deliver a delayed reply at the high boundary", () 
     }
   });
 
-  it("legacy UTCP keeps a delayed tools/list reply and a delayed tool call, with no timer-overflow warning", async () => {
+  it("legacy direct MCP keeps a delayed tools/list reply and a delayed tool call, with no timer-overflow warning", async () => {
     const capture = captureWarnings();
     const fixture = await startDelayedMcpServer();
-    const client = await UtcpClient.create();
+    const client = new DirectCodeModeClient();
     try {
       const registrationStarted = Date.now();
-      const registration = await client.registerManual(loopbackTemplate(fixture.url, FIRST_OVERFLOW_MS));
+      const registration = await client.registerLegacyManual(loopbackTemplate(fixture.url, FIRST_OVERFLOW_MS));
       const registrationElapsed = Date.now() - registrationStarted;
       assert.equal(registration.success, true, "registration must complete against the delayed server");
       assert.ok(registrationElapsed >= DELAY_MS,

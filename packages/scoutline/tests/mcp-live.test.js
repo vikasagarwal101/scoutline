@@ -30,7 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { ToolSchema } from "@utcp/sdk";
+import { ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ZaiMcpClient } from "../dist/lib/mcp-client.js";
 import { getMcpToolName } from "../dist/lib/mcp-config.js";
 import { loadMiniMaxConfig } from "../dist/providers/minimax/config.js";
@@ -94,7 +94,12 @@ describeLive("MCP Live Tests", () => {
   it("discovers tools and validates tool schemas", () => {
     assert.ok(Array.isArray(tools) && tools.length > 0, "expected tools to be discovered");
     for (const tool of tools) {
-      ToolSchema.parse(tool);
+      ToolSchema.parse({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputs,
+        outputSchema: tool.outputs,
+      });
       assert.ok(tool.name, "tool has name");
       assert.ok(tool.inputs, "tool has inputs");
       assert.ok(tool.outputs, "tool has outputs");

@@ -31,7 +31,7 @@
 import crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import type { Tool } from "@utcp/sdk";
+import type { Tool } from "./mcp-tool.js";
 import { toolCacheDir, isCacheEnabled, getCacheTtlMs, type CacheDirEnvironment } from "./cache.js";
 import { atomicReplaceFile } from "./config-store.js";
 import { redactTool } from "./redact.js";

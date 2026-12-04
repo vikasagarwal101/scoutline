@@ -48,8 +48,8 @@ function toEnvString(value: string | number | undefined): string | undefined {
  * still a valid Node timer delay (#419).
  *
  * MCP server configs express `timeout` and `sse_read_timeout` in seconds,
- * while both consumers — the legacy `@utcp/mcp` transport and Direct Code
- * Mode — multiply them back by 1000 before arming the SDK/UTCP timer.
+ * while both consumers — legacy direct MCP and Direct Code Mode — multiply
+ * them back by 1000 before arming the SDK timer.
  * `Math.ceil(ms / 1000)` alone can round a millisecond value that fits
  * Node's 32-bit timer range (for example 2,147,483,001) up to a number of
  * seconds that overflows once multiplied back, so `setTimeout` fires

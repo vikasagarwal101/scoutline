@@ -7,6 +7,7 @@ import type { buildMcpCallTemplate } from "./mcp-config.js";
 import { codeModeInterfaces, codeModeToolInterface, toolAccessName, type CodeModeTool } from "./code-mode-interfaces.js";
 import { runCodeModeChain, type CodeModeResult } from "./code-mode-executor.js";
 import { ValidationError } from "./errors.js";
+import type { Tool } from "./mcp-tool.js";
 
 type Template = ReturnType<typeof buildMcpCallTemplate>;
 type HttpServer = {
@@ -115,10 +116,36 @@ function toolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
   return values.length === 1 ? values[0] : values;
 }
 
+/**
+ * Legacy UTCP result mapping. Unlike Code Mode, blank text is numeric zero
+ * and a declared MCP tool error is returned as an ordinary value.
+ */
+function legacyToolValue(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
+  const structured = result.structuredContent;
+  if (structured != null) {
+    if (typeof structured === "object" && "result" in structured &&
+      Object.keys(structured).length === 1 && Object.hasOwn(structured, "result")) {
+      const inner = structured.result;
+      if (inner === null || typeof inner !== "object" || Array.isArray(inner)) return inner;
+    }
+    return structured;
+  }
+  if (result.structured_output != null) return result.structured_output;
+  if (!Array.isArray(result.content)) return result;
+  const values = result.content.map(item => {
+    if (item.type !== "text") return item;
+    try { return JSON.parse(item.text) as unknown; } catch {
+      const number = Number(item.text);
+      return Number.isFinite(number) ? number : item.text;
+    }
+  });
+  return values.length === 1 ? values[0] : values;
+}
+
 /** Owns the MCP sessions for one Code Mode invocation. */
 export class DirectCodeModeClient implements CodeModeClient {
   private readonly sessions = new Set<Session>();
-  private readonly tools = new Map<string, { metadata: CodeModeTool; server: ServerSlot; remoteName: string; publicName: string }>();
+  private readonly tools = new Map<string, { metadata: CodeModeTool; server: ServerSlot; remoteName: string; publicName: string; template?: Template }>();
   private closing?: Promise<void>;
 
   async registerManual(template: Template): Promise<{ success: boolean }> {
@@ -190,6 +217,7 @@ export class DirectCodeModeClient implements CodeModeClient {
 
   private async withSession<T>(
     server: ServerSlot, operation: (client: Client) => Promise<T>, signal?: AbortSignal,
+    replay = true,
   ): Promise<T> {
     let previousError: unknown;
     for (let attempt = 0; ; attempt++) {
@@ -219,7 +247,7 @@ export class DirectCodeModeClient implements CodeModeClient {
             throw error;
           }
         }
-        if (failure !== "transient" || attempt === 1 || signal?.aborted || this.closed) throw error;
+        if (!replay || failure !== "transient" || attempt === 1 || signal?.aborted || this.closed) throw error;
         // Preserve the legacy replay: a connection failure does not establish
         // whether a tool already ran. Never replay more than once per operation.
         previousError = error;
@@ -319,6 +347,77 @@ export class DirectCodeModeClient implements CodeModeClient {
 
   get closed(): boolean {
     return this.closing !== undefined;
+  }
+
+  /**
+   * Legacy Z.AI registration: discover every server, collect every failure,
+   * and keep the existing Code Mode registration path independent.
+   */
+  async registerLegacyManual(template: Template): Promise<{ success: boolean; errors: string[] }> {
+    const namespace = template.name.replace(/[^\w]/g, "_");
+    const registeredTemplate = { ...template, name: namespace };
+    const servers = template.config.mcpServers as Record<string, Server>;
+    const errors: string[] = [];
+    for (const [serverName, config] of Object.entries(servers)) {
+      const server: ServerSlot = { config };
+      try {
+        const timeout = config.timeout * 1000;
+        const list = await this.withSession(server, client => client.listTools(undefined, { timeout }));
+        for (const tool of list.tools) {
+          const name = `${namespace}.${serverName}.${tool.name}`;
+          const [inputs, outputs] = await Promise.all([
+            resolveLocalSchema(tool.inputSchema),
+            resolveLocalSchema(tool.outputSchema),
+          ]);
+          this.tools.set(name, {
+            metadata: { name, description: tool.description ?? "", inputs, outputs },
+            server,
+            remoteName: tool.name,
+            publicName: `${template.name}.${serverName}.${tool.name}`,
+            template: registeredTemplate,
+          });
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(`Server '${serverName}': ${message}`);
+      }
+    }
+    if (errors.length > 0) {
+      await this.close().catch(() => undefined);
+      return { success: false, errors };
+    }
+    return { success: true, errors: [] };
+  }
+
+  /** Return the persisted UTCP-compatible tool shape after legacy registration. */
+  async getTools(): Promise<Tool[]> {
+    return [...this.tools.values()].map(({ metadata, template }) => ({
+      name: metadata.name,
+      description: metadata.description,
+      inputs: metadata.inputs ?? {},
+      outputs: metadata.outputs ?? {},
+      tags: [],
+      tool_call_template: template as Tool["tool_call_template"],
+    }));
+  }
+
+  /** Invoke through the legacy wrapper, which alone owns tools/call replay. */
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const tool = this.tools.get(name);
+    if (!tool) throw new Error("Unknown MCP tool");
+    const timeout = tool.server.config.timeout * 1000;
+    const result = await this.withSession(
+      tool.server,
+      client => client.callTool({ name: tool.remoteName, arguments: args }, undefined, { signal, timeout }),
+      signal,
+      false,
+    ).catch(error => {
+      // The legacy wrapper already retries ECONNRESET. Translate only the
+      // session layer's confirmed transient class, never application text.
+      if (sessionFailure(error) === "transient") throw new Error("ECONNRESET: MCP Connection closed");
+      throw error;
+    });
+    return legacyToolValue(result);
   }
 
   close(): Promise<void> {

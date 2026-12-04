@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { CancellationError, ScoutlineError, ValidationError } from "../lib/errors.js";
+import { requireSearchSetup } from "../lib/first-run-setup.js";
 import { executeCallerInvestigation, projectCallerInterruption, validateCallerRequest, validateCallerRequirementIds } from "../lib/caller-investigation.js";
 import { readCallerRecord } from "../lib/lean-caller-rounds.js";
 import { hasUnresolvedWithoutJudge, readRequirementsFileBounded, MAX_REQUIREMENTS_BYTES, withRequirementsRuntime, type InvestigateRequirementsDeps } from "./investigate-requirements.js";
@@ -22,9 +23,10 @@ EXPERIMENTAL caller-assisted operations:
   Start IDs: [A-Za-z0-9_-]{1,64}; continuation IDs remain bounded to 128 UTF-8 bytes.
   Unsafe recovery profiles refuse before work. A committed-view error carries
   an inspect selector in JSON help; do not repeat the mutation.
-  Start/continue use the shared judge selection. Inspect/readEvidence/delete
-  are offline and credential-free but read local config for redaction; an
-  unsafe, corrupt or unreadable basis refuses before deletion.
+  Start/continue use the shared judge selection. Unpinned keyless start/continue
+  requests validate first, then report the scoutline init setup hint before runtime work.
+  Inspect/readEvidence/delete are offline and credential-free but read local config
+  for redaction; an unsafe, corrupt or unreadable basis refuses before deletion.
   maxChars defaults to 16384 (1024..65536; mutating header minimum 8192).
   Records: SCOUTLINE_INVESTIGATIONS_DIR or <config-root>/investigations.
 `;
@@ -124,6 +126,11 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
   // The executable round takes these fields from the submitted or baseline
   // contract. Per-round clamps only change limits. Compile before mutation.
   const fields = deps.onJudgeDisabled === undefined ? undefined : compileLeanContract(contract).fields;
+  // Match requirements mode: only a known production descriptor/environment
+  // basis can establish that acquisition is unconfigured.
+  if (host.providerDescriptors !== undefined && host.env !== undefined && deps.requirementsRuntime === undefined) {
+    requireSearchSetup(host.env, host.providerDescriptors, host.provider);
+  }
   const runtime=await withRequirementsRuntime(contract,{...deps,onRuntimeSecrets:values=>{
     for(const value of values)if(value&&!secrets.includes(value))secrets.push(value);
     deps.onRuntimeSecrets?.(values);

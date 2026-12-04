@@ -5,10 +5,11 @@ access through environment variables, `scoutline config`, or interactive
 `scoutline init`.
 
 When no search provider is configured and neither `--provider` nor
-`SCOUTLINE_PROVIDER` is set, `search` and plain or requirements-mode
-`investigate` report a setup hint before dispatch. Under the same conditions,
-`doctor` shows the hint and retains its provider matrix (with or without
-`--no-tools`).
+`SCOUTLINE_PROVIDER` is set, `search` and the plain, requirements-mode, and
+caller-assisted (`start`/`continue`) `investigate` paths report a setup hint
+before provider dispatch. Caller request/contract validation still runs first.
+Under the same conditions, `doctor` shows the hint and retains its provider
+matrix (with or without `--no-tools`).
 
 ## Provider API Keys
 

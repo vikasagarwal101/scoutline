@@ -49,6 +49,13 @@ fixture, the affected success tests report explicit skips.
 | Live | Both opt-in live files (`mcp-live.test.js`, `provider-live.test.js`). Unconfigured Providers may skip. |
 | Live-release | Only `provider-live.test.js`. Both `Z_AI_API_KEY` and `MINIMAX_API_KEY` required (the runner preflight exits 2 if either is missing); fail-on-skip enforcement is gated on `SCOUTLINE_LIVE_MODE=release`, which `test:live:release` does not set. |
 
+The standalone `scripts/live-judge-check.mjs` release judge matrix is not
+selected by any mode above, by the default test command, or by CI. It has its
+own explicit `--run --consent-transmit` gate, refuses `CI`, and uses fake judge
+transport in its offline tests. Operators can inspect its interface with
+`node scripts/live-judge-check.mjs --help`; the account-backed procedure and
+matrix contract are documented in [RELEASING.md](../RELEASING.md#optional-live-judge-verification).
+
 ## Test Layout
 
 | File | Coverage |

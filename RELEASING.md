@@ -69,6 +69,68 @@ npm publish
 
 Wait for the registry to serve the new version before announcing or starting follow-on work.
 
+## Optional live judge verification
+
+The judge matrix is a separate, account-backed operator action. It is not part
+of `npm test`, `test:offline`, `test:live:release`, `prepublishOnly`, or CI, and
+it refuses to execute when `CI` is enabled. Build first from `packages/scoutline`.
+Every selected route must already have its own credential in the operator's
+secure environment (`OPENROUTER_API_KEY` and/or `TYPESAFE_API_KEY`). Do not put
+credentials in command arguments or report files.
+
+Run the full matrix only after reviewing the synthetic fixture content,
+selected profiles, route consent, and possible charges:
+
+```bash
+cd packages/scoutline && node scripts/live-judge-check.mjs --run --consent-transmit \
+  > /var/tmp/scoutline-judge-matrix.json
+```
+
+Both flags are required before any command or transport starts. The default
+matrix is three profiles × three operations:
+
+| Profile | Operations |
+| --- | --- |
+| `openrouter:typesafe/jev-1.14` | `requirements`, `extraction`, `comparison` |
+| `openrouter:liquid/d1.2` | `requirements`, `extraction`, `comparison` |
+| `typesafe:jev-1.14.0` | `requirements`, `extraction`, `comparison` |
+
+Repeat `--profile` and `--operation` to narrow the matrix. For example:
+
+```bash
+cd packages/scoutline && node scripts/live-judge-check.mjs --run --consent-transmit \
+  --profile openrouter:liquid/d1.2 \
+  --operation extraction \
+  > /var/tmp/scoutline-judge-extraction.json
+```
+
+Profile IDs are validated against the compiled authoritative judge catalog;
+there is no route or model fallback. Requirements and comparison use local
+synthetic Tavily search/read responses, and extraction uses a synthetic retained
+manifest. Only the selected judge endpoint is forwarded to the real transport;
+unexpected network destinations are refused. The fixture text is transmitted to
+that judge. No live acquisition Provider request or quota refresh is needed.
+`--help` prints the interface without invoking the matrix.
+
+Stdout is one schema-version-1 JSON object with a `rows` array. Each row names
+its `route`, `model`, and `operation`, then records:
+
+| Field | Meaning |
+| --- | --- |
+| `outcome` / `exitCode` | `complete`, honest `partial`, or `failed`, with the normal command's exit code; invocation failures use `exitCode: null`. |
+| `acceptance` | Actual trusted/unaccepted judgment-record counts, any non-acceptance reasons, and `accepted`, `not-accepted`, `partial`, or `unavailable`. This is an observation, not a semantic-quality guarantee. |
+| `rawSupport` | Observed candidate scores. Requirements and comparison report `not-applicable`; extraction reports `available` with values or `unavailable` with an empty list. |
+| `latencyMs` | Measured command `wall` time plus the sum of reported judge `elapsedMs` in `judge`. `judgeStatus` is `available`, `partial`, or `unavailable`; absent telemetry is `null`, never zero. |
+| `tokenUsage` | Sums of reported numeric `inputTokens`, `outputTokens`, and `reasoningTokens`. `status` distinguishes available, partial, and unavailable coverage; missing values are `null`. |
+| `error` | On failed rows only, a sanitized code/message. Later rows still run. Raw stdout is not copied into the report; diagnostics are limited to sanitized error codes/messages. |
+
+Exit 0 means the matrix completed, including partial or indeterminate judgments;
+it does not assert acceptance or calibrated quality. Exit 1 means at least one
+row failed. Exit 2 means usage, consent, CI, profile, or credential preflight
+failed before the matrix ran. Development validation uses fake judge transport
+only; running the command above with real credentials is always a separate
+operator decision.
+
 ## CI wait before publishing
 
 After the push, the driver queries `ci.yml` in `vikasagarwal101/scoutline` for the captured commit. It checks that the returned run belongs to that repository and workflow and was triggered by a push to `main`. Once one run is registered, both publication steps require that same run to conclude `success`. The driver makes up to 30 registration lookups spaced 10 seconds apart and up to 30 completion lookups spaced 60 seconds apart. Each lookup times out after 10 seconds.

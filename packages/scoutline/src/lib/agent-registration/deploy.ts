@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import {
@@ -143,34 +143,85 @@ async function writePointer(home: string, id: string, version: string): Promise<
   }
 }
 
+function resolveCanonicalConfigRoot(configRoot: string): string {
+  const resolved = path.resolve(configRoot);
+  const parts = resolved.split(path.sep);
+  for (let i = parts.length; i >= 1; i -= 1) {
+    const prefix = parts.slice(0, i).join(path.sep) || path.sep;
+    try {
+      const realPrefix = fsSync.realpathSync(prefix);
+      const rest = parts.slice(i);
+      return rest.length > 0 ? path.join(realPrefix, ...rest) : realPrefix;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      throw error;
+    }
+  }
+  return resolved;
+}
+
+async function resolveExistingLockParent(dirPath: string): Promise<{ dir: string; stat: fsSync.Stats }> {
+  let current = dirPath;
+  for (;;) {
+    try {
+      const stat = await fs.lstat(current);
+      return { dir: current, stat };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        const next = path.dirname(current);
+        if (next !== current) {
+          current = next;
+          continue;
+        }
+      }
+      throw error;
+    }
+  }
+}
+
 export async function withAgentRegistrationLock<T>(
   configRoot: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  // Validate test isolation on the logical configRoot first, then take the
-  // lock in a private, uid-scoped out-of-root temp directory keyed by resolved
-  // configRoot so first-run/empty `init --unregister` shares the lock without
-  // minting `configRoot` on disk.
+  // Validate test isolation on configRoot first, then place the lock under
+  // the deepest existing ancestor of configRoot's canonical parent
+  // (independent of TMPDIR/TMP/TEMP) so first-run/empty `init --unregister`
+  // shares one canonical lock without minting `configRoot` or missing
+  // intermediate parent directories on disk.
   assertTestSafeWrite(configRoot, "withAgentRegistrationLock");
-  const uidSuffix = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
-  const lockDir = path.join(os.tmpdir(), `scoutline-agent-reg-locks${uidSuffix}`);
-  await fs.mkdir(lockDir, { recursive: true, mode: 0o700 });
-  const lockDirStat = await fs.lstat(lockDir);
-  if (
-    lockDirStat.isSymbolicLink() ||
-    !lockDirStat.isDirectory() ||
-    (typeof process.getuid === "function" && lockDirStat.uid !== process.getuid())
-  ) {
-    throw new Error(`scoutline: refusing unsafe agent-registration lock directory ${lockDir}`);
+  const canonicalRoot = resolveCanonicalConfigRoot(configRoot);
+  const { dir: parentDir, stat: parentStat } = await resolveExistingLockParent(
+    path.dirname(canonicalRoot),
+  );
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const isOwnedBySelf = uid === undefined || parentStat.uid === uid;
+  const isStickyRoot = uid !== undefined && parentStat.uid === 0 && (parentStat.mode & 0o1000) !== 0;
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || (!isOwnedBySelf && !isStickyRoot)) {
+    throw new Error(`scoutline: refusing unsafe agent-registration lock parent ${parentDir}`);
   }
-  if (typeof process.getuid === "function" && (lockDirStat.mode & 0o077) !== 0) {
-    await fs.chmod(lockDir, 0o700);
+
+  let lockStateDir = parentDir;
+  if (isStickyRoot) {
+    // Sticky shared parent (e.g. /tmp): isolate lock files in a private
+    // uid-owned 0700 namespace so other users cannot preclaim them.
+    lockStateDir = path.join(parentDir, `.scoutline-agent-reg-locks-${uid}`);
+    assertTestSafeWrite(lockStateDir, "withAgentRegistrationLock");
+    await fs.mkdir(lockStateDir, { recursive: true, mode: 0o700 });
+    const nsStat = await fs.lstat(lockStateDir);
+    if (nsStat.isSymbolicLink() || !nsStat.isDirectory() || nsStat.uid !== uid) {
+      throw new Error(`scoutline: refusing unsafe agent-registration lock namespace ${lockStateDir}`);
+    }
+    if ((nsStat.mode & 0o077) !== 0) {
+      await fs.chmod(lockStateDir, 0o700);
+    }
   }
-  const lockKey = createHash("sha256")
-    .update(path.resolve(configRoot))
+
+  const lockKey = `.scoutline-agent-reg-${createHash("sha256")
+    .update(canonicalRoot)
     .digest("hex")
-    .slice(0, 24);
-  return withAsyncFileLock(lockDir, lockKey, fn, {
+    .slice(0, 24)}`;
+  return withAsyncFileLock(lockStateDir, lockKey, fn, {
     timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
     staleMs: DEFAULT_LOCK_STALE_MS,
     timeoutLabel: "Agent registration",

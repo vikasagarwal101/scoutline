@@ -15,7 +15,8 @@ import * as path from "node:path";
 import { main } from "../dist/index.js";
 import { INIT_HELP, SUPPORTED_AGENT_TARGETS, createDefaultConfigStore } from "../dist/commands/init.js";
 import { AGENT_TOOLS, RULE_TEXT } from "../dist/lib/agent-registration/registry.js";
-import { readAgentRegistrationStamp } from "../dist/lib/agent-registration/deploy.js";
+import { readAgentRegistrationStamp, withAgentRegistrationLock } from "../dist/lib/agent-registration/deploy.js";
+import { isTestIsolationViolation } from "../dist/lib/test-isolation.js";
 import { inspectConfig, writeConfig } from "../dist/lib/config-store.js";
 import { runProcess } from "./helpers/run-process.js";
 import { useTempConfigDir } from "./helpers/config-dir-pin.js";
@@ -655,6 +656,110 @@ describe("init --register non-interactive agent registration (#475)", () => {
     const cfg = await inspectConfig({ filePath: configPath });
     assert.equal(cfg.status, "valid");
     assert.deepEqual(cfg.config.agentRules, { codex: true });
+  });
+
+  it("serializes across distinct TMPDIR/TMP/TEMP roots and symlinked configRoot aliases, while rejecting unsafe physical writes", async (t) => {
+    // 1. Distinct TMPDIR/TMP/TEMP between main() unregister and compiled CLI register
+    const sharedHome = await mkTemp(t, "scoutline-475-distinct-tmp-home-");
+    const tmpA = await mkTemp(t, "scoutline-475-tmp-a-");
+    const tmpB = await mkTemp(t, "scoutline-475-tmp-b-");
+    const configRoot = path.join(sharedHome, ".scoutline");
+    const configPath = path.join(configRoot, "config.json");
+
+    // Authorize sharedHome (the synthetic lock parent) via SCOUTLINE_CACHE_DIR
+    const prevCacheDir = process.env.SCOUTLINE_CACHE_DIR;
+    const prevTmpdir = process.env.TMPDIR;
+    process.env.SCOUTLINE_CACHE_DIR = sharedHome;
+    process.env.TMPDIR = tmpA;
+    t.after(() => {
+      if (prevCacheDir === undefined) delete process.env.SCOUTLINE_CACHE_DIR;
+      else process.env.SCOUTLINE_CACHE_DIR = prevCacheDir;
+      if (prevTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpdir;
+    });
+
+    let enteredClear;
+    const enteredClearPromise = new Promise((resolve) => {
+      enteredClear = resolve;
+    });
+    let releaseClear;
+    const baseStore = createDefaultConfigStore({ filePath: configPath });
+    const barrierStore = {
+      ...baseStore,
+      async clearAgentRules(opts) {
+        enteredClear();
+        await new Promise((resolve) => {
+          releaseClear = resolve;
+        });
+        return baseStore.clearAgentRules(opts);
+      },
+    };
+
+    const ioUnreg = makeInvocation({ stdinIsTTY: false });
+    const unregPromise = main(["init", "--unregister"], {
+      invocation: ioUnreg.invocation,
+      env: {},
+      agentRegistrationRoots: { home: sharedHome, configRoot },
+      initConfigStore: barrierStore,
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+
+    await enteredClearPromise;
+    let regDone = false;
+    const regProcPromise = runProcess(["init", "--register", "codex"], {
+      configDir: configRoot,
+      env: {
+        HOME: sharedHome,
+        USERPROFILE: sharedHome,
+        SCOUTLINE_CONFIG_DIR: configRoot,
+        SCOUTLINE_CACHE_DIR: sharedHome,
+        TMPDIR: tmpB,
+        TMP: tmpB,
+        TEMP: tmpB,
+      },
+    }).then((res) => {
+      regDone = true;
+      return res;
+    });
+
+    // Give the child process time to spawn and reach the lock; it must stay blocked
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(regDone, false, "compiled CLI with distinct TMPDIR must block on canonical lock");
+    releaseClear();
+
+    const [unregExit, regRes] = await Promise.all([unregPromise, regProcPromise]);
+    assert.equal(unregExit, 0, ioUnreg.stderr.join(""));
+    assert.equal(regRes.code, 0, regRes.stderr);
+
+    await fs.stat(path.join(sharedHome, ".codex", "skills", "scoutline", "SKILL.md"));
+    const stamp = await readAgentRegistrationStamp(configRoot);
+    assert.deepEqual(stamp?.tools, ["codex"]);
+    const cfg = await inspectConfig({ filePath: configPath });
+    assert.equal(cfg.status, "valid");
+    assert.deepEqual(cfg.config.agentRules, { codex: true });
+
+    // 2. Same canonical config via symlinked alias serializes cleanly
+    const aliasParent = await mkTemp(t, "scoutline-475-alias-");
+    const aliasHome = path.join(aliasParent, "home-link");
+    await fs.symlink(sharedHome, aliasHome);
+    const aliasConfigRoot = path.join(aliasHome, ".scoutline", "..", ".scoutline");
+    const ioAliasReg = makeInvocation({ stdinIsTTY: false });
+    const aliasExit = await main(["init", "--register", "claude"], {
+      invocation: ioAliasReg.invocation,
+      env: {},
+      agentRegistrationRoots: { home: aliasHome, configRoot: aliasConfigRoot },
+      agentRegistrationCheck: async () => ({ refreshed: false }),
+    });
+    assert.equal(aliasExit, 0, ioAliasReg.stderr.join(""));
+    const cfgAfterAlias = await inspectConfig({ filePath: configPath });
+    assert.equal(cfgAfterAlias.status, "valid");
+    assert.deepEqual(cfgAfterAlias.config.agentRules, { codex: true, claude: true });
+
+    // 3. Unintended physical path outside all isolation roots is still rejected
+    await assert.rejects(
+      withAgentRegistrationLock(path.join(os.homedir(), ".scoutline-unintended-475"), async () => {}),
+      (err) => isTestIsolationViolation(err),
+    );
   });
 
   it("documents --register and headless setup in help, setup.md, README, configuration.md, and CHANGELOG", async () => {

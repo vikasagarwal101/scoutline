@@ -44,10 +44,11 @@ through the same seam as stdout and untouched by cache operations.
 Every `search`, `read`, `research`, and `science` call (including batch ops)
 records a local skeleton journal entry (query, provider, url+title identity,
 content hash; mode `0600`, never uploaded, secrets redacted). Warm cache hits
-record a thin repeat marker when a matching full entry exists under the same
-cache key (fan-out checks capability, query, fan-out mode, supplier set, and
-ordered merged results; pinned search checks query and ordered results for the
-same capability and effective supplier).
+record a thin repeat marker only when an eligible full entry matches under the
+same cache key (fan-out checks capability, query, fan-out mode, supplier set,
+and ordered merged results; pinned search checks query and ordered results for
+the same capability and effective supplier); when no eligible full entry
+matches, the search writes a full entry instead.
 
 - **Prefer `scoutline history recall "<query>"`** offline before re-running a search (`--as-of <date>` filters historically; bodies are not stored without `--save`).
 - Escape hatches: `--no-journal` for one call, `scoutline config set journal false` globally.

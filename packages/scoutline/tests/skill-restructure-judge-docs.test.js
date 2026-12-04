@@ -166,9 +166,9 @@ describe("operational judge guidance, gating, partials & labels (#478 + #479)", 
     const skill = await readSkill("SKILL.md");
     const investigation = await readSkill("references/investigation.md");
 
-    for (const mode of ["comparison", "extraction", "resolution", "audit"]) {
-      assert.ok(skill.includes(mode), `SKILL.md must name workflow kind ${mode}`);
-      assert.ok(investigation.includes(mode), `references/investigation.md must document workflow kind ${mode}`);
+    for (const mode of ["comparison", "extraction", "resolution", "audit", "monitor"]) {
+      assert.ok(skill.includes(`\`${mode}\``), `SKILL.md must name workflow kind \`${mode}\``);
+      assert.ok(investigation.includes(`\`${mode}\``), `references/investigation.md must document workflow kind \`${mode}\``);
     }
     assert.match(skill, /consent-gated/i);
     assert.match(investigation, /consent-gated/i);

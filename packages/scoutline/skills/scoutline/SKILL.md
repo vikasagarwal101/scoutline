@@ -32,7 +32,7 @@ Load these on demand rather than keeping everything in context:
 | `fetch` | Direct binary-safe HTTP client (`--md5`/`--sha256`/`--pdf`/`--raw`) | Credential-free, no AI provider or fallback |
 | `archive` | Wayback Machine `cdx`, `get`, and `diff` | Credential-free, no AI provider |
 | `watch` | Keyless page monitoring (`add`/`list`/`remove`/`run`/`feed`) | Stateful (`~/.scoutline/watch`); rejected under `--isolated` |
-| `crawl` | Multi-page site traversal (Tavily, Firecrawl, Spider.cloud) | Provider-backed; stateful resume rejected under `--isolated` |
+| `crawl` | Multi-page site traversal (Tavily, Firecrawl, Spider.cloud) | Provider-backed; rejected under `--isolated` (async resume state must persist) |
 | `map` | URL-set discovery without page fetches | Provider-backed (Tavily, Firecrawl, Spider.cloud) |
 | `research` | Deep research with citations (7 providers; 4–250 credits) | Provider-backed; `--context` / `--context-stdin`; rejected under `--isolated` |
 | `investigate` | Local EvidencePack pipeline; `--verify`; EXPERIMENTAL `--requirements`, `--workflow`, `--caller-request` | Provider-backed (`audit` and `inspect`/`readEvidence`/`delete` are local/offline) |
@@ -70,8 +70,8 @@ Load these on demand rather than keeping everything in context:
 
 ### Provider Selection & Fallback
 
-- **Precedence**: `--provider <id>` > `SCOUTLINE_PROVIDER` > `routing.<capability>` > quota-ranked configured suppliers > `zai` compatibility default.
-- **Provider fallback is on by default**: selecting a provider that lacks a capability (or fails eligibly at runtime) emits a stderr notice and reroutes in registry order. Pass `--no-fallback`, set `SCOUTLINE_NO_FALLBACK=1`, or run `scoutline config set fallbackEnabled false` to fail loud with `UNSUPPORTED_CAPABILITY` — recommended for cost-sensitive `crawl`/`map`/`research` to avoid double billing.
+- **Precedence** (capability commands): `--provider <id>` > `SCOUTLINE_PROVIDER` > `routing.<capability>` > quota-ranked configured suppliers > `zai` compatibility default. `doctor` and unpinned `quota` are observational: they list or report all configured providers and do not apply routing or quota ranking.
+- **Provider fallback is on by default**: selecting a provider that lacks a capability (or fails eligibly at runtime) emits a stderr notice and reroutes in registry order. Pass `--no-fallback`, set `SCOUTLINE_NO_FALLBACK=1`, or run `scoutline config set fallbackEnabled false` to disable rerouting; capability gaps fail with `UNSUPPORTED_CAPABILITY`, while runtime failures retain their original error. This is recommended for cost-sensitive `crawl`/`map`/`research` to avoid double billing.
 - **Search fan-out**: `--provider a,b` or `--provider all` (or `scoutline config set fanout true`) runs parallel arms (`N` arms = `N` billable calls) and merges with RRF Fusion (`config set fusion occurrence` restores legacy ordering).
 
 ### Investigation Judge & Experimental Modes

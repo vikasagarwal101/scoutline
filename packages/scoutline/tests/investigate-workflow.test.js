@@ -491,6 +491,7 @@ test("audit kind: literal claim over the pinned local checkout accepts", async (
       assert.equal(parsed.kind, "implementation-audit");
       assert.equal(parsed.report.claims[0].status, "supported");
       assert.equal(parsed.report.revision, revision);
+      assert.doesNotMatch(stderr, /semantic judging disabled/);
       assert.ok(parsed.report.coverageNotes.some((note) => note.includes("exact pinned local Git commit")));
       assert.equal(runtime.calls.runtime, 0, "audit never constructs a provider runtime");
       const log = JSON.parse(await readFile(join(dir, "index.json"), "utf8"));

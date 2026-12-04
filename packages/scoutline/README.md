@@ -680,6 +680,10 @@ profiles are metadata-pinned and offline-tested; live compatibility is unverifie
 The selected route needs its own credential
 and explicit transmission consent; keys alone are inert. Without consent,
 deterministic evaluation remains and semantic fields may remain unresolved.
+When effective judge transmission is off and an eligible semantic field remains
+unresolved for lack of a judge, requirements, caller start/continue, and
+judge-backed workflows emit one stderr notice per run. Other partial reasons
+keep their existing diagnostics. Stdout and saved results stay unchanged.
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:

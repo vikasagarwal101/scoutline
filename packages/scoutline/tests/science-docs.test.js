@@ -61,6 +61,14 @@ const skill = fs.readFile(
   new URL("../skills/scoutline/SKILL.md", import.meta.url),
   "utf8",
 );
+const skillCommandsRef = fs.readFile(
+  new URL("../skills/scoutline/references/commands.md", import.meta.url),
+  "utf8",
+);
+const skillProvidersRef = fs.readFile(
+  new URL("../skills/scoutline/references/providers.md", import.meta.url),
+  "utf8",
+);
 const context = fs.readFile(new URL("../../../CONTEXT.md", import.meta.url), "utf8");
 
 /** Slice a doc from a `Science` heading to the next same-or-higher heading. */
@@ -175,16 +183,16 @@ describe("science docs — architecture.md (TASKS T9: the science docs section)"
   });
 });
 
-describe("science docs — SKILL.md (TASKS T9: npm-shipped copy)", () => {
-  it("documents the science command for agents: usage, controls, keyless posture", async () => {
-    // GROUND: TASKS T9 NOTE "SKILL.md is now npm-shipped … T9's
-    // SKILL.md edit rides the shipped copy" + TASKS T9 docs bullet.
-    // Agents are the primary SKILL audience; they need the verb pair,
-    // the controls (PRD AC-7: exactly --author/--year/--venue/--type),
-    // and the keyless fact (DESIGN D2).
-    const text = await skill;
+describe("science docs — bundled skill (TASKS T9 + #476 split: npm-shipped copy)", () => {
+  it("documents the science command in references/commands.md and indexes it in SKILL.md", async () => {
+    // GROUND: TASKS T9 NOTE "SKILL.md is now npm-shipped" + #476 split
+    // (lean SKILL.md command map; full science usage/controls/keyless
+    // posture live in references/commands.md).
+    const entry = await skill;
+    assert.match(entry, /\|\s*`science`\s*\|/, "SKILL.md Commands table must index `science`");
+    const text = await skillCommandsRef;
     const section = scienceSection(text);
-    assert.ok(section, "SKILL.md must have a `Science` heading section");
+    assert.ok(section, "references/commands.md must have a `Science` heading section");
     assert.ok(section.includes("scoutline science search"));
     assert.ok(section.includes("scoutline science get"));
     for (const control of ["--author", "--year", "--venue", "--type"]) {
@@ -193,29 +201,24 @@ describe("science docs — SKILL.md (TASKS T9: npm-shipped copy)", () => {
     assert.match(section, /keyless/i);
   });
 
-  it("capability matrix carries a Science row mapping the suppliers to `scoutline science`", async () => {
-    // GROUND: same as the architecture.md row pin — T2 landed the
-    // columns, T9 lands the row (both surfaces are pinned by
-    // provider-docs-completeness.test.js for column shape; this pins
-    // the row's presence on both).
-    const text = await skill;
+  it("capability matrix in references/providers.md carries a Science row mapping the suppliers to `scoutline science`", async () => {
+    const text = await skillProvidersRef;
     const row = text
       .split("\n")
       .find((line) => line.startsWith("| Science") && line.includes("scoutline science"));
     assert.ok(
       row,
-      "SKILL.md capability matrix must have a `| Science …` row whose Command cell is `scoutline science`",
+      "references/providers.md capability matrix must have a `| Science …` row whose Command cell is `scoutline science`",
     );
   });
 
-  it("retires the stale `adapter ships in a follow-up ticket` wording", async () => {
-    // GROUND: same as the architecture.md stale-wording pin (T3–T5
-    // landed the adapters).
-    const text = await skill;
-    assert.ok(
-      !text.includes("follow-up ticket"),
-      "SKILL.md must not claim the science adapter ships in a follow-up ticket (it shipped)",
-    );
+  it("retires the stale `adapter ships in a follow-up ticket` wording across skill files", async () => {
+    for (const text of await Promise.all([skill, skillCommandsRef, skillProvidersRef])) {
+      assert.ok(
+        !text.includes("follow-up ticket"),
+        "shipped skill files must not claim the science adapter ships in a follow-up ticket (it shipped)",
+      );
+    }
   });
 });
 

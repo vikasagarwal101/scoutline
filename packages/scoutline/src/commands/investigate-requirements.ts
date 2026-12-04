@@ -174,6 +174,11 @@ Requirements mode (EXPERIMENTAL — unified-investigation):
   The selected route needs its own key and explicit consent. Without
   consent deterministic evaluation remains; semantic fields may remain
   unresolved. Selected route/model failures never fall back.
+
+  Requirements, caller start/continue, and judge-backed workflows emit
+  one stderr notice per run when effective judge transmission is off
+  and an eligible semantic field remains unresolved for lack of a judge.
+  Other partial reasons keep their diagnostics. Stdout stays unchanged.
 `;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "question", "scope", "requirements", "evidence", "limits"]);
@@ -467,6 +472,7 @@ export function selectRequirementsJudge(
 // ---------------------------------------------------------------------------
 
 export interface InvestigateRequirementsDeps {
+  readonly onJudgeDisabled?: () => void;
   /**
    * Owned-interruption registrar (correction 7): registers a callback
    * fired on the host's user-interrupt signal (bin: process SIGINT).
@@ -764,6 +770,15 @@ export async function raceWithInterrupt<T>(work: Promise<T>, owned: OwnedInterru
   }
 }
 
+export function hasUnresolvedWithoutJudge(
+  rows: LeanResult["requirements"],
+  canJudge: (id: string) => boolean = () => true,
+): boolean {
+  return Object.entries(rows).some(([id, row]) =>
+    row.status === "unresolved" && row.reason === "no_semantic_judge" && canJudge(id),
+  );
+}
+
 /**
  * `settleComposition` (optional, #520): the typed settlement for an
  * interrupt that cancels the run's PRE-DISPATCH composition — the awaited
@@ -775,7 +790,7 @@ export async function raceWithInterrupt<T>(work: Promise<T>, owned: OwnedInterru
  */
 export async function withRequirementsRuntime<T>(input: unknown, deps: InvestigateRequirementsDeps, host: RuntimeContextHost,
   execute: (input: unknown, unified: LeanUnifiedDeps, observation: () => CallerPhysicalSnapshot, judgeDescriptor?: JudgeDescriptor, readProvenance?: () => readonly (LeanReadProvenance & { servedAt: number })[]) => Promise<{ result: LeanResult; value: T }>, signal?: AbortSignal,
-  settleComposition?: (owned: OwnedInterruption) => void): Promise<{ value: T; projected: CommandResult; secrets: string[]; interrupted: boolean }> {
+  settleComposition?: (owned: OwnedInterruption) => void): Promise<{ value: T; projected: CommandResult; secrets: string[]; interrupted: boolean; judgeTransmissionDisabled: boolean }> {
   const owned = beginOwnedInterruption(deps);
   const abort = (): void => owned.controller.abort();
   signal?.addEventListener("abort", abort, { once: true }); if (signal?.aborted) abort();
@@ -789,7 +804,8 @@ export async function withRequirementsRuntime<T>(input: unknown, deps: Investiga
     });
     // Caller adapter returns an inspectable cancelled handoff; ordinary requirements still settle 130 above.
     const projected = projectResult(run.result, run.secrets, host, run.physical, run.provenance);
-    return { value, projected, secrets: run.secrets, interrupted: owned.controller.signal.aborted };
+    return { value, projected, secrets: run.secrets, interrupted: owned.controller.signal.aborted,
+      judgeTransmissionDisabled: run.judgeTransmissionDisabled };
   } finally { signal?.removeEventListener("abort", abort); owned.release(); }
 }
 
@@ -828,7 +844,7 @@ export async function handleInvestigateRequirements(
     // (never accept-and-drop), then the shared compiler validates the
     // supported subset semantics — zero network on any failure.
     preflightRequirements(input);
-    compileLeanContract(input);
+    const compiled = compileLeanContract(input);
     owned.settle();
 
     const runHost = host ?? {};
@@ -860,7 +876,11 @@ export async function handleInvestigateRequirements(
     owned.settle();
     // Same merged set the dispatcher hands invokeCommand (findings 2/3):
     // the envelope is projected against that one merged list.
-    return projectResult(result.result, result.secrets, runHost, result.physical, result.provenance);
+    const projected = projectResult(result.result, result.secrets, runHost, result.physical, result.provenance);
+    if (result.judgeTransmissionDisabled && hasUnresolvedWithoutJudge(result.result.requirements, id =>
+      compiled.fields.some(field => field.id === id && field.schema.mode === "classification"),
+    )) deps.onJudgeDisabled?.();
+    return projected;
   } finally {
     owned.release();
   }
@@ -899,6 +919,7 @@ function ownJudgeSettings(settings: JudgeSettings | undefined): JudgeSettings | 
  *  the existing requirements/caller/comparison paths is unchanged. */
 export interface ComposedLeanRuntime {
   readonly unified: LeanUnifiedDeps;
+  readonly judgeTransmissionDisabled: boolean;
   readonly secrets: readonly string[];
   readonly physical: PhysicalTotals;
   readonly provenance: readonly LeanReadProvenance[];
@@ -1208,6 +1229,9 @@ export async function composeLeanRuntime(
   };
   return {
     unified,
+    // The native selector returns a descriptor exactly when consent admitted
+    // the judge. Injected runtimes own their collaborators and selection.
+    judgeTransmissionDisabled: deps.requirementsRuntime === undefined && composed.judgeDescriptor === undefined,
     secrets: [...(composed.secrets ?? [])],
     physical,
     provenance,
@@ -1237,13 +1261,15 @@ async function runWithRuntime(
   secrets: string[];
   physical: PhysicalTotals;
   provenance: readonly LeanReadProvenance[];
+  judgeTransmissionDisabled: boolean;
 }> {
   const composed = await composeLeanRuntime(deps, host, owned);
   let result: LeanResult;
   try { result = await execute(input, composed.unified, composed.observation, composed.judgeDescriptor, composed.readProvenance); }
   catch (error) { throw composed.rethrowMeasurement(error) as Error; }
   composed.finalCheck();
-  return { result, secrets: [...composed.secrets], physical: composed.physical, provenance: composed.provenance };
+  return { result, secrets: [...composed.secrets], physical: composed.physical, provenance: composed.provenance,
+    judgeTransmissionDisabled: composed.judgeTransmissionDisabled };
 }
 
 /** Wrap one semantic seam so each engine call's ACTUAL physical attempt

@@ -111,6 +111,27 @@ test("a missing selected-route credential refuses the whole matrix before transp
   assert.equal(fetches.length, 0);
 });
 
+test("whitespace-only selected-route credentials refuse before transport", async () => {
+  const { calls, fetches, deps } = witnesses({
+    env: { OPENROUTER_API_KEY: " \t\n", TYPESAFE_API_KEY: "ts-test-credential" },
+  });
+  await assert.rejects(
+    runMatrix(
+      {
+        run: true,
+        consentTransmit: true,
+        ci: false,
+        profiles: ["openrouter:typesafe/jev-1.14"],
+        operations: ["requirements"],
+      },
+      deps,
+    ),
+    /OPENROUTER_API_KEY/,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(fetches.length, 0);
+});
+
 test("an unsupported profile refuses before transport", async () => {
   const { calls, fetches, deps } = witnesses();
   await assert.rejects(
@@ -270,6 +291,70 @@ test("missing telemetry and rawSupport stay explicitly unavailable", async () =>
   });
 });
 
+test("structural extraction records do not count as semantic judgments", async () => {
+  const parsed = judgedEnvelope("extraction");
+  parsed.result.requirements.field.attemptedRecords.push({
+    trusted: true,
+    assessments: [{ value: "2.4.0" }],
+    metadata: { kind: "extraction", elapsedMs: 999 },
+  });
+  const { deps } = witnesses({
+    invoke: async () => ({ code: 0, stdout: "", stderr: "", parsed }),
+  });
+  const report = await runMatrix(
+    {
+      run: true,
+      consentTransmit: true,
+      ci: false,
+      profiles: ["openrouter:typesafe/jev-1.14"],
+      operations: ["extraction"],
+    },
+    deps,
+  );
+
+  assert.deepEqual(report.rows[0].acceptance, {
+    status: "accepted",
+    acceptedRecords: 1,
+    unacceptedRecords: 0,
+    reasons: [],
+  });
+  assert.equal(report.rows[0].latencyMs.judge, 12.5);
+  assert.deepEqual(report.rows[0].tokenUsage, {
+    status: "available",
+    inputTokens: 20,
+    outputTokens: 5,
+    reasoningTokens: 2,
+  });
+});
+
+test("any observed token field makes incomplete telemetry partial", async () => {
+  const { deps } = witnesses({
+    invoke: async () => ({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      parsed: judgedEnvelope("extraction", { metadata: { usage: { reasoningTokens: 2 } } }),
+    }),
+  });
+  const report = await runMatrix(
+    {
+      run: true,
+      consentTransmit: true,
+      ci: false,
+      profiles: ["openrouter:typesafe/jev-1.14"],
+      operations: ["extraction"],
+    },
+    deps,
+  );
+
+  assert.deepEqual(report.rows[0].tokenUsage, {
+    status: "partial",
+    inputTokens: null,
+    outputTokens: null,
+    reasoningTokens: 2,
+  });
+});
+
 test("an indeterminate partial row records its reason without becoming a harness failure", async () => {
   const { deps } = witnesses({
     invoke: async () => ({
@@ -396,11 +481,7 @@ test("real investigation commands run the full matrix with fake judge transport 
     assert.equal(row.outcome, "complete", JSON.stringify(row));
     assert.equal(row.acceptance.status, "accepted", JSON.stringify(row));
     const tokenBearingCalls = row.operation === "extraction" ? 2 : 1;
-    assert.equal(
-      row.tokenUsage.status,
-      row.operation === "extraction" ? "partial" : "available",
-      JSON.stringify(row),
-    );
+    assert.equal(row.tokenUsage.status, "available", JSON.stringify(row));
     assert.equal(row.tokenUsage.inputTokens, 11 * tokenBearingCalls, JSON.stringify(row));
     assert.equal(row.tokenUsage.outputTokens, 7 * tokenBearingCalls, JSON.stringify(row));
   }
@@ -465,6 +546,51 @@ test("CLI parses repeatable selectors and writes the matrix as JSON stdout", asy
   assert.equal(result.stderr, "");
 });
 
+test("CLI accepts equals-form profile and operation selectors", async () => {
+  let received;
+  const report = { schemaVersion: 1, rows: [], failed: false };
+  const result = await runCli(
+    [
+      "--run",
+      "--consent-transmit",
+      "--profile=openrouter:liquid/d1.2",
+      "--operation=extraction",
+    ],
+    {
+      env: ENV,
+      runMatrix: async (options) => {
+        received = options;
+        return report;
+      },
+    },
+  );
+
+  assert.deepEqual(received, {
+    run: true,
+    consentTransmit: true,
+    ci: false,
+    profiles: ["openrouter:liquid/d1.2"],
+    operations: ["extraction"],
+  });
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.stdout), report);
+});
+
+test("CLI rejects an empty equals-form selector before matrix invocation", async () => {
+  let calls = 0;
+  const result = await runCli(["--run", "--consent-transmit", "--profile="], {
+    env: ENV,
+    runMatrix: async () => {
+      calls += 1;
+      return { schemaVersion: 1, rows: [], failed: false };
+    },
+  });
+
+  assert.equal(result.code, 2);
+  assert.equal(calls, 0);
+  assert.match(result.stderr, /--profile requires a value/);
+});
+
 test("CLI returns exit 1 for a completed matrix containing failed rows", async () => {
   const report = { schemaVersion: 1, rows: [], failed: true };
   const result = await runCli(["--run", "--consent-transmit"], {
@@ -489,7 +615,18 @@ test("CLI failure paths mask credentials", async () => {
   assert.match(result.stderr, /failure/);
 });
 
-test("offline and live-release selectors never select the judge verification CLI", async () => {
+test("release examples enter the package directory before naming the script", async () => {
+  const guide = await readFile(new URL("../../../RELEASING.md", import.meta.url), "utf8");
+  const commands = guide.match(/(?:cd packages\/scoutline && )?node scripts\/live-judge-check\.mjs/g) ?? [];
+  assert.deepEqual(commands, [
+    "cd packages/scoutline && node scripts/live-judge-check.mjs",
+    "cd packages/scoutline && node scripts/live-judge-check.mjs",
+  ]);
+});
+
+test("offline and live-release modes do not invoke the standalone live judge CLI", async () => {
+  // The fake-transport test file itself is intentionally offline-selected by
+  // the glob. Pin only direct selection of the standalone live CLI.
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const runner = await readFile(new URL("../scripts/run-tests.mjs", import.meta.url), "utf8");
   for (const command of Object.values(manifest.scripts)) {

@@ -199,7 +199,7 @@ function judgmentRecords(operation, parsed) {
     return row.attemptedRecords.filter((record) => {
       const kind = record?.metadata?.kind;
       return (typeof kind === "string" && kind.includes("judgment")) ||
-        (Array.isArray(record?.assessments) && record.assessments.length > 0);
+        (kind === undefined && Array.isArray(record?.assessments) && record.assessments.length > 0);
     });
   });
 }
@@ -246,12 +246,15 @@ function summarizeRow(operation, parsed, exitCode, wall) {
 
   const usages = records.map((record) => record?.metadata?.usage);
   const completeUsages = usages.filter((usage) => finiteNumber(usage?.inputTokens) && finiteNumber(usage?.outputTokens));
+  const anyTokenUsage = usages.some((usage) =>
+    ["inputTokens", "outputTokens", "reasoningTokens"].some((key) => finiteNumber(usage?.[key])),
+  );
   const tokenValue = (key) => {
     const values = usages.map((usage) => usage?.[key]).filter(finiteNumber);
     return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0);
   };
   const tokenUsage = {
-    status: completeUsages.length === 0
+    status: !anyTokenUsage
       ? "unavailable"
       : completeUsages.length === records.length
         ? "available"
@@ -298,7 +301,7 @@ export async function runMatrix(options, deps = {}) {
   const env = deps.env ?? process.env;
   const secrets = credentialValues(env);
   const missing = [...new Set(profiles.map((profile) => profile.credential))]
-    .filter((name) => typeof env[name] !== "string" || env[name].length === 0);
+    .filter((name) => typeof env[name] !== "string" || env[name].trim().length === 0);
   if (missing.length > 0) {
     throw new Error(`Missing selected-route credential environment variables: ${missing.join(", ")}.`);
   }
@@ -381,18 +384,21 @@ function parseCli(argv) {
   const options = { run: false, consentTransmit: false, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
+    const separator = argument.indexOf("=");
+    const flag = separator < 0 ? argument : argument.slice(0, separator);
     if (argument === "--run") options.run = true;
     else if (argument === "--consent-transmit") options.consentTransmit = true;
     else if (argument === "--help" || argument === "-h") options.help = true;
-    else if (argument === "--profile" || argument === "--operation") {
-      const value = argv[index + 1];
-      if (value === undefined || value.startsWith("--")) {
-        throw new Error(`${argument} requires a value.`);
+    else if (flag === "--profile" || flag === "--operation") {
+      const inline = separator >= 0;
+      const value = inline ? argument.slice(separator + 1) : argv[index + 1];
+      if (value === undefined || value === "" || (!inline && value.startsWith("--"))) {
+        throw new Error(`${flag} requires a value.`);
       }
-      const key = argument === "--profile" ? "profiles" : "operations";
+      const key = flag === "--profile" ? "profiles" : "operations";
       options[key] ??= [];
       options[key].push(value);
-      index += 1;
+      if (!inline) index += 1;
     } else {
       throw new Error("Unknown argument. Use --help for the supported interface.");
     }

@@ -82,7 +82,7 @@ Run the full matrix only after reviewing the synthetic fixture content,
 selected profiles, route consent, and possible charges:
 
 ```bash
-node scripts/live-judge-check.mjs --run --consent-transmit \
+cd packages/scoutline && node scripts/live-judge-check.mjs --run --consent-transmit \
   > /var/tmp/scoutline-judge-matrix.json
 ```
 
@@ -98,7 +98,7 @@ matrix is three profiles × three operations:
 Repeat `--profile` and `--operation` to narrow the matrix. For example:
 
 ```bash
-node scripts/live-judge-check.mjs --run --consent-transmit \
+cd packages/scoutline && node scripts/live-judge-check.mjs --run --consent-transmit \
   --profile openrouter:liquid/d1.2 \
   --operation extraction \
   > /var/tmp/scoutline-judge-extraction.json

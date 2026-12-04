@@ -8,13 +8,36 @@ import { fileURLToPath } from 'node:url';
 
 const bin = fileURLToPath(new URL('../bin/scoutline.js', import.meta.url));
 const contract = JSON.stringify({schemaVersion:1, question:'What version?', scope:{entity:'Example'}, requirements:{version:{question:'Which version?',schema:{type:'string'}}}});
+const callerStart={schemaVersion:1,operation:'start',requirements:JSON.parse(contract),dataScope:'synthetic',representations:[{format:'text',content:'Version 2.4.'}]};
+const callerDescriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set(['search']),create:()=>{throw Error('must not create');}};
+function assertFirstRun(result) {
+  assert.equal(result.status,3,result.stderr);
+  const lines=result.stderr.trim().split('\n');
+  assert.equal(lines.length,1,result.stderr);
+  const error=JSON.parse(lines[0]);
+  assert.equal(error.code,'CONFIGURATION_ERROR');
+  assert.match(error.error,/scoutline init/);
+  assert.match(error.error,/Z_AI_API_KEY/);
+  assert.doesNotMatch(result.stderr,/no-fallback|skipping/);
+}
+async function seedCallerRecord(storeRoot) {
+  const {handleInvestigateCaller}=await import('../dist/commands/investigate-caller.js');
+  const result=await handleInvestigateCaller(callerStart,storeRoot,{
+    now:()=>0,
+    requirementsRuntime:()=>({acquisitionOptions:{},engineDeps:{judge:null,candidateJudge:null},secrets:[]}),
+  },{providerDescriptors:[callerDescriptor],env:{},secrets:[]});
+  assert.equal(result.kind,'data');
+  return result.data;
+}
+
 function run(args, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'scoutline-first-run-'));
   try {
     for (const dir of ['home','tmp','cache']) mkdirSync(join(root, dir));
     const preload = join(root, 'block-network.cjs');
     const attempts = join(root, 'network-attempts');
-    writeFileSync(preload, `const fs=require('node:fs'); const net=require('node:net'); const hit=()=>{fs.appendFileSync(${JSON.stringify(attempts)},'attempt'); throw Error('network blocked');}; global.fetch=hit; net.Socket.prototype.connect=hit;`);
+    // Retained-record locks use local AF_UNIX probes; block only remote provider dispatch.
+    writeFileSync(preload, `const fs=require('node:fs'); const net=require('node:net'); const hit=()=>{fs.appendFileSync(${JSON.stringify(attempts)},'attempt'); throw Error('network blocked');}; global.fetch=hit; const connect=net.Socket.prototype.connect; net.Socket.prototype.connect=function(...args){const target=args[0],options=Array.isArray(target)?target[0]:target; if(typeof options==='string'||(options&&typeof options==='object'&&typeof options.path==='string'))return connect.apply(this,args); return hit();};`);
     const result = spawnSync(process.execPath, [bin, ...args], { encoding:'utf8', env:{ PATH:process.env.PATH, HOME:join(root,'home'), TMPDIR:join(root,'tmp'), SCOUTLINE_CACHE_DIR:join(root,'cache'), NODE_OPTIONS:`--require=${preload}`, NO_COLOR:'1', ...extra } });
     assert.equal(existsSync(attempts), false, 'no network dispatch');
     return result;
@@ -33,6 +56,58 @@ for (const args of [['search','test'], ['investigate','test'], ['investigate','-
     assert.doesNotMatch(result.stderr,/no-fallback|skipping/);
   });
 }
+test('caller start without credentials emits one setup error before record creation',()=>{
+  const root=mkdtempSync(join(tmpdir(),'scoutline-caller-first-run-'));
+  try {
+    const storeRoot=join(root,'records');
+    const result=run(['investigate','--caller-request-json',JSON.stringify(callerStart)],{SCOUTLINE_INVESTIGATIONS_DIR:storeRoot});
+    assertFirstRun(result);
+    assert.equal(existsSync(storeRoot),false,'no caller record creation');
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('caller continue without credentials emits one setup error without mutating its stored record',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'scoutline-caller-continue-first-run-'));
+  try {
+    const seeded=await seedCallerRecord(root);
+    const result=run(['investigate','--caller-request-json',JSON.stringify({schemaVersion:1,operation:'continue',investigationRef:seeded.investigationRef,expectedRevision:seeded.committedRevision,dataScope:'synthetic'})],{SCOUTLINE_INVESTIGATIONS_DIR:root});
+    assertFirstRun(result);
+    const {readCallerRecord}=await import('../dist/lib/lean-caller-rounds.js');
+    const retained=await readCallerRecord(root,seeded.investigationRef);
+    assert.equal(retained.snapshot.revision,1);
+    assert.equal(retained.history.length,1);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('caller explicit provider pins retain normal handoffs without setup guidance',()=>{
+  for (const env of [{}, {SCOUTLINE_PROVIDER:'tavily'}]) {
+    const result=run(['investigate','--caller-request-json',JSON.stringify(callerStart),...(env.SCOUTLINE_PROVIDER?[]:['--provider','tavily'])],env);
+    assert.equal(result.status,1,result.stderr);
+    const handoff=JSON.parse(result.stdout);
+    assert.equal(handoff.kind,'caller-assisted-investigation');
+    assert.match(handoff.investigationRef,/^inv_[0-9a-f]{32}$/);
+    assert.equal(handoff.revision,1);
+    assert.doesNotMatch(result.stderr,/scoutline init/);
+  }
+});
+
+test('caller invalid contracts retain validation precedence without network',()=>{
+  const invalid={...callerStart,requirements:{...JSON.parse(contract),requirements:{'bad id':{question:'Which version?',schema:{type:'string'}}}}};
+  const result=run(['investigate','--caller-request-json',JSON.stringify(invalid)]);
+  assert.equal(result.status,1,result.stderr);
+  assert.equal(JSON.parse(result.stderr).code,'VALIDATION_ERROR');
+  assert.doesNotMatch(result.stderr,/scoutline init/);
+});
+
+test('caller injected runtime is not presumed unconfigured',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'scoutline-caller-injected-first-run-'));
+  try {
+    const seeded=await seedCallerRecord(root);
+    assert.equal(seeded.revision,1);
+    assert.equal(seeded.physical.total,0);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
 test('doctor preserves matrix and adds one setup hint',()=>{
   const result=run(['doctor','--no-tools']);
   assert.equal(result.status,1);

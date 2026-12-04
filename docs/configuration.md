@@ -402,6 +402,12 @@ eligibility for the unpinned steps; explicit and environment pins take
 precedence. Unknown or empty pins fail fast with `VALIDATION_ERROR` before
 any Provider invocation.
 
+With no configured search provider and neither pin, `search` and the plain,
+requirements-mode, and caller-assisted (`start`/`continue`) `investigate`
+paths report an actionable `scoutline init` setup error before provider
+dispatch. Caller request/contract validation retains precedence, and offline
+caller operations remain credential-free.
+
 `doctor` lists every provider; unpinned `quota` reports all configured
 providers. These observational commands do not use routing or quota ranking
 to choose a supplier.

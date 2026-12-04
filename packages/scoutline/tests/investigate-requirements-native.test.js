@@ -372,10 +372,13 @@ test("caller fake route: exact POST works and unrelated origin refuses", async (
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const FAKE_HTTP = `${SCRATCH}/fake-http.mjs`;
-import { writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 writeFileSync(
   FAKE_HTTP,
   `import { appendFileSync } from "node:fs";
+const mark = (event, extra = {}) =>
+  appendFileSync(process.env.COLD_TRACE, JSON.stringify({ event, ...extra }) + "\\n");
 // Deliberate private startup stimulus; readiness must still come from next().
 if (process.env.COLD_STARTUP_DELAY_MS)
   await new Promise(resolve => setTimeout(resolve, Number(process.env.COLD_STARTUP_DELAY_MS)));
@@ -383,6 +386,7 @@ if (process.env.COLD_STARTUP_DELAY_MS)
 // after an actual first next() remains pending through a microtask checkpoint.
 const originalIterator = process.stdin[Symbol.asyncIterator];
 process.stdin[Symbol.asyncIterator] = function (...args) {
+  mark("stdin-iterator-opened");
   const iterator = Reflect.apply(originalIterator, this, args);
   let first = true;
   return new Proxy(iterator, {
@@ -394,11 +398,11 @@ process.stdin[Symbol.asyncIterator] = function (...args) {
           let settled = false;
           Promise.resolve(pending).then(step => {
             settled = true;
-            if (step.done) appendFileSync(process.env.COLD_TRACE, JSON.stringify({ event: "stdin-eof" }) + "\\n");
+            if (step.done) mark("stdin-eof");
           }, () => { settled = true; });
           queueMicrotask(() => {
             if (!settled && process.env.COLD_SUPPRESS_PENDING_MARKER !== "1")
-              appendFileSync(process.env.COLD_TRACE, JSON.stringify({ event: "stdin-next-pending" }) + "\\n");
+              mark("stdin-next-pending");
           });
         }
         return pending;
@@ -409,9 +413,14 @@ process.stdin[Symbol.asyncIterator] = function (...args) {
   });
 };
 if (process.env.COLD_OBSERVE_SIGINT === "1")
-  process.on("SIGINT", () =>
-    appendFileSync(process.env.COLD_TRACE, JSON.stringify({ event: "sigint-observed" }) + "\\n"),
-  );
+  process.on("SIGINT", () => mark("sigint-observed"));
+// Record production SIGINT handler entry after the preload observer above.
+const originalProcessOn = process.on.bind(process);
+process.on = function (event, listener) {
+  if (event === "SIGINT") mark("sigint-handler-registered");
+  return originalProcessOn(event, listener);
+};
+process.on("exit", (code) => mark("child-exit", { code }));
 globalThis.fetch = async (url, init = {}) => {
   const target = String(url);
   appendFileSync(process.env.COLD_TRACE, JSON.stringify({ url: target, method: init.method ?? "GET" }) + "\\n");
@@ -419,7 +428,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (process.env.COLD_HANG_JUDGE === "1") {
       return new Promise((_resolve, reject) => {
         init.signal?.addEventListener("abort", () => {
-          appendFileSync(process.env.COLD_TRACE, JSON.stringify({ event: "native-abort" }) + "\\n");
+          mark("native-abort");
           reject(new DOMException("aborted", "AbortError"));
         }, { once: true });
       });
@@ -441,20 +450,22 @@ globalThis.fetch = async (url, init = {}) => {
 );
 
 import { spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 
-function childEnv(extra) {
+function childEnv(extra, runRoot = SCRATCH) {
   const env = {
     PATH: "/usr/bin:/bin",
-    HOME: SCRATCH,
+    HOME: runRoot,
+    XDG_CONFIG_HOME: join(runRoot, "xdg-config"),
+    XDG_CACHE_HOME: join(runRoot, "xdg-cache"),
     NODE_OPTIONS:process.env.NODE_OPTIONS,
     TMPDIR:process.env.TMPDIR,
     COLD_OBSERVE_SIGINT: "1",
-    SCOUTLINE_CONFIG_DIR: join(SCRATCH, "bin-config"),
-    SCOUTLINE_CACHE_DIR: join(SCRATCH, "bin-cache"),
-    SCOUTLINE_ARTIFACTS_DIR: join(SCRATCH, "bin-artifacts"),
+    SCOUTLINE_CONFIG_DIR: join(runRoot, "bin-config"),
+    SCOUTLINE_CACHE_DIR: join(runRoot, "bin-cache"),
+    SCOUTLINE_ARTIFACTS_DIR: join(runRoot, "bin-artifacts"),
     TAVILY_API_KEY: "synthetic-key",
-    COLD_TRACE: join(SCRATCH, "trace.jsonl"),
+    COLD_TRACE: join(runRoot, "trace.jsonl"),
     ...extra,
   };
   // Preserve the released parent network refusal and exact-root observer.
@@ -462,24 +473,76 @@ function childEnv(extra) {
   return env;
 }
 
-function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitForPendingStdin = false, lifetimeMs = 15000, onChild } = {}) {
+async function readTraceSafe(tracePath) {
+  let text;
+  try {
+    text = await readFile(tracePath, "utf8");
+  } catch (error) {
+    return [{
+      event: "trace-read-error",
+      code: error?.code ?? null,
+      message: error instanceof Error ? error.message : String(error),
+    }];
+  }
+  const events = [];
+  for (const line of text.trim().split("\n")) {
+    if (!line) continue;
+    try {
+      events.push(JSON.parse(line));
+    } catch (error) {
+      events.push({
+        event: "trace-parse-error",
+        line: line.slice(0, 200),
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return events;
+}
+
+function appendParentMarker(tracePath, event, extra = {}, errors = [], appendTrace = appendFileSync) {
+  try {
+    appendTrace(tracePath, JSON.stringify({ event, ...extra }) + "\n");
+  } catch (error) {
+    if (errors.length < 16) {
+      errors.push({
+        event: "parent-trace-write-error",
+        failedEvent: event,
+        code: error?.code ?? null,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitForPendingStdin = false, lifetimeMs = 15000, onChild, appendTrace = appendFileSync } = {}) {
   return new Promise((resolve, reject) => {
-    const env = childEnv(extraEnv);
+    // Isolate every child invocation in its own config/cache/artifacts/trace root
+    // so an intentional SIGKILL watchdog can never orphan config-write.lock for
+    // subsequent compiled-bin runs.
+    const runRoot = join(SCRATCH, `run-${randomUUID()}`);
+    mkdirSync(runRoot, { recursive: true });
+    const env = childEnv(extraEnv, runRoot);
+    writeFileSync(env.COLD_TRACE, "");
     let child;
     try {
       child = spawn(process.execPath, ["--import", FAKE_HTTP, join(ROOT, "bin", "scoutline.js"), ...args], {
         cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"], execArgv: [],
       });
     } catch {
-      reject(Object.assign(new Error("native fixture spawn failed"), { code: "NATIVE_FIXTURE_SPAWN" }));
+      reject(Object.assign(new Error("native fixture spawn failed"), { code: "NATIVE_FIXTURE_SPAWN", tracePath: env.COLD_TRACE }));
       return;
     }
     let out = "", err = "", failure, closed = false, settled = false, pollTimer;
     let polling = Promise.resolve();
+    const markerErrors = [];
+    const mark = (event, extra = {}) =>
+      appendParentMarker(env.COLD_TRACE, event, extra, markerErrors, appendTrace);
     const fail = (code) => {
       if (closed || failure) return;
-      failure = Object.assign(new Error(`native fixture failure: ${code}`), { code, childPid: child.pid });
-      child.kill("SIGKILL");
+      failure = Object.assign(new Error(`native fixture failure: ${code}`), { code, childPid: child.pid, tracePath: env.COLD_TRACE });
+      try { child.kill("SIGKILL"); } catch { /* Best-effort kill; close listener settles. */ }
+      mark("parent-watchdog", { code, childPid: child.pid });
     };
     // This lifetime owner is independent of readiness/dispatch polls.
     const watchdog = setTimeout(() => fail("NATIVE_FIXTURE_WATCHDOG"), lifetimeMs);
@@ -492,14 +555,21 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
       closed = true;
       clearTimeout(watchdog);
       clearTimeout(pollTimer);
+      mark("parent-close", { code, signal });
       // Join every in-flight poll/write continuation before settlement.
-      await polling;
+      await polling.catch(() => undefined);
+      const trace = [...(await readTraceSafe(env.COLD_TRACE)), ...markerErrors];
       if (settled) return;
       settled = true;
-      if (failure) reject(failure);
-      else resolve({ code, signal, out, err, child });
+      if (failure) {
+        failure.trace = trace;
+        failure.configDir = env.SCOUTLINE_CONFIG_DIR;
+        failure.message = `${failure.message} (markers=${JSON.stringify(trace)})`;
+        reject(failure);
+      } else {
+        resolve({ code, signal, out, err, child, trace, tracePath: env.COLD_TRACE, configDir: env.SCOUTLINE_CONFIG_DIR });
+      }
     });
-    const mark = event => appendFileSync(env.COLD_TRACE, JSON.stringify({ event }) + "\n");
     const act = async () => {
       if (closed || failure) return;
       if (stdinChunk !== undefined) {
@@ -533,7 +603,7 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
       if (closed || failure) return;
       polling = poll().catch(() => fail("NATIVE_FIXTURE_TRACE_OR_WRITE"));
     };
-    try { onChild?.(child); }
+    try { onChild?.(child, env.COLD_TRACE, env.SCOUTLINE_CONFIG_DIR); }
     catch { fail("NATIVE_FIXTURE_OUTER_HOOK"); }
     if (waitForPendingStdin || afterDispatch !== undefined) startPoll();
     else polling = act().catch(() => fail("NATIVE_FIXTURE_WRITE"));
@@ -543,30 +613,40 @@ function runBin(args, extraEnv, { killSignal, afterDispatch, stdinChunk, waitFor
 // The outer owner stays active even when a counterfactual disables the helper
 // watchdog. It always joins the exact child and helper outcome before returning.
 async function runBinWithOuter(args, extraEnv, options, outerMs = 2000) {
-  let child, closed, outerExpired = false;
+  let child, closed, tracePath, configDir, outerExpired = false;
+  const outerMarkerErrors = [];
+  const appendTrace = options?.appendTrace ?? appendFileSync;
   const timer = setTimeout(() => {
     outerExpired = true;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* Best-effort outer cleanup. */ }
+    }
+    if (tracePath) appendParentMarker(tracePath, "outer-expired", {}, outerMarkerErrors, appendTrace);
   }, outerMs);
   let observed;
   try {
-    observed = runBin(args, extraEnv, { ...options, onChild: (owned) => {
+    observed = runBin(args, extraEnv, { ...options, onChild: (owned, childTracePath, childConfigDir) => {
       child = owned;
+      tracePath = childTracePath;
+      configDir = childConfigDir;
       closed = new Promise((resolve) => owned.once("close", (code, signal) => resolve({ code, signal })));
     } }).then(result => ({ result }), error => ({ error }));
     const outcome = await observed;
     const close = await closed;
-    return { ...outcome, outerExpired, close, pid: child.pid };
+    const baseTrace = outcome.result?.trace ?? outcome.error?.trace ?? (tracePath ? await readTraceSafe(tracePath) : []);
+    const trace = outerMarkerErrors.length > 0 ? [...baseTrace, ...outerMarkerErrors] : baseTrace;
+    return { ...outcome, outerExpired, close, pid: child.pid, trace, tracePath, configDir };
   } finally {
     clearTimeout(timer);
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* Best-effort outer cleanup. */ }
+    }
     await closed;
     await observed;
   }
 }
 
 test("compiled helper watchdog: missing dispatch fails boundedly and joins its exact child", async () => {
-  await writeFile(childEnv({}).COLD_TRACE, "");
   const r = await runBinWithOuter(
     ["investigate", "--provider", "tavily", "--requirements", "-"], {},
     { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 200 },
@@ -575,11 +655,12 @@ test("compiled helper watchdog: missing dispatch fails boundedly and joins its e
   assert.equal(r.outerExpired, false, "helper reaps before independent outer deadline");
   assert.equal(r.error.childPid, r.pid, "diagnostic identifies exact owned child");
   assert.deepEqual(r.close, { code: null, signal: "SIGKILL" }, "forced cleanup is joined and cannot qualify as natural130");
+  assert.ok(r.trace.some(e => e.event === "parent-watchdog" && e.code === "NATIVE_FIXTURE_WATCHDOG"), "watchdog marker recorded");
+  assert.ok(r.trace.some(e => e.event === "parent-close" && e.signal === "SIGKILL"), "independent close marker recorded");
 });
 
 
 test("compiled helper watchdog: missing pending marker is a fixed bounded fixture failure", async () => {
-  await writeFile(childEnv({}).COLD_TRACE, "");
   const r = await runBinWithOuter(
     ["investigate", "--provider", "tavily", "--requirements", "-"],
     { COLD_SUPPRESS_PENDING_MARKER: "1" },
@@ -589,24 +670,29 @@ test("compiled helper watchdog: missing pending marker is a fixed bounded fixtur
   assert.equal(r.error.childPid, r.pid);
   assert.equal(r.outerExpired, false);
   assert.deepEqual(r.close, { code: null, signal: "SIGKILL" });
+  assert.ok(r.trace.some(e => e.event === "parent-watchdog" && e.code === "NATIVE_FIXTURE_WATCHDOG"), "watchdog marker recorded");
+  assert.ok(r.trace.some(e => e.event === "parent-close" && e.signal === "SIGKILL"), "independent close marker recorded");
 });
 
 test("compiled bin: SIGINT on an open stdin pipe (no EOF) settles 130 without forced kill", async () => {
-  await writeFile(childEnv({}).COLD_TRACE, "");
   const owned = await runBinWithOuter(
     ["investigate", "--provider", "tavily", "--requirements", "-"],
     { COLD_STARTUP_DELAY_MS: "3500" },
     { killSignal: "SIGINT", stdinChunk: '{"schemaVersion":1,', waitForPendingStdin: true },
     12000,
   );
-  assert.equal(owned.outerExpired, false, "independent outer cleanup must not be needed");
+  assert.equal(owned.outerExpired, false, `independent outer cleanup must not be needed: ${JSON.stringify(owned.trace)}`);
   if (owned.error) throw owned.error;
   const r = owned.result;
-  const trace = (await readFile(childEnv({}).COLD_TRACE, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
+  const trace = r.trace;
+  const handler = trace.findIndex(e => e.event === "sigint-handler-registered");
   const pending = trace.findIndex(e => e.event === "stdin-next-pending");
   const write = trace.findIndex(e => e.event === "parent-stdin-write");
   const signal = trace.findIndex(e => e.event === "parent-signal");
-  assert.ok(pending >= 0 && write > pending && signal > write, `actual pending-next must precede partial input and SIGINT: ${JSON.stringify(trace)}`);
+  const sigint = trace.findIndex(e => e.event === "sigint-observed");
+  const exit = trace.findIndex(e => e.event === "child-exit" && e.code === 130);
+  assert.ok(handler >= 0 && pending > handler && write > pending && signal > write, `handler registration and pending-next must precede partial input and SIGINT: ${JSON.stringify(trace)}`);
+  assert.ok(sigint > signal && exit > sigint, `SIGINT delivery and 130 exit marker must be recorded: ${JSON.stringify(trace)}`);
   assert.equal(trace.some(e => e.event === "stdin-eof"), false, "no EOF was delivered");
   assert.equal(r.signal, null, "no raw signal death");
   assert.equal(r.code, 130, `expected owned 130, got ${r.code}`);
@@ -617,7 +703,6 @@ test("compiled bin: SIGINT during an in-flight native judge request aborts and s
   // The judge hangs until abort (COLD_HANG_JUDGE); SIGINT mid-flight
   // must fire the run's owned signal, the native fetch rejects with
   // AbortError, and the trace shows NO dispatch after the abort.
-  await writeFile(childEnv({}).COLD_TRACE, "");
   const r = await runBin(
     [
       "investigate", "--provider", "tavily", "--requirements-json", JSON.stringify(CONTRACT), "--no-cache",
@@ -627,11 +712,62 @@ test("compiled bin: SIGINT during an in-flight native judge request aborts and s
   );
   assert.equal(r.signal, null, "no raw signal death");
   assert.equal(r.code, 130, `expected owned 130, got ${r.code}`);
-  const trace = (await readFile(childEnv({}).COLD_TRACE, "utf8")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const trace = r.trace;
+  const handler = trace.findIndex(e => e.event === "sigint-handler-registered");
+  const judgeReq = trace.findIndex(e => typeof e.url === "string" && e.url.includes("api.typesafe.ai"));
+  const signal = trace.findIndex(e => e.event === "parent-signal");
+  const sigint = trace.findIndex(e => e.event === "sigint-observed");
   const abortIndex = trace.findIndex((e) => e.event === "native-abort");
-  assert.ok(abortIndex >= 0, "native abort must be observed");
+  const exit = trace.findIndex(e => e.event === "child-exit" && e.code === 130);
+  assert.ok(handler >= 0 && judgeReq > handler && signal > judgeReq, `handler and judge transport must precede SIGINT: ${JSON.stringify(trace)}`);
+  assert.ok(sigint > signal && abortIndex >= 0 && exit > abortIndex, `SIGINT delivery, native abort, and 130 exit marker must be observed: ${JSON.stringify(trace)}`);
   const after = trace.slice(abortIndex + 1).filter((e) => e.url !== undefined);
   assert.equal(after.length, 0, "no HTTP after the abort");
+});
+
+test("compiled bin: orphaned config-write.lock in prior SIGKILL run cannot block subsequent SIGINT runs", async () => {
+  const first = await runBinWithOuter(
+    ["investigate", "--provider", "tavily", "--requirements", "-"], {},
+    { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 200 },
+  );
+  assert.equal(first.error?.code, "NATIVE_FIXTURE_WATCHDOG");
+  const orphanLock = join(first.configDir, "config-write.lock");
+  mkdirSync(orphanLock, { recursive: true, mode: 0o700 });
+  writeFileSync(join(orphanLock, `owner-${randomUUID()}`), "");
+  const second = await runBin(
+    ["investigate", "--provider", "tavily", "--requirements-json", JSON.stringify(CONTRACT), "--no-cache"],
+    { TYPESAFE_API_KEY: "synthetic-judge-key", SCOUTLINE_JUDGE: "typesafe", SCOUTLINE_JUDGE_TRANSMIT: "1", COLD_HANG_JUDGE: "1" },
+    { killSignal: "SIGINT", afterDispatch: "api.typesafe.ai" },
+  );
+  assert.notEqual(second.configDir, first.configDir, "each child invocation owns an isolated config dir");
+  assert.equal(second.signal, null);
+  assert.equal(second.code, 130);
+});
+
+test("compiled helper watchdog: marker write failure cannot block SIGKILL cleanup or settlement", async () => {
+  const enospcAppend = () => {
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  };
+  const inner = await runBinWithOuter(
+    ["investigate", "--provider", "tavily", "--requirements", "-"], {},
+    { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 150, appendTrace: enospcAppend },
+    2000,
+  );
+  assert.equal(inner.error?.code, "NATIVE_FIXTURE_WATCHDOG", "primary watchdog error preserved under ENOSPC");
+  assert.equal(inner.error?.childPid, inner.pid);
+  assert.equal(inner.outerExpired, false);
+  assert.deepEqual(inner.close, { code: null, signal: "SIGKILL" }, "watchdog SIGKILL still executes");
+  assert.ok(inner.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "parent-watchdog" && e.code === "ENOSPC"), "watchdog write failure recorded");
+  assert.ok(inner.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "parent-close" && e.code === "ENOSPC"), "close write failure recorded");
+
+  const outer = await runBinWithOuter(
+    ["investigate", "--provider", "tavily", "--requirements", "-"], {},
+    { afterDispatch: "deliberately-impossible-dispatch", killSignal: "SIGINT", lifetimeMs: 5000, appendTrace: enospcAppend },
+    150,
+  );
+  assert.equal(outer.outerExpired, true, "outer owner expiration settles cleanly under ENOSPC");
+  assert.deepEqual(outer.close, { code: null, signal: "SIGKILL" }, "outer SIGKILL still executes");
+  assert.ok(outer.trace.some(e => e.event === "parent-trace-write-error" && e.failedEvent === "outer-expired" && e.code === "ENOSPC"), "outer write failure recorded");
 });
 
 

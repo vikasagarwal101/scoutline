@@ -817,6 +817,9 @@ describe("init --register non-interactive agent registration (#475)", () => {
       enteredInitialLock = resolve;
     });
     let releaseInitialLock;
+    t.after(() => {
+      releaseInitialLock?.();
+    });
     const initialLockPromise = withAgentRegistrationLock(nestedConfigRoot, async () => {
       enteredInitialLock();
       await new Promise((resolve) => {
@@ -829,12 +832,19 @@ describe("init --register non-interactive agent registration (#475)", () => {
     await fs.stat(path.dirname(nestedConfigRoot));
     await assert.rejects(fs.stat(nestedConfigRoot));
 
+    let unregReachedPreLock;
+    const unregReachedPreLockPromise = new Promise((resolve) => {
+      unregReachedPreLock = resolve;
+    });
     let unregEnteredClear = false;
     let markEnteredClear;
     const enteredClearPromise = new Promise((resolve) => {
       markEnteredClear = resolve;
     });
     let releaseClear;
+    t.after(() => {
+      releaseClear?.();
+    });
     const baseStore = createDefaultConfigStore({ filePath: nestedConfigPath });
     const barrierUnregStore = {
       ...baseStore,
@@ -854,43 +864,58 @@ describe("init --register non-interactive agent registration (#475)", () => {
       env: {},
       agentRegistrationRoots: { home: nestedHome, configRoot: nestedConfigRoot },
       initConfigStore: barrierUnregStore,
-      agentRegistrationCheck: async () => ({ refreshed: false }),
+      agentRegistrationCheck: async () => {
+        unregReachedPreLock();
+        return { refreshed: false };
+      },
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await unregReachedPreLockPromise;
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(unregEnteredClear, false, "unregister waiter must block on initial canonical lock");
     releaseInitialLock();
     await initialLockPromise;
 
     await enteredClearPromise;
-    let regCompleted = false;
-    let markRegStarted;
-    const regStartedPromise = new Promise((resolve) => {
-      markRegStarted = resolve;
+    let regReachedPreLock;
+    const regReachedPreLockPromise = new Promise((resolve) => {
+      regReachedPreLock = resolve;
     });
+    let regEnteredCriticalSection = false;
+    let markRegEnteredCriticalSection;
+    const regEnteredCriticalSectionPromise = new Promise((resolve) => {
+      markRegEnteredCriticalSection = resolve;
+    });
+    const regStore = {
+      ...baseStore,
+      async mergeAgentRules(updates, opts) {
+        regEnteredCriticalSection = true;
+        markRegEnteredCriticalSection();
+        return baseStore.mergeAgentRules(updates, opts);
+      },
+    };
     const ioReg = makeInvocation({ stdinIsTTY: false });
     const regPromise = main(["init", "--register", "codex"], {
       invocation: ioReg.invocation,
       env: {},
       agentRegistrationRoots: { home: nestedHome, configRoot: nestedConfigRoot },
+      initConfigStore: regStore,
       agentRegistrationCheck: async () => {
-        markRegStarted();
+        regReachedPreLock();
         return { refreshed: false };
       },
-    }).then((code) => {
-      regCompleted = true;
-      return code;
     });
 
-    await regStartedPromise;
-    await Promise.resolve();
+    await regReachedPreLockPromise;
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(
-      regCompleted,
+      regEnteredCriticalSection,
       false,
-      "register must block on the same canonical immediate-parent lock held by the former waiter",
+      "register must not enter its critical section while the former waiter holds the canonical lock",
     );
     releaseClear();
 
+    await regEnteredCriticalSectionPromise;
     const [unregExit, regExit] = await Promise.all([unregPromise, regPromise]);
     assert.equal(unregExit, 0, ioUnreg.stderr.join(""));
     assert.equal(regExit, 0, ioReg.stderr.join(""));

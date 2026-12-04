@@ -37,6 +37,7 @@ import {
   composeLeanRuntime,
   countingSeam,
   beginOwnedInterruption,
+  inputInterruption,
   raceWithInterrupt,
   type OwnedInterruption,
   physicalAttemptCeiling,
@@ -380,9 +381,10 @@ export type WorkflowHost = Parameters<typeof withRequirementsRuntime>[2];
 
 /**
  * Typed interruption settlement for the EXTRACTION branch's post-kind,
- * pre-dispatch checkpoints and its manifest catch. Unlike the legacy
- * `owned.settle()` (a ValidationError with exit 130 — the pre-kind and
- * other-kind branches keep it, unchanged), this throws the shared
+ * pre-dispatch checkpoints and its manifest catch. The pre-kind input
+ * stage uses `inputInterruption`; legacy `owned.settle()` (a
+ * ValidationError with exit 130) remains at the other post-input
+ * checkpoints. This throws the shared
  * `CancellationError` so a user interrupt serializes as USER_CANCELLED
  * with exit 130 and NO HTTP status, and never replaces a typed
  * cancellation already thrown by the manifest seam. `owned.release()`
@@ -406,15 +408,16 @@ export async function handleInvestigateWorkflow(
   // envelope validation, runtime composition and delivery all sit inside
   // the signal window; an interrupt settles 130.
   const owned = beginOwnedInterruption(deps);
+  const inputOwned = inputInterruption(owned, "investigate workflow");
   try {
-    owned.settle();
+    inputOwned.settle();
     const text = await raceWithInterrupt(
       args.source.kind === "stdin"
         ? deps.readStdin(owned.controller.signal)
         : deps.readFile(args.source.path),
-      owned,
+      inputOwned,
     );
-    owned.settle();
+    inputOwned.settle();
     if (Buffer.byteLength(text, "utf8") > MAX_REQUIREMENTS_BYTES) {
       throw new ValidationError(`workflow document exceeds the ${MAX_REQUIREMENTS_BYTES}-byte input ceiling.`);
     }

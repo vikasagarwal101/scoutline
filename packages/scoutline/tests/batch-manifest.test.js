@@ -9,7 +9,7 @@ import { PROVIDER_IDS } from "../dist/providers/types.js";
  * Pins the D2 strict parse (schema gate, name rules, allowlist, per-command
  * input tables, provider pins, output dirs, op-count cap, first-offender
  * errors) and the D2.8 `compileInput → argv` compiler snapshots.
- * Tests import dist/ per AGENTS.md (build before test).
+ * Tests import dist/ per CONTRIBUTING.md (build before test).
  */
 
 const D3_MESSAGE =

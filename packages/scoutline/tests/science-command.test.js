@@ -62,6 +62,7 @@ import { fileURLToPath } from "node:url";
 
 import { main, REJECT_MAX_CHARS_COMMANDS } from "../dist/index.js";
 import { createArxivDescriptor } from "../dist/providers/arxiv/adapter.js";
+import { createOpenalexDescriptor } from "../dist/providers/openalex/adapter.js";
 import { ApiError, UnsupportedOptionError } from "../dist/lib/errors.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 import { withTempDir } from "./helpers/temp-dir.js";
@@ -1321,4 +1322,81 @@ describe("science get fallback honors persisted config.fallbackEnabled (T10 prec
       assert.match(stderr.join(""), /rerouting to crossref/);
     });
   });
+});
+
+describe("science provider selector (#464)", () => {
+  const doi = "10.1038/nature12373";
+  const work = {
+    id: "https://openalex.org/W2756018616",
+    doi: `https://doi.org/${doi}`,
+    title: "Synthetic OpenAlex work",
+  };
+  const cases = [
+    { name: "canonical flag", flag: "openalex" },
+    { name: "mixed-case flag", flag: "OpenAlex" },
+    { name: "padded flag overrides env", flag: " OpenAlex ", env: "pubmed" },
+    { name: "canonical env", env: "openalex" },
+    { name: "mixed-case env", env: "OPENALEX" },
+    { name: "padded env", env: " OpenAlex " },
+    { name: "canonical all overrides env", flag: "all", env: "zai", unpinned: true },
+    { name: "default", unpinned: true },
+    { name: "blank env", env: " \t ", unpinned: true },
+    { name: "unknown", flag: " NoSuchProvider ", error: /Unknown provider " NoSuchProvider "/ },
+    { name: "non-science", env: "zai", error: /Provider "zai".*(?:not configured|not available)/ },
+    { name: "unavailable", flag: "crossref", error: /Provider "crossref".*(?:not configured|not available)/ },
+    { name: "comma list", flag: "openalex,crossref", error: /Unknown provider "openalex,crossref"/ },
+    { name: "noncanonical all", flag: " ALL ", error: /Unknown provider " ALL "/ },
+  ];
+
+  for (const command of ["search", "get"]) {
+    for (const row of cases) {
+      it(`${command}: ${row.name}`, async () => {
+        const calls = [];
+        const openalex = createOpenalexDescriptor({
+          transport: {
+            fetch: async (input) => {
+              const url = new URL(input);
+              calls.push(url);
+              return Response.json(command === "search" ? { results: [work] } : work);
+            },
+          },
+        });
+        const { descriptor: pubmed, calls: pubmedCalls } = makeScienceDescriptor("pubmed");
+        const { descriptor: crossref } = makeScienceDescriptor("crossref", { configured: () => false });
+        const { descriptor: zai } = makeScienceDescriptor("zai", { caps: [] });
+        const { status, stdout, stderr } = await runMain([
+          ...(row.flag !== undefined ? ["--provider", row.flag] : []),
+          "science", command, command === "search" ? "attention" : doi, "--no-cache", "--no-journal",
+        ], {
+          descriptors: [openalex, pubmed, crossref, zai],
+          env: row.env === undefined ? {} : { SCOUTLINE_PROVIDER: row.env },
+        });
+
+        if (row.error) {
+          assert.equal(status, 1);
+          assert.deepEqual(stdout, []);
+          const error = parseStderr(stderr);
+          assert.equal(error.code, "VALIDATION_ERROR");
+          assert.match(error.error, row.error);
+          assert.deepEqual(calls, []);
+          assert.deepEqual(pubmedCalls[command], []);
+          return;
+        }
+
+        assert.equal(status, 0, stderr.join(""));
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].origin, "https://api.openalex.org");
+        const result = JSON.parse(stdout.join(""));
+        if (command === "search") {
+          assert.equal(calls[0].pathname, "/works");
+          assert.equal(calls[0].searchParams.get("search"), "attention");
+          assert.ok(result.some((entry) => entry.title === work.title));
+        } else {
+          assert.equal(decodeURIComponent(calls[0].pathname), `/works/doi:${doi}`);
+          assert.equal(result.title, work.title);
+        }
+        assert.equal(pubmedCalls[command].length, row.unpinned && command === "search" ? 1 : 0);
+      });
+    }
+  }
 });

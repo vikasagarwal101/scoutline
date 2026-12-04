@@ -59,7 +59,7 @@ import {
   type JudgeDescriptor,
   type JudgeSettings,
 } from "../lib/judge-config.js";
-import { ValidationError } from "../lib/errors.js";
+import { CancellationError, ValidationError } from "../lib/errors.js";
 import { redactSecrets } from "../lib/redact.js";
 import type { ResponseCache } from "../lib/cache.js";
 import type { CommandResult } from "../command-invocation.js";
@@ -704,6 +704,28 @@ export function beginOwnedInterruption(deps: InvestigateRequirementsDeps): Owned
 }
 
 /**
+ * Typed settlement view for an interrupt that cancels the INPUT read of
+ * either public input mode (`--workflow`, `--requirements`). Nothing has
+ * been validated, composed or dispatched at that stage, so the interrupt
+ * is the shared cancellation contract — `USER_CANCELLED`, exit 130, no
+ * HTTP status — not the `ValidationError`/400 of the legacy `settle()`,
+ * whose post-input callers keep it. The lifecycle is the original's; the
+ * handler's `finally` still calls the one idempotent `release()`.
+ */
+export function inputInterruption(owned: OwnedInterruption, subject: string): OwnedInterruption {
+  return {
+    controller: owned.controller,
+    interrupted: owned.interrupted,
+    release: owned.release,
+    settle: () => {
+      if (owned.interrupted()) {
+        throw new CancellationError(`${subject} interrupted by user (SIGINT) while reading the input; nothing was dispatched.`);
+      }
+    },
+  };
+}
+
+/**
  * Await a stage while the owned interruption is live: an interrupt
  * settles immediately (the stage's own cancellation — where the source
  * supports it — disposes the underlying subscription) and the stage's
@@ -770,14 +792,16 @@ export async function handleInvestigateRequirements(
   // final projection all sit inside the signal window; an interrupt in
   // any of them settles 130 and releases the registrar.
   const owned = beginOwnedInterruption(deps);
+  const inputOwned = inputInterruption(owned, "requirements investigation");
   try {
+    inputOwned.settle();
     // Pending input (final boundary repair, root 3): the read carries
     // the owned signal so a cancellable source disposes its
     // subscription; the race makes the settle prompt even for a source
     // that cannot cancel, and the late rejection is observed (never an
     // unhandled rejection) whichever path wins.
-    const text = await raceWithInterrupt(readRequirements(args.source, deps, owned.controller.signal), owned);
-    owned.settle();
+    const text = await raceWithInterrupt(readRequirements(args.source, deps, owned.controller.signal), inputOwned);
+    inputOwned.settle();
 
     let input: unknown;
     try {

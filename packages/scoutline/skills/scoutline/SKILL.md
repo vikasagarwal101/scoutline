@@ -375,6 +375,11 @@ bypasses for one invocation); transient failures (timeouts, network
 errors, 5xx) retry once with backoff — supplier 429s surface as terminal
 quota errors. Warm fan-out repeats use the journal rules above.
 
+`science search` fan-out save entries, including those for full artifacts created by
+`--max-chars` compaction, record `provider.mode: "fanout"` and list the
+contributing suppliers in `provider.arms`. One surviving supplier still counts
+as fan-out.
+
 ## Batch (manifest runner)
 
 Run many operations in one process — one summary envelope on stdout,
@@ -392,9 +397,20 @@ scoutline vision batch './shots/*.png' --prompt 'describe {filename}' --out out/
 Provider **distribution is the default**: unpinned ops are assigned
 round-robin across configured, capable providers per capability group in
 registry order. Pin per op (`provider` field) or globally (`--provider`) to
-opt out. `routing.<capability>` is ignored inside batch (all eligible
-providers participate; pin to opt out) and search fan-out is suppressed —
-each op runs on exactly its assigned provider. Ops run in data mode with
+opt out of distribution. `routing.<capability>` is ignored inside batch (all
+eligible providers participate; pin to opt out) and search fan-out is
+suppressed — every op is assigned exactly one provider and never fans out.
+Fallback is on by default and a pin does not disable it: each op runs the
+normal fallback chain with its assignment first, so an assigned provider that
+is not configured may be skipped; an error eligible for fallback may also move
+the op to the next eligible configured provider. Validation and unexpected
+errors do not trigger fallback (the `crawl`/`map`/`research` double-charge
+risk applies per op). Pass `--no-fallback`, set `SCOUTLINE_NO_FALLBACK=1`, or
+set `config.fallbackEnabled: false` to use only the assigned provider. In every
+record `resolvedProvider` is the initial assignment and does not change when
+another provider serves the op; the
+served provider is named by the `completed via <provider> (fallback)` notice
+in that record's `stderr`. Ops run in data mode with
 per-op notice/error capture; `--concurrency` 1-8 (default 4; `vision batch`
 default 1); `--fail-fast` stops scheduling after the first failure; optional
 per-op `output` writes captured stdout (temp + rename); `vision batch` adds
@@ -1008,7 +1024,12 @@ do not conflate with the tick contract.
   streams the change log verbatim; rss renders change/moved entries
   with guid `{targetId}:{gen}`
 - `archive get <url> [--at <timestamp|best>]` reports the timestamp and archive
-  URL of the capture served after redirects. Both archive replay commands
+  URL of the capture served after redirects. `--raw` replays the decoded text
+  with its trailing-newline state preserved when `--raw` selects the output
+  mode itself (output redaction still applies, so redacted output can differ
+  from the served body; a binary capture reports a status line), while an
+  explicit `-O` still wins and keeps its mode's ordinary presentation. Both
+  archive replay commands
   return `NETWORK_ERROR` if the final replay cannot identify the served capture.
 - `archive diff <url> --since <date|duration>` selects the newest CDX capture
   at or before the instant and reports the served timestamp. Diff returns

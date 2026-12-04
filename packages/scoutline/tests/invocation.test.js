@@ -1529,6 +1529,102 @@ describe("invokeCommand — hook error precedence (cluster F, cubic P2)", () => 
   });
 });
 
+describe("invokeCommand — verbatim presentation write (#444)", () => {
+  it("writes a marked text presentation through the exact writer", async () => {
+    const exact = [];
+    const { adapter, stdout } = createRecordingAdapter({
+      writeStdoutVerbatim: (value) => exact.push(value),
+    });
+    const status = await invokeCommand(
+      adapter,
+      async () => ({
+        kind: "data",
+        data: { content: "\u03a9!" },
+        presentations: { compact: "\u03a9!", markdown: "\u03a9!" },
+        verbatimPresentation: true,
+      }),
+      "compact",
+    );
+    assert.strictEqual(status, 0);
+    assert.deepStrictEqual(stdout, [], "the line writer must not append a terminator");
+    assert.deepStrictEqual(exact, ["\u03a9!"]);
+  });
+
+  it("forwards an empty marked presentation as zero bytes", async () => {
+    const exact = [];
+    const { adapter, stdout } = createRecordingAdapter({
+      writeStdoutVerbatim: (value) => exact.push(value),
+    });
+    await invokeCommand(
+      adapter,
+      async () => ({
+        kind: "data",
+        data: { content: "" },
+        presentations: { compact: "" },
+        verbatimPresentation: true,
+      }),
+      "compact",
+    );
+    assert.deepStrictEqual(stdout, []);
+    assert.deepStrictEqual(exact, [""]);
+  });
+
+  it("keeps JSON envelopes on the line writer even when marked", async () => {
+    const exact = [];
+    const { adapter, stdout } = createRecordingAdapter({
+      writeStdoutVerbatim: (value) => exact.push(value),
+    });
+    await invokeCommand(
+      adapter,
+      async () => ({
+        kind: "data",
+        data: { content: "\u03a9!" },
+        presentations: { json: "\u03a9!", compact: "\u03a9!" },
+        verbatimPresentation: true,
+      }),
+      "json",
+    );
+    assert.deepStrictEqual(exact, []);
+    const envelope = JSON.parse(stdout[0]);
+    assert.strictEqual(envelope.success, true);
+    assert.strictEqual(envelope.data.content, "\u03a9!");
+  });
+
+  it("falls back to the line writer when the text mode has no presentation", async () => {
+    const exact = [];
+    const { adapter, stdout } = createRecordingAdapter({
+      writeStdoutVerbatim: (value) => exact.push(value),
+    });
+    await invokeCommand(
+      adapter,
+      async () => ({
+        kind: "data",
+        data: { items: [1, 2] },
+        presentations: { markdown: "md-form" },
+        verbatimPresentation: true,
+      }),
+      "tty",
+    );
+    assert.deepStrictEqual(exact, []);
+    assert.strictEqual(stdout[0], JSON.stringify({ items: [1, 2] }));
+  });
+
+  it("stays source-compatible with an adapter lacking the exact writer", async () => {
+    const { adapter, stdout } = createRecordingAdapter();
+    await invokeCommand(
+      adapter,
+      async () => ({
+        kind: "data",
+        data: { content: "\u03a9!" },
+        presentations: { compact: "\u03a9!" },
+        verbatimPresentation: true,
+      }),
+      "compact",
+    );
+    assert.deepStrictEqual(stdout, ["\u03a9!"]);
+  });
+});
+
 describe("node adapter readBytesBounded — bounded stdin read", () => {
   it("stops consuming at the chunk that crosses maxBytes", async () => {
     let yielded = 0;

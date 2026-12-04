@@ -18,10 +18,9 @@
  *     generated tarball, expose its `bin` executable, and import its
  *     root `main` export without performing side effects. This is the
  *     NFR-001 / NFR-003 install-safety gate; the install uses
- *     `--prefer-offline --ignore-scripts --no-audit --no-fund` —
- *     tarballs from the ci-primed cache, registry contact only for the
- *     small packument metadata npm needs to resolve a tarball dep's
- *     tree (see installTarballOffline).
+ *     `--prefer-offline --ignore-scripts --no-audit --no-fund`.
+ *     npm prefers cached data and can fetch missing metadata or tarballs
+ *     from the configured registry (see installTarballOffline).
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -124,17 +123,13 @@ function packToDir(destDir) {
 /**
  * Install a local tarball into `destDir` using npm with `--prefer-offline`.
  *
- * Why not `--offline`: npm resolves a tarball dependency's tree from
- * REGISTRY PACKUMENTS (metadata documents), which `npm ci` never fetches —
- * ci resolves from the lockfile by integrity. On a fresh CI runner cache
- * (tarballs only, no packuments) `npm install <tgz> --offline` fails
- * ENOTCACHED for the metadata request even when every tarball is cached;
- * dev machines passed only because historical installs left packuments
- * behind (2026-09-10, first CI run). `--prefer-offline` serves every
- * tarball from cache and uses the network only for the small packument
- * documents — the install round-trip is real-world install verification
- * and legitimately needs those. Everything else in this suite stays
- * fully offline (npm pack, allowlist, bin/main import checks).
+ * npm can need registry packuments (package metadata) to resolve a
+ * tarball's dependencies even after `npm ci` has cached the tarballs
+ * from the lockfile. With that metadata missing, `npm install <tgz>
+ * --offline` fails with ENOTCACHED. `--prefer-offline` prefers cached
+ * data and can fetch missing data from the configured registry. The
+ * install uses the caller's npm registry configuration and removes
+ * `npm_config_allow_scripts` from the child environment.
  */
 function installTarballOffline(tarballPath, destDir) {
   return new Promise((resolve, reject) => {
@@ -171,7 +166,7 @@ function installTarballOffline(tarballPath, destDir) {
         reject(
           new Error(
             `npm install --prefer-offline exited ${code}: ${stderr || stdout}\n` +
-              `Tarballs come from the npm ci-primed cache; only small registry metadata goes to the network.`,
+              `npm prefers cached data and can fetch missing metadata or tarballs from the configured registry.`,
           ),
         );
         return;
@@ -398,9 +393,8 @@ describe("scoutline package — tarball install round-trip", () => {
       assert.ok(tarballStat.size > 0, `tarball must have non-zero size, got ${tarballStat.size}`);
 
       // 2. Install the tarball into the second temp dir with
-      //    --offline --ignore-scripts --no-audit --no-fund. This must
-      //    NEVER contact the npm registry; it relies on the local cache
-      //    populated by the surrounding `npm ci` of the package itself.
+      //    --prefer-offline --ignore-scripts --no-audit --no-fund.
+      //    npm prefers cached data and can fetch missing registry metadata.
       await installTarballOffline(tarballPath, installDir);
 
       // 3. Verify the installed bin shim is present and executable.

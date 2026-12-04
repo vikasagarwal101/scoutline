@@ -378,15 +378,34 @@ manifest order regardless of completion order.
 round-robin across configured, capable providers per capability group, in
 registry order. `routing.<capability>` preferences are ignored inside batch —
 all eligible providers participate; pin an operation (manifest `provider`
-field) or the whole batch (`--provider`) to opt out. Search fan-out is
-suppressed inside batch: each operation runs on exactly its assigned
-provider, and the runtime fallback chain still rescues a failing one.
+field) or the whole batch (`--provider`) to opt out of distribution. Search
+fan-out is suppressed inside batch: every operation is assigned exactly one
+provider and never fans out.
+
+**Fallback is on by default, and a pin does not disable it.** Each operation
+runs the same fallback chain a direct call uses, with its assignment as the
+first candidate. An assigned provider that is not configured (possible for a
+pin) may be skipped; an error eligible for fallback may also move the operation
+to the next eligible configured provider in registry order. Validation and
+unexpected errors do not trigger fallback. For `crawl`, `map`, and `research`
+operations, the double-charge risk in the
+troubleshooting guide applies per operation. Pass `--no-fallback` (or set
+`SCOUTLINE_NO_FALLBACK=1`, or `config.fallbackEnabled: false`) to contact only
+the assigned provider; its failure then fails the operation.
+
+In every record, `resolvedProvider` is the initial assignment (pin or
+distribution), including dry-run records and `--fail-fast` "not run" records.
+It does not change when another provider serves the operation: a rescued
+operation stays `ok: true`, and the provider that served it is named by the
+`✓ <command> completed via <provider> (fallback)` notice in that record's
+`stderr`.
 
 ```bash
 scoutline batch manifest.json                        # distribute across providers
 scoutline batch manifest.json --concurrency 2 --fail-fast
 scoutline batch manifest.json --dry-run              # preview assignment; no transport
 scoutline --provider tavily batch manifest.json      # pin the whole batch
+scoutline --no-fallback batch manifest.json          # assigned provider only; no fallback
 cat manifest.json | scoutline batch -                # manifest on stdin
 ```
 
@@ -419,7 +438,9 @@ single-directory glob (`.jpg .jpeg .png .webp .pdf .mp4 .mov .m4v .avi .webm
 manifest, `{filename}`/`{filepath}` prompt substitution, sanitized per-input
 result files plus `summary.json` under `--out` (required for more than one
 input; the directory is created if missing), and distribution across
-eligible vision providers (`--concurrency` default 1).
+eligible vision providers (`--concurrency` default 1). Its records and
+`summary.json` follow the same assignment, fallback, and `resolvedProvider`
+rules as `scoutline batch`.
 
 ### Research Journal (always-on, local-only)
 
@@ -513,6 +534,10 @@ arXiv, OpenAlex, Crossref, PubMed, and Europe PMC. No API key is required:
 the command dispatches credential-free (optional `OPENALEX_API_KEY` /
 `NCBI_API_KEY` unlock higher rate limits).
 
+Science supplier IDs in `--provider` and `SCOUTLINE_PROVIDER` are
+case-insensitive and ignore surrounding whitespace. An explicit flag takes
+precedence over the environment.
+
 ```bash
 scoutline science search "graph transformers" --year 2020:2024
 scoutline science search "attention" --author Vaswani --provider crossref
@@ -527,7 +552,14 @@ work by bare DOI, numeric PMID, or arXiv id. Both consult a 24h local
 response cache keyed per supplier and request; `--no-cache` bypasses the
 cache for one invocation. `science` is save-capable: `--save`,
 `--save-format`, and `--save-force` work exactly as for the other
-provider-backed commands. Transient failures (timeouts, network errors,
+provider-backed commands.
+
+`science search` fan-out save entries, including those for full artifacts created by
+`--max-chars` compaction, record `provider.mode: "fanout"` and list the
+contributing suppliers in `provider.arms`. One surviving supplier still counts
+as fan-out.
+
+Transient failures (timeouts, network errors,
 5xx) retry once with jittered backoff that honors a supplier-sent
 `Retry-After` / `X-RateLimit-Retry-After` / `X-RateLimit-Reset`
 hint as a floor (capped at 8s);
@@ -578,9 +610,15 @@ scoutline archive diff https://example.com/docs --since 30d   # snapshot vs live
 ```
 
 `archive get` reports the timestamp and archive URL of the capture Wayback
-serves after redirects. `--at` selects the requested replay. `archive diff`
-requires the served capture to be at or before `--since`, including the exact
-boundary. Both commands fail when the final replay cannot identify the capture.
+serves after redirects. `--at` selects the requested replay. `--raw` replays
+the decoded text with the capture's own trailing-newline state preserved when
+`--raw` selects the output mode itself (no explicit `-O`); output redaction
+still applies, so redacted output can differ from the served body, and a binary
+capture reports a status line. An explicit `-O` still wins and keeps that
+mode's ordinary presentation.
+`archive diff` requires the served capture to be at or before `--since`,
+including the exact boundary. Both commands fail when the final replay cannot
+identify the capture.
 
 ```bash
 # Page Monitoring (keyless, cron-friendly)

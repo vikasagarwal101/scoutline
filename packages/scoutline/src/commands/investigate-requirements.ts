@@ -174,6 +174,11 @@ Requirements mode (EXPERIMENTAL — unified-investigation):
   The selected route needs its own key and explicit consent. Without
   consent deterministic evaluation remains; semantic fields may remain
   unresolved. Selected route/model failures never fall back.
+
+  Requirements, caller start/continue, and judge-backed workflows emit
+  one stderr notice per run when effective judge transmission is off
+  and an eligible semantic field remains unresolved for lack of a judge.
+  Other partial reasons keep their diagnostics. Stdout stays unchanged.
 `;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "question", "scope", "requirements", "evidence", "limits"]);

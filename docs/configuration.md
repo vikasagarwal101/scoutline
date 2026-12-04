@@ -79,6 +79,17 @@ Older binaries may drop this additive section when rewriting configuration.
 | `SCOUTLINE_JUDGE_TRANSMIT` (`1` or `0`) | Environment > selected route consent > false |
 | Selected route key | Its environment key > its stored key |
 
+When effective judge transmission is off and an eligible semantic field remains
+unresolved for lack of a judge, requirements, caller start/continue, and workflow
+comparison, monitor, extraction, and resolution emit one stderr notice per run.
+
+> semantic judging disabled; enable with SCOUTLINE_JUDGE_TRANSMIT=1 or run `scoutline init`
+
+For example, a manifest field needs a proposed value before it can trigger the
+notice. Missing extraction, other partial reasons, and enabled-judge failures
+keep their existing diagnostics. Stdout, saved results, and exit statuses
+stay unchanged.
+
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,
 `TYPESAFE_ENDPOINT` and unknown `SCOUTLINE_JUDGE_*` controls are rejected.

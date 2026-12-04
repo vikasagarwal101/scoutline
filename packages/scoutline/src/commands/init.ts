@@ -130,7 +130,8 @@ The fresh flow:
     scoutline — a thin always-loaded rules file plus the full agent
     skill copied into that tool's home. Choices persist to the
     additive agentRules config key; undetected tools never prompt;
-    detected-but-unsupported homes (cursor) print an honest notice.
+    engine-less homes (cursor) are detected but skipped silently —
+    never prompted, never mentioned.
   - shows the registry-derived provider checklist (every built-in
     Provider, rendered in registry order) with NO pre-checked
     defaults — every provider has equal weight
@@ -830,11 +831,11 @@ export async function runFreshOnboarding(deps: InitDependencies): Promise<number
  * Runs ONCE after config state detection, independent of fresh-vs-
  * reconfig dispatch — reconfig users reach it without choosing
  * rerun-full. Per DETECTED tool row with engines: one confirm prompt
- * (default yes); notice-only rows (cursor) print their notice, never
- * prompt. Choices + registration are persisted IMMEDIATELY — the step
- * owns its persistence, so a later wizard cancel is a config-flow
- * cancel, not an agent-unregister. Undetected tools never prompt and
- * nothing is written.
+ * (default yes); engine-less rows (cursor) are detected but skipped
+ * silently — never prompted, never mentioned. Choices + registration
+ * are persisted IMMEDIATELY — the step owns its persistence, so a
+ * later wizard cancel is a config-flow cancel, not an agent-unregister.
+ * Undetected tools never prompt and nothing is written.
  */
 async function runAgentRegistrationStep(deps: InitDependencies): Promise<number> {
   const roots = deps.agentRegistrationRoots;

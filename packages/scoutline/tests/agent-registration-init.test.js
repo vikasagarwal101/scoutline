@@ -4,7 +4,7 @@
  * Grounds: TASKS T5 bullets; DESIGN D4 (one wizard step after state
  * detection, independent of fresh-vs-reconfig dispatch — reconfig users are
  * the primary audience; per-detected-tool confirm prompt default yes via the
- * existing injectable prompt IO seam; notice-only rows print their notice,
+ * existing injectable prompt IO seam; engine-less rows are skipped silently,
  * no prompt; choices persist to additive config key `agentRules` — object
  * map, not boolean; `--unregister` runs the reversal + removes stamp +
  * clears `agentRules`), D2 (--unregister scans disk itself: deletes owned
@@ -14,7 +14,7 @@
  * unregister deletes it, re-register re-mints against current bytes),
  * D6 (src/commands/init.ts one wizard step + flag; config-store additive
  * key + validator), PRD AC-6 (per-detected-tool confirm, default register;
- * undetected skipped silently; cursor → honest unsupported report),
+ * undetected skipped silently; cursor → skipped silently, never mentioned),
  * AC-8 (init --unregister reverses everything, backup-compare pin).
  *
  * Module contract under test (the seam this file defines for GREEN):
@@ -755,10 +755,10 @@ describe("wizard agent step: already-onboarded reconfig path (DESIGN D4)", () =>
 });
 
 // ---------------------------------------------------------------------------
-// Undetected tools + cursor notice-only row (DESIGN D1, PRD AC-6)
+// Undetected tools + the engine-less cursor row (DESIGN D1, PRD AC-6)
 // ---------------------------------------------------------------------------
 
-describe("undetected tools and the cursor notice-only row (DESIGN D1, AC-6)", () => {
+describe("undetected tools and the engine-less cursor row (DESIGN D1, AC-6)", () => {
   it("no detected tool homes → zero agent confirms, no agentRules, no stamp (regression pin: undetected tools never prompt)", async (t) => {
     // GROUND: AC-6 "undetected tools skipped silently". Green-by-design
     // companion of the detected-tool pins (disclosed pre-green): it guards

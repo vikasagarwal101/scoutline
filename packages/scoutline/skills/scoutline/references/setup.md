@@ -70,7 +70,7 @@ for non-interactive agent registration, and environment variables plus
 The wizard covers:
 
 1. **Env import**: offers to import provider keys already set in the environment (noting env values keep winning at runtime).
-2. **Agent registration**: detects supported tools under `$HOME` (`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`; `cursor` prints a detect-only notice) and installs the thin always-on rule stub plus a copy of this skill (`--unregister` reverses registration).
+2. **Agent registration**: detects supported tools under `$HOME` (`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`; `cursor` is detected but skipped silently — never prompted, never mentioned) and installs the thin always-on rule stub plus a copy of this skill (`--unregister` reverses registration).
 3. **Provider checklist**: registry-ordered with no pre-checked defaults; takes hidden key input and runs one inline validation probe against an ephemeral environment.
 4. **Fallback & journaling**: configures `fallbackEnabled` (default `true`) and local `journal` recording (default `true`).
 5. **Judge access setup**: selects the judge route (`openrouter` default, or `typesafe`), SystemOne model profile (`typesafe/jev-1.14` default; non-default profiles are labeled **experimental** and not production-verified), route API key (hidden input, or leave blank to clear a stored key and rely on the route's env var), and explicit per-route transmission consent (`transmitConsent`). Declining consent saves the preference with judging disabled. Judge setup never probes the model, account, or quota — it saves preferences and reports `"saved, not live-verified"`.
@@ -88,6 +88,8 @@ paths `providers.<id>.apiKey` and `judge.<route>.apiKey` refuse `set` and `unset
 # Non-interactive agent registration (comma-separated or repeated --register)
 scoutline init --register claude,codex
 # Supported targets: claude, opencode, codex, gemini, qwen, copilot
+# cursor is detect-only: `scoutline init --register cursor` is rejected with
+# VALIDATION_ERROR, while interactive `scoutline init` skips it silently
 # Preserves existing config, judge settings/consent, and unrelated agentRules
 
 scoutline config get                                      # full config, credentials masked

@@ -45,7 +45,8 @@ export interface AgentTool {
   pointer?: PointerSpec;
   /** Real-copy skill destination (every tool row except detect-only cursor). */
   skillHome?: (home: string) => string;
-  /** Set only on detect-only rows: printed instead of a registration prompt. */
+  // Engine-less rows (cursor) declare none of the three engines above:
+  // detected, never prompted, never mentioned (#178).
 }
 
 function dirProbe(...segments: string[]): (home: string) => boolean {
@@ -60,7 +61,8 @@ function dirProbe(...segments: string[]): (home: string) => boolean {
 
 /**
  * Data-driven tool registry (DESIGN D1): widening support is a row, not a
- * code path. Cursor stays a row — detection + notice, no engines.
+ * code path. Cursor stays a row — detection only, no engines: it is
+ * never prompted and never mentioned (#178).
  */
 export const AGENT_TOOLS: AgentTool[] = [
   {

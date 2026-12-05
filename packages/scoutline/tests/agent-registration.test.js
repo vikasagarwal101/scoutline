@@ -2,7 +2,7 @@
  * Agent registration — T2: tool registry + line/marker mutation engines.
  *
  * Grounds: DESIGN D1 (data-driven registry, directory-probe detection,
- * notice-only cursor row), D2 (line insert / marker block engines with
+ * engine-less cursor row), D2 (line insert / marker block engines with
  * shared rails: search-before-mutate idempotency, first-mutation backup,
  * byte-preserving outside the managed region), D7 (injected home roots,
  * byte-diff pins, idempotency pins, backup pins), PRD AC-2 (six-tool
@@ -69,7 +69,7 @@ const RULE_TEXT_EXPECTED =
   "load the `scoutline` agent skill — it is the working guide.";
 
 describe("agent tool registry (D1)", () => {
-  it("covers exactly the six tool rows plus the notice-only cursor row", () => {
+  it("covers exactly the six tool rows plus the engine-less cursor row", () => {
     assert.deepEqual(AGENT_TOOLS.map((row) => row.id).sort(), [
       "claude",
       "codex",

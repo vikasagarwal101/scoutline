@@ -1,8 +1,10 @@
 /**
  * Evidence-backed comparison consumer (v3 seed 02 first slice,
  * docs/plans/v3/02-evidence-backed-comparison.md + FIRST-SLICE.json).
- * EXPERIMENTAL lane-owned surface — NOT yet dispatched from the public
- * CLI (index.ts wiring is a convergence-review item).
+ * EXPERIMENTAL lane-owned surface. Its public CLI entry point is the
+ * `comparison` kind of `investigate --workflow`: index.ts dispatches
+ * handleInvestigateWorkflow (investigate-workflow.ts), which calls
+ * runEvidenceComparison below. Also callable directly.
  *
  * Responsibilities (consumer layer only — the shared lean engine owns
  * acquisition, judgment, cancellation and acceptance):
@@ -63,6 +65,7 @@
 
 import { createHash } from "node:crypto";
 import { CancellationError, ValidationError } from "../lib/errors.js";
+import { requireProductionSearchSetup } from "../lib/first-run-setup.js";
 import { redactSecrets, configuredSecrets } from "../lib/redact.js";
 import {
   compileLeanContract,
@@ -746,7 +749,10 @@ function assertStableObjectKeys(expanded: ExpandedComparison, basis: readonly st
  * matrix.
  *
  * Exit codes: 0 complete / 1 partial / 130 interrupted, matching the
- * requirements-mode recommendation.
+ * requirements-mode recommendation, and 3 for the shared first-run setup
+ * error: an unpinned keyless production call (known descriptors +
+ * environment, no injected runtime) throws it after preflight, before any
+ * runtime work.
  */
 export async function runEvidenceComparison(
   input: unknown,
@@ -773,6 +779,11 @@ export async function runEvidenceComparison(
   const expanded = expandComparison(input, basis.host);
   assertPublishableIdentifiers(expanded, {}, [], basis.host, "preflight");
   assertStableObjectKeys(expanded, basis.host);
+
+  // Shared production-basis gate (#538). Pass the CALLER's host — the owned
+  // host below always carries an environment, so it could not tell "unknown"
+  // from "empty".
+  requireProductionSearchSetup(deps, host);
 
   let run: Awaited<ReturnType<typeof executeComparisonRun>>;
   try {

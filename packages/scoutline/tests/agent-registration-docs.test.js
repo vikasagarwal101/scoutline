@@ -306,12 +306,16 @@ describe("Antigravity compatibility documentation (#471)", () => {
     }
     assert.match(await readme, /one (?:real-copy |real )?(?:skill )?copy|no duplicate/i);
     assert.match(await setupReference, /without[^\n]*~\/\.gemini|~\/\.gemini[^\n]*without/i);
+    // Read the newest NON-EMPTY section: pre-release that is [Unreleased];
+    // after a release the retitle leaves a blank successor stub and the entry
+    // moves under the new version heading.
     const changelogText = await changelog;
-    const start = changelogText.indexOf("## [Unreleased]");
-    const next = changelogText.indexOf("## [", start + 1);
-    const unreleased = changelogText.slice(start, next === -1 ? undefined : next);
-    assert.match(unreleased, /#471/);
-    assert.match(unreleased, /Antigravity/);
+    const newest = changelogText
+      .split(/^## \[/m)
+      .slice(1)
+      .find((section) => section.slice(section.indexOf("\n") + 1).trim().length > 0) ?? "";
+    assert.match(newest, /#471/);
+    assert.match(newest, /Antigravity/);
   });
 });
 

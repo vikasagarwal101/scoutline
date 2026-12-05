@@ -161,7 +161,7 @@ const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url),
 // guide (<300 lines / <15 KB) with on-demand references/{setup,providers,
 // investigation,commands}.md covering operational judge setup, consent and
 // workflow gating, structured exit-1 partials, and experimental labels.
-const SKILL_BODY_SHA256 = "96af7c7d87cb95114c5069ccaeaad090066ffbe60dfc0c0dd07f7a017aa7a7b1";
+const SKILL_BODY_SHA256 = "0cf7c0375934aa916088a4f945e051e4ad9a1df5abc58d297f2ffd22ba7cb2a0";
 
 // AC-10 budget: codex/qwen load name+description before any body
 // byte; the old enumeration (~1500 chars) blows the disclosure

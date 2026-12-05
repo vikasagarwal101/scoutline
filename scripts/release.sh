@@ -426,14 +426,19 @@ PRECONDITIONS_PASSED=1
 
 step "retitle CHANGELOG Unreleased -> $VERSION (verified)"
 python3 - "$VERSION" "$TODAY" <<'PYEOF'
+import re
 import sys
 version, today = sys.argv[1], sys.argv[2]
 p = "CHANGELOG.md"
 s = open(p).read()
-marker = "## [Unreleased]\n"
-assert marker in s, "Unreleased vanished before retitle"
-s = s.replace(marker, f"## [{version}] - {today}\n", 1)
-assert f"## [{version}]" in s and "## [Unreleased]" not in s, "retitle did not land"
+# Headings only: the Unreleased body may legitimately quote the literal
+# "## [Unreleased]" string inline (e.g. describing the release-notes gate).
+heading = re.compile(r"^## \[Unreleased\][ \t]*$", re.M)
+assert heading.search(s), "Unreleased vanished before retitle"
+s, count = heading.subn(f"## [{version}] - {today}", s, count=1)
+assert count == 1, "retitle did not land"
+assert re.search(r"^## \[" + re.escape(version) + r"\] - " + re.escape(today) + r"$", s, re.M), "retitle did not land"
+assert not heading.search(s), "retitle did not land"
 # 0.21.1 cut: create the successor [Unreleased] stub in the SAME edit —
 # science-conformance pins its existence, and the post-release
 # disappearance trap has bitten twice before (MEMORY).
@@ -442,7 +447,7 @@ s = s.replace(
     "# Changelog\n\n## [Unreleased]\n\n## [" + version + "]",
     1,
 )
-assert "## [Unreleased]" in s, "successor stub did not land"
+assert heading.search(s), "successor stub did not land"
 open(p, "w").write(s)
 PYEOF
 

@@ -859,6 +859,25 @@ describe("scripts/release.sh synthetic preflight and postcondition binding (#339
     }
   });
 
+  it("retitles when the Unreleased body quotes the heading inline", async () => {
+    const fx = await createSyntheticFixture();
+    try {
+      const inline =
+        "# Changelog\n\n## [Unreleased]\n\n- The fallback validates the existing `## [Unreleased]` body.\n\n## [0.24.2] - 2026-11-01\n\n- Previous release.\n";
+      await fs.writeFile(path.join(fx.repoDir, "CHANGELOG.md"), inline, "utf8");
+      const res = await runCmd("bash", [path.join(fx.repoDir, "scripts", "release.sh"), "0.25.0"], {
+        cwd: fx.repoDir,
+        env: fx.env,
+      });
+      assert.equal(res.code, 0, `expected success; stderr=${res.stderr}\nstdout=${res.stdout}`);
+      const files = await readRepoFiles(fx.repoDir);
+      assert.match(files.changelog, /^# Changelog\n\n## \[Unreleased\]\n\n## \[0\.25\.0\] - /);
+      assert.match(files.changelog, /`## \[Unreleased\]` body/, "inline mention must be preserved");
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
   it("preserves clean-main --dry-run behavior and restores mutated files on success or gate failure", async () => {
     for (const failOn of ["", "test:offline"]) {
       const fx = await createSyntheticFixture({ failOn });

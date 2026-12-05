@@ -475,8 +475,10 @@ quota refresh) is skipped entirely.
 
 `cache stats`/`clear`/`prune` are non-isolated views — they skip the
 `isolated/` subdirectories, so a cleanup in one process never deletes
-another's in-flight entries. Isolated directories that earlier releases
-wrote under the bare `isolated/<pid>` name are not migrated, reopened, or
+another's in-flight entries. Nothing reclaims an isolated directory after
+its process exits: each isolated run leaves one directory per store behind
+until removed by hand. Isolated directories that earlier releases wrote
+under the bare `isolated/<pid>` name are not migrated, reopened, or
 deleted. See
 [docs/configuration.md](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#process-isolation---isolated)
 for the full contract.

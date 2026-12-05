@@ -494,7 +494,7 @@ Stateful commands refuse at parse time (`VALIDATION_ERROR`, exit 1) rather than 
 
 `map` is allowed (synchronous, stateless). `research` and `crawl` are credit-intensive and resume an interrupted job instead of paying for a second one; that resume works by finding the job's state file under the shared cache root — exactly the shared state an isolated run must not touch. Bringing it under the per-pid contract would hide it from the next run and silently break the double-charge guard, so the rejection names the store and the remedy (`Drop --isolated to keep resume state.`) instead.
 
-`cache stats` / `cache clear` / `cache prune` are non-isolated views — they skip the `isolated/` subdirectories, so a cleanup in one process never deletes another's in-flight entries. Isolated directories that earlier releases wrote under the bare `isolated/<pid>` name are not migrated, reopened, or deleted. See [docs/configuration.md](docs/configuration.md#process-isolation---isolated) for the full contract, including how to read a retained artifact store and remove old directories.
+`cache stats` / `cache clear` / `cache prune` are non-isolated views — they skip the `isolated/` subdirectories, so a cleanup in one process never deletes another's in-flight entries. Nothing reclaims an isolated directory after its process exits: each isolated run leaves one directory per store behind until removed by hand. Isolated directories that earlier releases wrote under the bare `isolated/<pid>` name are not migrated, reopened, or deleted. See [docs/configuration.md](docs/configuration.md#process-isolation---isolated) for the full contract, including how to read a retained artifact store and remove old directories.
 
 ### Capability Matrix
 

@@ -1214,7 +1214,9 @@ non-isolated views: they scan `cache/` and `tools/` but skip the
 another process's in-flight entries. The cache subtrees are reclaimed by
 the ordinary LRU/TTL eviction while their process runs. Isolated artifacts
 are durable, and every isolated directory itself remains until removed
-manually.
+manually. Nothing reclaims a directory once its process has exited, so
+each isolated run leaves one directory per store behind, and they
+accumulate until removed.
 
 ### Directories from earlier releases
 

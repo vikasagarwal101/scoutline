@@ -267,7 +267,7 @@ describe("init help (PRD AC-12 — init family)", () => {
 });
 
 describe("Antigravity compatibility documentation (#471)", () => {
-  const savedGeminiChoice = /(?<![./])\bgemini\b(?!\/)/i;
+  const savedGeminiChoice = /(?<![./])\bgemini\b(?!\/)/;
 
   it("names the stable gemini choice and exact Antigravity skill destination everywhere it is configured", async () => {
     const surfaces = {
@@ -290,6 +290,11 @@ describe("Antigravity compatibility documentation (#471)", () => {
       "~/.gemini/config/skills/scoutline",
       savedGeminiChoice,
       "the destination alone must not satisfy the saved-choice assertion",
+    );
+    assert.doesNotMatch(
+      "Gemini CLI context/rules",
+      savedGeminiChoice,
+      "the capitalized product name must not satisfy the lowercase saved-ID assertion",
     );
   });
 

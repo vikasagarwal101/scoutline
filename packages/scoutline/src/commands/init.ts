@@ -127,11 +127,16 @@ The fresh flow:
   - runs the agent-registration step: for every agent tool detected
     under your home directory (claude, opencode, codex, gemini,
     qwen, copilot), asks once (default yes) whether to register
-    scoutline — a thin always-loaded rules file plus the full agent
-    skill copied into that tool's home. Choices persist to the
-    additive agentRules config key; undetected tools never prompt;
-    engine-less homes (cursor) are detected but skipped silently —
-    never prompted, never mentioned.
+    scoutline through that row's native rules/context and skill
+    locations. The saved gemini choice covers Gemini CLI context/rules
+    and Antigravity App/IDE/CLI skill delivery: one real copy at
+    ~/.gemini/config/skills/scoutline. It does not write a Gemini CLI
+    skill copy; Gemini CLI documents ~/.gemini/skills and
+    ~/.agents/skills instead. Interactive detection probes ~/.gemini;
+    a fresh Antigravity home without it needs explicit --register
+    gemini. Choices persist to the additive agentRules config key;
+    undetected tools never prompt; engine-less homes (cursor) are
+    detected but skipped silently — never prompted, never mentioned.
   - shows the registry-derived provider checklist (every built-in
     Provider, rendered in registry order) with NO pre-checked
     defaults — every provider has equal weight
@@ -859,7 +864,8 @@ async function runAgentRegistrationStep(deps: InitDependencies): Promise<number>
     let answer: boolean;
     try {
       answer = await deps.prompts.confirm(
-        `Register scoutline with ${row.id}? (writes rules + skill to ${row.id}'s config)`,
+        row.registrationPrompt ??
+          `Register scoutline with ${row.id}? (writes rules + skill to ${row.id}'s config)`,
         true,
       );
     } catch {

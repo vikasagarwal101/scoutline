@@ -76,6 +76,14 @@ For headless agent-skill/rule registration without a TTY, pass
 scoutline init --register claude,codex
 ```
 
+The stable `gemini` target writes Gemini CLI context/rules and one real-copy
+Antigravity App/IDE/CLI skill at `~/.gemini/config/skills/scoutline`. It does
+not write a Gemini CLI skill copy: Gemini CLI documents `~/.gemini/skills/` and
+`~/.agents/skills/` instead. The same single destination serves Antigravity
+App, IDE, and CLI in a dual-harness home, so no second Antigravity target or
+duplicate skill write is needed. Interactive detection probes `~/.gemini`; if
+Antigravity has not created it yet, use the explicit non-interactive command.
+
 Bare `scoutline init` remains the interactive TTY wizard. `--register` reuses
 the existing deploy and ownership rules while preserving existing provider
 config, judge settings and consent, and unrelated `agentRules` entries.

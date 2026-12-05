@@ -1031,6 +1031,16 @@ entries in `opencode.json`) are idempotent, atomic (tmp+rename), and
 byte-preserving outside the managed region; the first mutation of a
 pre-existing file mints a `<file>.scoutline-bak` backup.
 
+The saved `gemini` row is a compatibility boundary, not two registrations:
+Gemini CLI keeps the `~/.gemini/rules/scoutline.md` file and
+`~/.gemini/GEMINI.md` context import, while Antigravity App/IDE/CLI discover
+one real-copy skill at `~/.gemini/config/skills/scoutline`. Gemini CLI's
+separate documented user-skill locations are not written, and no Antigravity
+modular-rules delivery is claimed. The row still detects `~/.gemini`; explicit
+`init --register gemini` covers a fresh home without that directory. Stamp,
+refresh, and unregister continue to use the same ID and single destination, so
+a dual-harness installation produces no duplicate writes or migration.
+
 A single stamp file `<config root>/agent-registration.json`
 (`{version, tools, ruleTextHash}`) drives the lazy refresh: any CLI run
 compares the stamped version and `ruleTextHash` against the current package

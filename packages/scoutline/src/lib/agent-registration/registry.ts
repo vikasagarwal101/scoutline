@@ -45,6 +45,8 @@ export interface AgentTool {
   pointer?: PointerSpec;
   /** Real-copy skill destination (every tool row except detect-only cursor). */
   skillHome?: (home: string) => string;
+  /** Surface-specific confirmation copy when the saved ID spans harnesses. */
+  registrationPrompt?: string;
   // Engine-less rows (cursor) declare none of the three engines above:
   // detected, never prompted, never mentioned (#178).
 }
@@ -103,8 +105,12 @@ export const AGENT_TOOLS: AgentTool[] = [
       // (claude's shape) or prose never triggers the under-list splice.
       convention: /^@\S*\/rules\//,
     },
-    // Documented global skills home — antigravity/skills/ is legacy back-compat.
+    // Antigravity App/IDE/CLI global skills home; Gemini CLI documents other
+    // user-skill locations. The saved gemini ID and rules/pointer stay stable.
     skillHome: (home) => path.join(home, ".gemini", "config", "skills", "scoutline"),
+    registrationPrompt:
+      "Register scoutline with gemini (Gemini CLI context/rules + Antigravity App/IDE/CLI skill)? " +
+      "(writes the Gemini CLI context import and copies the skill to ~/.gemini/config/skills/scoutline)",
   },
   {
     id: "qwen",

@@ -487,6 +487,10 @@ describe("wizard agent step: fresh onboarding path (DESIGN D4)", () => {
       assert.ok(call, `a confirm prompt must name ${id}`);
       assert.equal(call.defaultYes, true, `${id} confirm must default to yes`);
     }
+    const geminiPrompt = script.confirmCalls.find((c) => c.message.includes("gemini"))?.message;
+    assert.match(geminiPrompt, /Gemini CLI/);
+    assert.match(geminiPrompt, /Antigravity/);
+    assert.match(geminiPrompt, /~\/\.gemini\/config\/skills\/scoutline/);
     // Choices persist for every detected tool — opt-outs included.
     const config = JSON.parse(await read(path.join(configRoot, "config.json")));
     assert.deepEqual(config.agentRules, choices, "all six choices must persist, opt-outs included");

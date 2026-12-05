@@ -19,10 +19,17 @@ everything byte-identically.
   block directly in `AGENTS.md`.
 - **copilot** auto-discovers modular instruction files (`*.instructions.md`)
   with zero pointer wiring needed.
-- **gemini/Antigrativity/qwen** have import/include grammars — dedicated file
-  plus one marker-wrapped import line.
+- **gemini** remains the saved compatibility ID for two surfaces: Gemini CLI
+  receives the dedicated rule and marker-wrapped import in its documented
+  `~/.gemini/GEMINI.md` global context; Antigravity App/IDE/CLI receive one
+  real-copy skill at `~/.gemini/config/skills/scoutline`. No Antigravity
+  modular-rules delivery or second Gemini CLI skill destination is claimed.
+- **qwen** carries the rule content in a marker block in `QWEN.md`.
 
-One mechanism cannot serve these surfaces; five per-tool wirings can.
+Keeping one `gemini` row and one skill destination preserves existing choices,
+stamps, refresh, and unregister behavior without duplicate dual-harness writes.
+
+One mechanism cannot serve these surfaces; six per-tool wirings can.
 
 ## Why real copies, not symlinks?
 

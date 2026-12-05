@@ -48,6 +48,15 @@ const AC9_RULE_TEXT =
 const readme = fs.readFile(new URL("../README.md", import.meta.url), "utf8");
 const architecture = fs.readFile(new URL("../../../docs/architecture.md", import.meta.url), "utf8");
 const skill = fs.readFile(new URL("../skills/scoutline/SKILL.md", import.meta.url), "utf8");
+const setupReference = fs.readFile(
+  new URL("../skills/scoutline/references/setup.md", import.meta.url),
+  "utf8",
+);
+const configuration = fs.readFile(new URL("../../../docs/configuration.md", import.meta.url), "utf8");
+const registrationAdr = fs.readFile(
+  new URL("../../../docs/adr/0010-agent-registration-deployment-model.md", import.meta.url),
+  "utf8",
+);
 const changelog = fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
 
 // Body of SKILL.md after the frontmatter fence, byte-pinned. The
@@ -254,6 +263,55 @@ describe("init help (PRD AC-12 — init family)", () => {
       /Options:[\s\S]*--unregister/.test(INIT_HELP),
       "--unregister must appear inside the Options block",
     );
+  });
+});
+
+describe("Antigravity compatibility documentation (#471)", () => {
+  const savedGeminiChoice = /(?<![./])\bgemini\b(?!\/)/;
+
+  it("names the stable gemini choice and exact Antigravity skill destination everywhere it is configured", async () => {
+    const surfaces = {
+      "init help": INIT_HELP,
+      README: await readme,
+      configuration: await configuration,
+      "shipped setup reference": await setupReference,
+      "deployment ADR": await registrationAdr,
+      architecture: await architecture,
+    };
+    for (const [name, text] of Object.entries(surfaces)) {
+      assert.match(text, /Antigravity/, `${name} must name Antigravity`);
+      assert.ok(
+        text.includes("~/.gemini/config/skills/scoutline"),
+        `${name} must give the exact Antigravity skill destination`,
+      );
+      assert.match(text, savedGeminiChoice, `${name} must preserve the saved gemini ID`);
+    }
+    assert.doesNotMatch(
+      "~/.gemini/config/skills/scoutline",
+      savedGeminiChoice,
+      "the destination alone must not satisfy the saved-choice assertion",
+    );
+    assert.doesNotMatch(
+      "Gemini CLI context/rules",
+      savedGeminiChoice,
+      "the capitalized product name must not satisfy the lowercase saved-ID assertion",
+    );
+  });
+
+  it("separates Gemini CLI skill discovery and discloses detection and dual-harness behavior", async () => {
+    for (const text of [INIT_HELP, await readme, await setupReference]) {
+      assert.match(text, /Gemini CLI/);
+      assert.ok(text.includes("~/.gemini/skills"));
+      assert.ok(text.includes("~/.agents/skills"));
+    }
+    assert.match(await readme, /one (?:real-copy |real )?(?:skill )?copy|no duplicate/i);
+    assert.match(await setupReference, /without[^\n]*~\/\.gemini|~\/\.gemini[^\n]*without/i);
+    const changelogText = await changelog;
+    const start = changelogText.indexOf("## [Unreleased]");
+    const next = changelogText.indexOf("## [", start + 1);
+    const unreleased = changelogText.slice(start, next === -1 ? undefined : next);
+    assert.match(unreleased, /#471/);
+    assert.match(unreleased, /Antigravity/);
   });
 });
 

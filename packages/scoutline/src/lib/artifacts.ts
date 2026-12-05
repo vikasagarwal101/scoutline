@@ -27,7 +27,7 @@
  *     same plus a notice for stderr. Never throws.
  */
 import { randomBytes as cryptoRandomBytes, randomUUID } from "node:crypto";
-import { isIsolatedEnv } from "./cache.js";
+import { isIsolatedEnv, isolatedStoreDir, type IsolatedStorePlatform } from "./cache.js";
 import { assertTestSafeWrite } from "./test-isolation.js";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -86,9 +86,7 @@ export function newRequestId(
   return `${utcCompactTimestamp(new Date(now))}-${hex}`;
 }
 
-export interface ArtifactsPlatform extends ConfigRootPlatform {
-  readonly pid?: number;
-}
+export interface ArtifactsPlatform extends ConfigRootPlatform, IsolatedStorePlatform {}
 
 /**
  * Artifacts root: `SCOUTLINE_ARTIFACTS_DIR` (canonical SCOUTLINE_* name, no
@@ -129,10 +127,8 @@ export function resolveArtifactsDir(
 
   // #187 follow-up (PR #183 review): one shared predicate — the accepted
   // value set can never drift between the resolvers and the batch seam.
-  if (isIsolatedEnv(env)) {
-    const pid = platform.pid ?? process.pid;
-    return path.join(baseDir, "isolated", `${pid}`);
-  }
+  // #364: one shared builder — `isolated/<pid>-<token>`, never the bare pid.
+  if (isIsolatedEnv(env)) return isolatedStoreDir(baseDir, platform);
 
   return baseDir;
 }

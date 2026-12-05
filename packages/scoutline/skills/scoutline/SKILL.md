@@ -86,7 +86,7 @@ Load these on demand rather than keeping everything in context:
 ### Cache, Journal & Isolation
 
 - Prefer `scoutline history recall "<query>"` offline before repeating a search.
-- Use `--no-cache` / `--no-journal` to bypass local cache/journal for one run, `--save [<path>]` to save a clean report, and `--isolated` for per-PID cache/artifact isolation.
+- Use `--no-cache` / `--no-journal` to bypass local cache/journal for one run, `--save [<path>]` to save a clean report, and `--isolated` for per-process cache/artifact isolation.
 
 ## Examples
 

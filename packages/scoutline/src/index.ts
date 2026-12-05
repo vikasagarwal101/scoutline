@@ -7274,7 +7274,7 @@ export async function main(
     }
   }
 
-  // Under `--isolated`, build response caches scoped to `<root>/cache/isolated/<pid>`
+  // Under `--isolated`, build response caches scoped to `<root>/cache/isolated/<pid>-<token>`
   // via createFileResponseCache. An injected `dependencies.*Cache` always wins.
   const defaultCache = isolated
     ? createFileResponseCache(() => responseCacheDir(env))
@@ -8654,7 +8654,7 @@ export async function main(
         commandRecognized = true;
         // PRD AC-9: --isolated is ACCEPTED (never rejected — investigate
         // has no stateful dir; resumability is pure cache replay, and the
-        // isolated/<pid> cache segment is exactly the right namespace).
+        // isolated/<pid>-<token> cache segment is exactly the right namespace).
         exitCode = await handleInvestigate(commandArgs, outputMode, {
           ...handlerDepsWithSave,
           requirementsRefreshSuppressed: requirementsRefreshDisposition,

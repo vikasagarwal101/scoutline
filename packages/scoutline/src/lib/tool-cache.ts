@@ -123,7 +123,7 @@ export function buildToolCacheKey(config: ToolCacheConfig): string {
 
 /**
  * Build the absolute on-disk path for a config's tool-cache envelope.
- * Always lands under the `tools/` subdirectory (or `tools/isolated/<pid>`
+ * Always lands under the `tools/` subdirectory (or `tools/isolated/<pid>-<token>`
  * under `--isolated`).
  */
 export function buildToolCachePath(

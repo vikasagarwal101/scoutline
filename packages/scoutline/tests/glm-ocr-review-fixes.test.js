@@ -6,7 +6,7 @@
  *     1113+fallback = 2 rows) because journaling/save chains build from
  *     the ledger-rebuilt descriptor list;
  *   - M2: an --isolated run writes OCR cache entries ONLY under
- *     cache/isolated/<pid>, never the shared dir;
+ *     cache/isolated/<pid>-<token>, never the shared dir;
  *   - m1: a failed RETRIED parseLayout (after a successful prefetch)
  *     propagates its own taxonomy error, not the prefetch 422;
  *   - m2: vision batch globs pick up .pdf; extract-text .pdf passes
@@ -207,7 +207,7 @@ describe("glm-ocr review M1 — --save runs keep the ledger seam", () => {
 });
 
 describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", () => {
-  it("isolated flag via the ADAPTER env lands OCR entries under cache/isolated/<pid>, not the shared cache/", async () => {
+  it("isolated flag via the ADAPTER env lands OCR entries under cache/isolated/<pid>-<token>, not the shared cache/", async () => {
     // R1: the flag rides the adapter's own injected env (the production
     // channel — descriptor.create({env}) where main() merged
     // SCOUTLINE_ISOLATED), never a process.env mutation.
@@ -243,7 +243,11 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
 
       const isolatedRoot = path.join(sharedCache, "isolated");
       const pidDirs = await fs.readdir(isolatedRoot).catch(() => []);
-      assert.ok(pidDirs.includes(String(process.pid)), "entry landed under isolated/<pid>");
+      // Exactly one store, and it is this process's: a bare-PID directory
+      // beside the token store would mean the run wrote both locations.
+      const own = pidDirs.filter((name) => new RegExp(`^${process.pid}-.+`).test(name));
+      assert.equal(own.length, 1, `expected one <pid>-<token> store under isolated/; found: ${pidDirs.join(", ") || "(none)"}`);
+      assert.deepStrictEqual(pidDirs, own, "isolated/ must hold only this process's token store, no bare-PID directory beside it");
       for (const pidDir of pidDirs) {
         const entries = await fs.readdir(path.join(isolatedRoot, pidDir)).catch(() => []);
         assert.ok(
@@ -256,7 +260,7 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
     }
   });
 
-  it("FLAG leg: main()-level --isolated run writes nothing shared, lands under isolated/<pid>", async () => {
+  it("FLAG leg: main()-level --isolated run writes nothing shared, lands under isolated/<pid>-<token>", async () => {
     const sharedRoot = await fs.mkdtemp(path.join(os.tmpdir(), "glm-flag-"));
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "glm-flag-src-"));
     const file = path.join(tmp, "flag.png");
@@ -303,10 +307,10 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
       assert.deepStrictEqual(leaked, [], "--isolated run wrote NOTHING to the shared dir");
       const isolatedRoot = path.join(sharedCache, "isolated");
       const pidDirs = await fs.readdir(isolatedRoot).catch(() => []);
-      assert.ok(
-        pidDirs.includes(String(process.pid)),
-        "--isolated run landed its OCR entry under isolated/<pid>",
-      );
+      // Exactly one store, and it is this process's (see the row above).
+      const own = pidDirs.filter((name) => new RegExp(`^${process.pid}-.+`).test(name));
+      assert.equal(own.length, 1, `expected one <pid>-<token> store under isolated/; found: ${pidDirs.join(", ") || "(none)"}`);
+      assert.deepStrictEqual(pidDirs, own, "isolated/ must hold only this process's token store, no bare-PID directory beside it");
     } finally {
       globalThis.fetch = savedGlobalFetch;
       await fs.rm(sharedRoot, { recursive: true, force: true });

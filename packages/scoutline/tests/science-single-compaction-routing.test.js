@@ -211,12 +211,13 @@ describe("single-provider science search --max-chars names the serving supplier 
   it("keeps fanout for a fan-out that one supplier survives", async (t) => {
     const run = await (await openStore(t))([...SEARCH, "--provider", "all"], OPENALEX_DOWN);
     assert.equal(run.code, 0, run.stderr);
-    assert.deepStrictEqual(run.traffic, [
-      "op:openalex:search",
+    // Each arm awaits its own cache lookup, so request arrival order can vary.
+    assert.deepStrictEqual(run.traffic.toSorted(), [
       "op:arxiv:request",
       "op:crossref:search",
-      "op:pubmed:request",
       "op:europepmc:request",
+      "op:openalex:search",
+      "op:pubmed:request",
     ]);
     assert.deepStrictEqual(await saveRouting(run), [
       [{ provider: "all" }, { mode: "fanout", requested: "all", arms: ["crossref"] }],

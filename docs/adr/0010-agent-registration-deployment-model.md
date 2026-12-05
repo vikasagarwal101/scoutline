@@ -29,7 +29,7 @@ everything byte-identically.
 Keeping one `gemini` row and one skill destination preserves existing choices,
 stamps, refresh, and unregister behavior without duplicate dual-harness writes.
 
-One mechanism cannot serve these surfaces; five per-tool wirings can.
+One mechanism cannot serve these surfaces; six per-tool wirings can.
 
 ## Why real copies, not symlinks?
 

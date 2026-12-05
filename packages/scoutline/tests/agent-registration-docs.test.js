@@ -267,6 +267,8 @@ describe("init help (PRD AC-12 — init family)", () => {
 });
 
 describe("Antigravity compatibility documentation (#471)", () => {
+  const savedGeminiChoice = /(?<![./])\bgemini\b(?!\/)/i;
+
   it("names the stable gemini choice and exact Antigravity skill destination everywhere it is configured", async () => {
     const surfaces = {
       "init help": INIT_HELP,
@@ -282,8 +284,13 @@ describe("Antigravity compatibility documentation (#471)", () => {
         text.includes("~/.gemini/config/skills/scoutline"),
         `${name} must give the exact Antigravity skill destination`,
       );
-      assert.match(text, /gemini/, `${name} must preserve the saved gemini ID`);
+      assert.match(text, savedGeminiChoice, `${name} must preserve the saved gemini ID`);
     }
+    assert.doesNotMatch(
+      "~/.gemini/config/skills/scoutline",
+      savedGeminiChoice,
+      "the destination alone must not satisfy the saved-choice assertion",
+    );
   });
 
   it("separates Gemini CLI skill discovery and discloses detection and dual-harness behavior", async () => {

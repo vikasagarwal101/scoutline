@@ -397,7 +397,7 @@ export class ZaiMcpClient {
     if (cacheable) {
       const key = buildCacheKey(toolName, args, this.options.env);
       // N6: thread the invocation env so an isolated client reads its
-      // per-pid cache/isolated/<pid>/ subtree, not the shared cache/.
+      // per-process cache/isolated/<pid>-<token>/ subtree, not the shared cache/.
       const hit = (await readCache(key, this.options.env)) as T | null;
       if (hit !== null) return hit;
       try {

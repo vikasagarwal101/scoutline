@@ -33,8 +33,11 @@ describe("Concurrency Isolation & Provider Health Diagnostics", () => {
     });
 
     it("returns process-isolated directory when SCOUTLINE_ISOLATED=1", () => {
-      const dir = resolveArtifactsDir({ SCOUTLINE_ISOLATED: "1" }, { homedir: "/home/user", pid: 99999 });
-      assert.equal(dir, path.join("/home/user", ".scoutline", "artifacts", "isolated", "99999"));
+      const dir = resolveArtifactsDir(
+        { SCOUTLINE_ISOLATED: "1" },
+        { homedir: "/home/user", pid: 99999, isolatedToken: "abcdef" },
+      );
+      assert.equal(dir, path.join("/home/user", ".scoutline", "artifacts", "isolated", "99999-abcdef"));
     });
   });
 

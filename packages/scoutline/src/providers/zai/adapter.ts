@@ -686,7 +686,7 @@ function ocrCacheKey(apiKey: string, fileIdentity: string): string {
  * injected env (the descriptor's `create({env})` value — main()
  * merges SCOUTLINE_ISOLATED into it), never a reread of ambient
  * process.env. `SCOUTLINE_ISOLATED` reroutes to
- * `cache/isolated/<pid>` (ADR-0006 §5: isolated runs never mutate the
+ * `cache/isolated/<pid>-<token>` (ADR-0006 §5: isolated runs never mutate the
  * shared dir).
  */
 function ocrCacheDir(

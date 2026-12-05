@@ -12,6 +12,7 @@ import {
   defaultResponseCache,
   cacheStats,
   clearAllCaches,
+  isolatedStoreDir,
 } from "../dist/lib/cache.js";
 import {
   buildToolCachePath,
@@ -82,12 +83,12 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       assert.equal(dir, path.join("/tmp/test-cache", "cache"));
     });
 
-    it("resolveResponseCacheDirPure derives <root>/cache/isolated/<pid> when SCOUTLINE_ISOLATED=1", () => {
+    it("resolveResponseCacheDirPure derives <root>/cache/isolated/<pid>-<token> when SCOUTLINE_ISOLATED=1", () => {
       const dir = resolveResponseCacheDirPure(
         { SCOUTLINE_CACHE_DIR: "/tmp/test-cache", SCOUTLINE_ISOLATED: "1" },
-        { platform: "linux", homedir: "/home/test", pid: 12345 },
+        { platform: "linux", homedir: "/home/test", pid: 12345, isolatedToken: "abcdef" },
       );
-      assert.equal(dir, path.join("/tmp/test-cache", "cache", "isolated", "12345"));
+      assert.equal(dir, path.join("/tmp/test-cache", "cache", "isolated", "12345-abcdef"));
     });
 
     it("resolveToolCacheDirPure returns <root>/tools by default", () => {
@@ -98,12 +99,12 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       assert.equal(dir, path.join("/tmp/test-cache", "tools"));
     });
 
-    it("resolveToolCacheDirPure derives <root>/tools/isolated/<pid> when SCOUTLINE_ISOLATED=1", () => {
+    it("resolveToolCacheDirPure derives <root>/tools/isolated/<pid>-<token> when SCOUTLINE_ISOLATED=1", () => {
       const dir = resolveToolCacheDirPure(
         { SCOUTLINE_CACHE_DIR: "/tmp/test-cache", SCOUTLINE_ISOLATED: "1" },
-        { platform: "linux", homedir: "/home/test", pid: 12345 },
+        { platform: "linux", homedir: "/home/test", pid: 12345, isolatedToken: "abcdef" },
       );
-      assert.equal(dir, path.join("/tmp/test-cache", "tools", "isolated", "12345"));
+      assert.equal(dir, path.join("/tmp/test-cache", "tools", "isolated", "12345-abcdef"));
     });
   });
 
@@ -169,13 +170,13 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       { name: "test_tool", description: "test", inputSchema: { type: "object" } },
     ];
 
-    it("buildToolCachePath lands under tools/isolated/<pid> when env has SCOUTLINE_ISOLATED=1", () => {
+    it("buildToolCachePath lands under tools/isolated/<pid>-<token> when env has SCOUTLINE_ISOLATED=1", () => {
       const isolatedEnv = {
         SCOUTLINE_CACHE_DIR: tempDir,
         SCOUTLINE_ISOLATED: "1",
       };
       const p = buildToolCachePath(dummyConfig, isolatedEnv);
-      const expectedDir = path.join(tempDir, "tools", "isolated", `${process.pid}`);
+      const expectedDir = isolatedStoreDir(path.join(tempDir, "tools"));
       assert.ok(p.startsWith(expectedDir));
     });
 
@@ -187,7 +188,7 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
 
       await writeToolCache(dummyConfig, dummyTools, undefined, isolatedEnv);
 
-      const expectedIsolatedDir = path.join(tempDir, "tools", "isolated", `${process.pid}`);
+      const expectedIsolatedDir = isolatedStoreDir(path.join(tempDir, "tools"));
       assert.ok(fs.existsSync(expectedIsolatedDir));
       const files = fs.readdirSync(expectedIsolatedDir);
       assert.equal(files.length, 1);
@@ -222,7 +223,7 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       }
     });
 
-    it("main(['--isolated', 'search', 'q'], deps) writes cache entry under <root>/cache/isolated/<pid>/", async () => {
+    it("main(['--isolated', 'search', 'q'], deps) writes cache entry under <root>/cache/isolated/<pid>-<token>/", async () => {
       const { adapter, stderr } = makeAdapter();
       const descriptor = makeSearchDescriptor("zai");
 
@@ -247,8 +248,8 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       assert.equal(exitCode, 0, `main failed with stderr: ${stderr.join("")}`);
       assert.equal(descriptor.getInvocations(), 1);
 
-      // Verify cache entry landed under <tempCacheDir>/cache/isolated/<process.pid>/
-      const isolatedDir = path.join(tempCacheDir, "cache", "isolated", `${process.pid}`);
+      // Verify cache entry landed under <tempCacheDir>/cache/isolated/<pid>-<token>/
+      const isolatedDir = isolatedStoreDir(path.join(tempCacheDir, "cache"));
       assert.ok(fs.existsSync(isolatedDir), `Expected isolated dir to exist: ${isolatedDir}`);
       const files = fs.readdirSync(isolatedDir);
       assert.equal(files.length, 1, `Expected 1 cache file in isolated dir, found: ${files.join(", ")}`);
@@ -310,7 +311,7 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       assert.equal(exitCode, 0, `main failed with stderr: ${stderr.join("")}`);
       assert.equal(descriptor.getInvocations(), 1);
 
-      const isolatedDir = path.join(tempCacheDir, "cache", "isolated", `${process.pid}`);
+      const isolatedDir = isolatedStoreDir(path.join(tempCacheDir, "cache"));
       assert.ok(!fs.existsSync(isolatedDir), `Expected isolated dir NOT to exist when --no-cache is passed`);
     });
 
@@ -334,7 +335,7 @@ describe("N3: Isolated Cache Resolution and Directory Derivation", () => {
       assert.equal(descriptor.getInvocations(), 1);
 
       // Disk cache was NOT written because injectedCache won
-      const isolatedDir = path.join(tempCacheDir, "cache", "isolated", `${process.pid}`);
+      const isolatedDir = isolatedStoreDir(path.join(tempCacheDir, "cache"));
       assert.ok(!fs.existsSync(isolatedDir));
     });
   });
@@ -363,7 +364,7 @@ describe("non-isolated cache stats/clear skip the isolated subtree (#157, r2 CR-
   });
 
   async function seedIsolatedEntry() {
-    const isolatedDir = path.join(tempCacheDir, "cache", "isolated", `${process.pid}`);
+    const isolatedDir = isolatedStoreDir(path.join(tempCacheDir, "cache"));
     const cache = createFileResponseCache(isolatedDir);
     await cache.set("v2.search.zai.fp.hash.json", { ts: Date.now(), data: {} });
     const entry = path.join(isolatedDir, "v2.search.zai.fp.hash.json");
@@ -371,7 +372,7 @@ describe("non-isolated cache stats/clear skip the isolated subtree (#157, r2 CR-
     return { isolatedDir, entry };
   }
 
-  it("cacheStats does not count entries inside cache/isolated/<pid>/", async () => {
+  it("cacheStats does not count entries inside cache/isolated/<pid>-<token>/", async () => {
     await seedIsolatedEntry();
     const stats = await cacheStats();
     assert.equal(
@@ -381,7 +382,7 @@ describe("non-isolated cache stats/clear skip the isolated subtree (#157, r2 CR-
     );
   });
 
-  it("clearAllCaches leaves cache/isolated/<pid>/ entries intact", async () => {
+  it("clearAllCaches leaves cache/isolated/<pid>-<token>/ entries intact", async () => {
     const { entry } = await seedIsolatedEntry();
     await clearAllCaches();
     assert.ok(

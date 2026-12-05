@@ -145,7 +145,9 @@ function runInteractiveInit({ home, configRoot, timeoutMs = 45_000 }) {
 }
 
 describe("interactive init: engine-less cursor row is silent (#536)", () => {
-  it("prompts and registers the supported row while a detected cursor home is never prompted, mentioned, or written", async (t) => {
+  it("prompts and registers the supported row while a detected cursor home is never prompted, mentioned, or written", {
+    skip: process.platform === "win32" ? "requires the Unix script PTY utility" : false,
+  }, async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-536-home-"));
     const configRoot = path.join(home, ".scoutline");
     t.after(async () => {

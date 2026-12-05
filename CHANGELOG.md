@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-06
+
 ### Added
 
 - **Non-interactive agent registration (`scoutline init --register <agents>`) (#475):** Register named supported agent tools (`claude`, `opencode`, `codex`, `gemini`, `qwen`, `copilot`, comma-separated or repeated) without a TTY, reusing the atomic/idempotent deploy engine and ownership safeguards while preserving existing config, judge settings/consent, and unrelated `agentRules` entries. Bare `scoutline init` remains the interactive TTY wizard; unknown, missing, or detect-only (`cursor`) targets and corrupt configs are rejected before any side effects. Documented headless credential/consent setup and `--register` in `skills/scoutline/references/setup.md`, `init --help`, `README.md`, and `docs/configuration.md`.

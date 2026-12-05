@@ -749,9 +749,10 @@ function assertStableObjectKeys(expanded: ExpandedComparison, basis: readonly st
  * matrix.
  *
  * Exit codes: 0 complete / 1 partial / 130 interrupted, matching the
- * requirements-mode recommendation. An unpinned keyless production call
- * (known descriptors + environment, no injected runtime) throws the shared
- * first-run setup error after preflight, before any runtime work.
+ * requirements-mode recommendation, and 3 for the shared first-run setup
+ * error: an unpinned keyless production call (known descriptors +
+ * environment, no injected runtime) throws it after preflight, before any
+ * runtime work.
  */
 export async function runEvidenceComparison(
   input: unknown,

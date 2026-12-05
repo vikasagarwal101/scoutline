@@ -227,10 +227,11 @@ describe("#267 — --isolated flag leg (argv→env→descriptor channel, M2 clas
         assert.deepStrictEqual(leaked, [], "--isolated run wrote NOTHING to the shared dir");
         const isolatedRoot = path.join(sharedCache, "isolated");
         const pidDirs = await fs.readdir(isolatedRoot).catch(() => []);
-        assert.ok(
-          pidDirs.some((name) => name.startsWith(`${process.pid}-`)),
-          "--isolated run landed its OCR entry under isolated/<pid>-<token>",
-        );
+        // Exactly one store, and it is this process's: a bare-PID directory
+        // beside the token store would mean the run wrote both locations.
+        const own = pidDirs.filter((name) => new RegExp(`^${process.pid}-.+`).test(name));
+        assert.equal(own.length, 1, `expected one <pid>-<token> store under isolated/; found: ${pidDirs.join(", ") || "(none)"}`);
+        assert.deepStrictEqual(pidDirs, own, "isolated/ must hold only this process's token store, no bare-PID directory beside it");
         for (const pidDir of pidDirs) {
           const entries = await fs.readdir(path.join(isolatedRoot, pidDir)).catch(() => []);
           assert.ok(

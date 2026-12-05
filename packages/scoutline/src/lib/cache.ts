@@ -74,8 +74,10 @@ export interface CacheDirEnvironment {
 
 /**
  * Process facts behind the isolated store segment (#364). `isolatedToken` is
- * a deterministic seam for tests and embedders and must be a safe single path
- * component; identity is never read from the environment or the CLI.
+ * a deterministic seam for tests and embedders: a string that is a safe
+ * single path component. Omit it for the process's own token; any other
+ * supplied value is rejected. Identity is never read from the environment
+ * or the CLI.
  */
 export interface IsolatedStorePlatform {
   readonly pid?: number | undefined;
@@ -139,13 +141,22 @@ const ISOLATED_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
  * inspection hint only. `<token>` is random per process and fixed for the
  * life of the invocation, so independent processes keep separate stores even
  * when their numeric PIDs are equal (separate PID namespaces sharing a home,
- * PID reuse). It separates legitimate stores; it is not a boundary against a
- * process with its own filesystem access.
+ * PID reuse). A caller may supply the token through `platform.isolatedToken`;
+ * anything but a string that is a safe single path component is rejected.
+ * It separates legitimate stores; it is not a boundary against a process
+ * with its own filesystem access.
  */
 export function isolatedStoreDir(baseDir: string, platform: IsolatedStorePlatform = {}): string {
-  const token = platform.isolatedToken ?? (processIsolatedToken ??= crypto.randomUUID());
-  if (!ISOLATED_TOKEN_PATTERN.test(token)) {
-    throw new Error(`Invalid isolated store token: ${JSON.stringify(token)}`);
+  // Only an omitted (undefined) token selects the process token. A supplied
+  // null or other non-string is a caller error and is never coerced.
+  const token =
+    platform.isolatedToken === undefined
+      ? (processIsolatedToken ??= crypto.randomUUID())
+      : platform.isolatedToken;
+  if (typeof token !== "string" || !ISOLATED_TOKEN_PATTERN.test(token)) {
+    // A rejected non-string is named by type only: never coerced, never serialized.
+    const shown = typeof token === "string" ? JSON.stringify(token) : typeof token;
+    throw new Error(`Invalid isolated store token: ${shown}`);
   }
   return path.join(baseDir, "isolated", `${platform.pid ?? process.pid}-${token}`);
 }

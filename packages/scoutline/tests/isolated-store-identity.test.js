@@ -13,7 +13,9 @@
  * here recreates the cross-process access. Resolver rows use synthetic
  * platforms with an equal numeric PID, the legacy fixtures are written by this
  * process into its own scratch root, and the only other processes are
- * children that compute a path string and touch no store.
+ * children that compute a path string and touch no store. Every row that goes
+ * on to touch a store first asserts a path, so a weakened identity stops the
+ * row before anything is read or written.
  *
  * Pins:
  *   1. Synthetic equal-PID platforms with different tokens resolve to
@@ -23,10 +25,15 @@
  *   3. Non-isolated resolution ignores pid and token; explicit roots nest.
  *   4. The live token is random per process and fixed for the process,
  *      generated on the first isolated use only.
- *   5. An injected token must be a safe single path component.
+ *   5. An injected token must be a string that is a safe single path
+ *      component. Anything else that is supplied is rejected by type, never
+ *      coerced; only an omitted token selects the process token.
  *   6. Identity is never read from the environment.
  *   7. Static: exactly one builder joins `"isolated"` onto a path.
- *   8. Legacy `isolated/<pid>` directories stay where they are — skipped by
+ *   8. The reported response-cache scenario through the real cache seam: a
+ *      second PID-1 identity misses the first one's entry and reaches
+ *      transport. This row is for the fixed build only.
+ *   9. Legacy `isolated/<pid>` directories stay where they are — skipped by
  *      the non-isolated views, never reopened by an isolated run with the
  *      same numeric PID, and still open to explicit inspection.
  */
@@ -43,6 +50,7 @@ import { main } from "../dist/index.js";
 import {
   resolveResponseCacheDirPure,
   resolveToolCacheDirPure,
+  createFileResponseCache,
   readCacheInDir,
   cacheStats,
   clearAllCaches,
@@ -95,6 +103,26 @@ function segment(dir) {
 
 function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+const CACHE_SWITCHES = ["SCOUTLINE_CACHE", "ZAI_CACHE", "SCOUTLINE_CACHE_TTL_MS", "ZAI_CACHE_TTL_MS"];
+
+/**
+ * `readCacheInDir` honours the ambient cache switches. Rows that read through
+ * it pin the defaults (enabled, 24h) so a caller's SCOUTLINE_CACHE=0 cannot
+ * fail them before they verify anything, and restore the switches after.
+ */
+async function withDefaultCacheEnv(run) {
+  const saved = CACHE_SWITCHES.map((name) => [name, process.env[name]]);
+  for (const name of CACHE_SWITCHES) delete process.env[name];
+  try {
+    return await run();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 }
 
 function makeAdapter() {
@@ -193,12 +221,13 @@ describe("the live token is random per process and fixed for the process", () =>
   it("differs from another real process's token", async () => {
     const childModule = pathToFileURL(path.join(PACKAGE_ROOT, "dist", "lib", "cache.js")).href;
     const script = `
+      import path from "node:path";
       import { resolveResponseCacheDirPure } from ${JSON.stringify(childModule)};
       const dir = resolveResponseCacheDirPure(
         { SCOUTLINE_CACHE_DIR: ${JSON.stringify(PROBE)}, SCOUTLINE_ISOLATED: "1" },
         { platform: process.platform, homedir: "/home/probe" },
       );
-      process.stdout.write(JSON.stringify({ pid: process.pid, segment: dir.slice(dir.lastIndexOf("/") + 1) }));
+      process.stdout.write(JSON.stringify({ pid: process.pid, segment: path.basename(dir) }));
     `;
     const { stdout } = await execFileAsync(process.execPath, ["-e", script], { cwd: PACKAGE_ROOT });
     const child = JSON.parse(stdout);
@@ -268,12 +297,60 @@ describe("an injected token must be a safe single path component", () => {
     }
   });
 
-  it("accepts a plain component", () => {
+  it("accepts a plain component; an omitted token selects the process token", () => {
     for (const isolatedToken of ["a", "namespace-a", "A_b-9", "x".repeat(64)]) {
       assert.equal(
         resolveResponseCacheDirPure(env, { ...LIVE, pid: 1, isolatedToken }),
         path.join(PROBE, "cache", "isolated", `1-${isolatedToken}`),
       );
+    }
+    const omitted = resolveResponseCacheDirPure(env, { ...LIVE, pid: 1 });
+    assert.equal(
+      resolveResponseCacheDirPure(env, { ...LIVE, pid: 1, isolatedToken: undefined }),
+      omitted,
+      "an explicit undefined is the same as an omitted token",
+    );
+    assert.ok(omitted.startsWith(path.join(PROBE, "cache", "isolated", "1-")));
+  });
+
+  it("rejects a supplied non-string token without coercing it — the number 123 is not the string \"123\"", () => {
+    const stringDir = resolveResponseCacheDirPure(env, { ...LIVE, pid: 1, isolatedToken: "123" });
+    assert.equal(stringDir, path.join(PROBE, "cache", "isolated", "1-123"));
+    // Every conversion hook throws: building the error must call none of them.
+    const poison = {
+      toString: () => {
+        throw new Error("toString was coerced");
+      },
+      valueOf: () => {
+        throw new Error("valueOf was coerced");
+      },
+      [Symbol.toPrimitive]: () => {
+        throw new Error("toPrimitive was coerced");
+      },
+    };
+    const nonStrings = [
+      [123, "number"],
+      [true, "boolean"],
+      [["123"], "object"],
+      [{ toString: () => "123" }, "object"],
+      [10n, "bigint"],
+      [Symbol("123"), "symbol"],
+      [null, "object"],
+      [poison, "object"],
+    ];
+    const resolvers = [
+      (platform) => resolveResponseCacheDirPure(env, platform),
+      (platform) => resolveToolCacheDirPure(env, platform),
+      (platform) => resolveArtifactsDir({ ...env, SCOUTLINE_ARTIFACTS_DIR: PROBE }, platform),
+    ];
+    for (const [isolatedToken, type] of nonStrings) {
+      for (const resolve of resolvers) {
+        assert.throws(
+          () => resolve({ ...LIVE, pid: 1, isolatedToken }),
+          (error) => error instanceof Error && error.message === `Invalid isolated store token: ${type}`,
+          `a ${type} token must be rejected, named by type only`,
+        );
+      }
     }
   });
 });
@@ -295,6 +372,46 @@ describe("identity is never read from the environment", () => {
       resolveArtifactsDir({ ...clean, SCOUTLINE_ARTIFACTS_DIR: PROBE }, LIVE),
     );
   });
+});
+
+describe("the reported response-cache scenario, through the real cache seam", () => {
+  it("a second PID-1 identity misses the first one's entry and reaches transport", () => withDefaultCacheEnv(async () => {
+    // Path first: if the identities ever shared a directory, this row stops
+    // here, before the cache seam touches any store.
+    const probe = { SCOUTLINE_CACHE_DIR: PROBE, SCOUTLINE_ISOLATED: "1" };
+    assert.notEqual(
+      resolveResponseCacheDirPure(probe, NAMESPACE_A),
+      resolveResponseCacheDirPure(probe, NAMESPACE_B),
+      "path guard: the two identities must not share a directory",
+    );
+    const root = scratch("scoutline-364-scenario-");
+    try {
+      const isolatedEnv = { SCOUTLINE_CACHE_DIR: root, SCOUTLINE_ISOLATED: "1" };
+      const key = "v2.search.parallel.fp.hash.json";
+      let transportCalls = 0;
+      const transport = async (who) => {
+        transportCalls += 1;
+        return { served: who };
+      };
+      const cacheOf = (platform) => createFileResponseCache(resolveResponseCacheDirPure(isolatedEnv, platform));
+
+      const first = cacheOf(NAMESPACE_A);
+      assert.equal(await first.get(key), null);
+      await first.set(key, await transport("A"));
+      assert.equal(transportCalls, 1);
+      assert.deepEqual(await first.get(key), { served: "A" });
+      assert.equal(transportCalls, 1, "A re-reads its own entry without transport");
+
+      const second = cacheOf(NAMESPACE_B);
+      assert.equal(await second.get(key), null, "B must not find A's response");
+      await second.set(key, await transport("B"));
+      assert.equal(transportCalls, 2, "B must reach transport instead of reusing A's result");
+      assert.deepEqual(await second.get(key), { served: "B" });
+      assert.deepEqual(await first.get(key), { served: "A" }, "A's entry is untouched");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }));
 });
 
 describe("static: one shared builder owns the isolated segment", () => {
@@ -326,7 +443,7 @@ describe("static: one shared builder owns the isolated segment", () => {
 describe("legacy isolated/<pid> directories stay where they are", () => {
   const LEGACY = String(process.pid);
 
-  it("an isolated run with the same numeric PID never resolves onto the legacy cache directory", async () => {
+  it("an isolated run with the same numeric PID never resolves onto the legacy cache directory", () => withDefaultCacheEnv(async () => {
     const root = scratch("scoutline-364-legacy-cache-");
     try {
       const legacyDir = path.join(root, "cache", "isolated", LEGACY);
@@ -346,7 +463,7 @@ describe("legacy isolated/<pid> directories stay where they are", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
-  });
+  }));
 
   it("cache stats/clear/prune skip a legacy subtree and still act on the shared level", async () => {
     const root = scratch("scoutline-364-legacy-views-");
@@ -408,6 +525,13 @@ describe("legacy isolated/<pid> directories stay where they are", () => {
       // An isolated run in this process has the SAME numeric PID as the
       // legacy directory name: it must open its own store, not the legacy one.
       const isolatedEnv = { SCOUTLINE_ARTIFACTS_DIR: root };
+      // Path first: if the isolated store ever resolved onto the legacy
+      // directory, this row stops here, before anything is read or written.
+      assert.notEqual(
+        resolveArtifactsDir({ ...isolatedEnv, SCOUTLINE_ISOLATED: "1" }, {}),
+        legacyDir,
+        "a same-PID isolated run must not resolve onto the legacy store",
+      );
       assert.deepEqual(await listIds(isolatedEnv, ["--isolated", "history", "list"]), []);
       await history(
         ["--isolated", "history", "note", "--capability", "search", "fresh note"],

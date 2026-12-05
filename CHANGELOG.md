@@ -60,8 +60,7 @@
   SQLite fact-monitor lock paths remain reserved for the monitor, including
   before its lock database is created.
 - **Shipped skill and package README links (#477):** the investigation-judge
-  guide links in `skills/scoutline/SKILL.md`,
-  `skills/scoutline/references/advanced.md` and the package `README.md` were
+  guide links in the shipped skill and the package `README.md` were
   repository-relative, so they resolved only inside a repository checkout and
   dead-ended in the npm tarball and in every deployed agent home. They now use
   the absolute repository guide URL, the same form as the existing
@@ -144,7 +143,7 @@
   profiles that run did not exercise, keeps retired profiles as history, and
   separates an indeterminate answer from a rejected response identity, an
   out-of-catalog request and an operation that is not integrated. The shipped
-  `skills/scoutline/references/advanced.md` points to the table. No judge
+  `skills/scoutline/references/investigation.md` carries the table. No judge
   behavior, threshold or selectable profile changed.
 
 ## [0.25.0] - 2026-12-03

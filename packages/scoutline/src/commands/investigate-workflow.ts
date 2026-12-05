@@ -30,6 +30,7 @@ import { devNull } from "node:os";
 
 import type { CommandResult } from "../command-invocation.js";
 import { CancellationError, TimeoutError, ValidationError } from "../lib/errors.js";
+import { requireProductionSearchSetup } from "../lib/first-run-setup.js";
 import { redactSecrets } from "../lib/redact.js";
 import { validateCallerPhysical, type CallerPhysicalSnapshot } from "../lib/caller-physical.js";
 import {
@@ -124,6 +125,11 @@ incomplete coverage never fake success); 2 monitor late-commit rejection;
 
 Completed workflows that dispatched provider acquisition can trigger the
 normal due quota refresh, outside the workflow attempt ledger.
+
+With no configured search provider and neither --provider nor
+SCOUTLINE_PROVIDER set, comparison and resolution report the
+scoutline init setup hint after request validation and before any
+provider work.
 
 Examples:
   scoutline investigate --workflow workflow.json
@@ -717,7 +723,10 @@ export async function handleInvestigateWorkflow(
     let composed: ComposedLeanRuntime | undefined;
     let outcome: Awaited<ReturnType<typeof resolveConflict>>;
     try {
+      // The factory runs after input and contract admission (shared
+      // production-basis gate).
       outcome = await resolveConflict(request, async () => {
+        requireProductionSearchSetup(deps, host);
         composed = await composeLeanRuntime(deps, host, owned);
         owned.settle();
         for (const id of alternativeIds) assertWorkflowId(id, basis);

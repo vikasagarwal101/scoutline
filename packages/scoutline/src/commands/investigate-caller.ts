@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { CancellationError, ScoutlineError, ValidationError } from "../lib/errors.js";
-import { requireSearchSetup } from "../lib/first-run-setup.js";
+import { requireProductionSearchSetup } from "../lib/first-run-setup.js";
 import { executeCallerInvestigation, projectCallerInterruption, validateCallerRequest, validateCallerRequirementIds } from "../lib/caller-investigation.js";
 import { readCallerRecord } from "../lib/lean-caller-rounds.js";
 import { hasUnresolvedWithoutJudge, readRequirementsFileBounded, MAX_REQUIREMENTS_BYTES, withRequirementsRuntime, type InvestigateRequirementsDeps } from "./investigate-requirements.js";
@@ -126,11 +126,9 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
   // The executable round takes these fields from the submitted or baseline
   // contract. Per-round clamps only change limits. Compile before mutation.
   const fields = deps.onJudgeDisabled === undefined ? undefined : compileLeanContract(contract).fields;
-  // Match requirements mode: only a known production descriptor/environment
-  // basis can establish that acquisition is unconfigured.
-  if (host.providerDescriptors !== undefined && host.env !== undefined && deps.requirementsRuntime === undefined) {
-    requireSearchSetup(host.env, host.providerDescriptors, host.provider);
-  }
+  // Only a known production descriptor/environment basis can establish that
+  // acquisition is unconfigured (the shared production-basis gate).
+  requireProductionSearchSetup(deps,host);
   const runtime=await withRequirementsRuntime(contract,{...deps,onRuntimeSecrets:values=>{
     for(const value of values)if(value&&!secrets.includes(value))secrets.push(value);
     deps.onRuntimeSecrets?.(values);

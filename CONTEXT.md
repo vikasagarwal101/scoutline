@@ -372,7 +372,10 @@ _Avoid_: provider, direct command, academic provider
 
 **Agent Registration**:
 The init-wizard flow that deploys scoutline into an agent tool's native homes
-— a thin rules file (always-loaded awareness) plus the full agent skill
-(on-demand depth). Per-tool wiring follows each tool's native discovery
-convention. Reversible via `init --unregister`.
+— native rules/context wiring plus the full agent skill (on-demand depth).
+Per-tool wiring follows each tool's documented discovery convention. The saved
+`gemini` ID spans Gemini CLI context/rules and one Antigravity App/IDE/CLI
+skill copy at `~/.gemini/config/skills/scoutline`; it does not imply Gemini CLI
+skill delivery or Antigravity modular-rules delivery. Reversible via
+`init --unregister`.
 _Avoid_: installation, agent setup, skill sync

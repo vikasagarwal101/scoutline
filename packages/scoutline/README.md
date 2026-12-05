@@ -134,11 +134,28 @@ Run `scoutline init --help` for the full lifecycle and exit-code reference.
 During `scoutline init`, every supported agent tool detected under your home
 directory (claude, opencode, codex, gemini, qwen, copilot) gets a confirm
 prompt (default yes) to register scoutline. A detected `.cursor` home is
-detected but unsupported — it is never prompted and never mentioned. Registering writes two things per tool:
+detected but unsupported — it is never prompted and never mentioned.
+Registration combines a thin rules/context layer with a real-copy full agent
+skill in each row's native locations.
 
-- a **thin rules file** (always loaded — identity, one-line capability
-  surface, and a pointer to the full skill), and
-- the **full agent skill** copied into that tool's native skills home.
+The saved `gemini` target is an explicit compatibility choice spanning two
+harnesses:
+
+- **Gemini CLI:** Scoutline keeps the existing thin rule at
+  `~/.gemini/rules/scoutline.md` and its import in `~/.gemini/GEMINI.md`, the
+  documented global context file.
+- **Antigravity App, IDE, and CLI:** Scoutline copies the full skill to
+  `~/.gemini/config/skills/scoutline`, their documented shared global skill
+  location. It does not claim Antigravity modular-rules delivery; those rules
+  live under `~/.gemini/config/rules/`, not the existing Gemini CLI rule path.
+
+Gemini CLI instead documents user skills at `~/.gemini/skills/` and
+`~/.agents/skills/`; this target does not write a Gemini CLI skill copy to
+either location. When Gemini CLI and Antigravity share one home, selecting
+`gemini` therefore writes **one skill copy**, with no duplicate or conflicting
+writes. Interactive detection probes `~/.gemini`; a fresh Antigravity
+installation without that directory is not detectable by this home probe, so
+run `scoutline init --register gemini` explicitly.
 
 Choices persist to the additive `agentRules` config key; undetected tools
 never prompt, and a version or rule-text drift triggers a silent lazy

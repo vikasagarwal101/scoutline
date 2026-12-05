@@ -27,6 +27,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { main } from "../dist/index.js";
+import { isolatedStoreDir } from "../dist/lib/cache.js";
 import { INVESTIGATE_HELP } from "../dist/commands/investigate.js";
 import { INVESTIGATE_REQUIREMENTS_HELP } from "../dist/commands/investigate-requirements.js";
 import { INVESTIGATE_CALLER_HELP } from "../dist/commands/investigate-caller.js";
@@ -577,11 +578,11 @@ describe("investigate: --no-journal", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. --isolated accepted (cache under isolated/<pid>)
+// 6. --isolated accepted (cache under isolated/<pid>-<token>)
 // ---------------------------------------------------------------------------
 
 describe("investigate: --isolated accepted", () => {
-  it("runs the full pack; the cache lands under <root>/cache/isolated/<pid>", async (t) => {
+  it("runs the full pack; the cache lands under <root>/cache/isolated/<pid>-<token>", async (t) => {
     await withTempDir(t, async (cacheRoot) => {
       const grid = baseGrid();
       const reader = baseReader();
@@ -600,11 +601,11 @@ describe("investigate: --isolated accepted", () => {
       const pack = JSON.parse(stdout[0]);
       assert.strictEqual(pack.coverage.sourcesRead, 5, "full pack — never rejected");
       // The pid-segment pin (isolated-cache.test.js idiom).
-      const isolatedDir = path.join(cacheRoot, "cache", "isolated", `${process.pid}`);
+      const isolatedDir = isolatedStoreDir(path.join(cacheRoot, "cache"));
       assert.ok(fs.existsSync(isolatedDir), `isolated dir exists: ${isolatedDir}`);
       assert.ok(
         fs.readdirSync(isolatedDir).length > 0,
-        "the run's cache entries live under isolated/<pid>",
+        "the run's cache entries live under isolated/<pid>-<token>",
       );
       // Nothing leaks at the shared root.
       assert.deepStrictEqual(fs.readdirSync(path.join(cacheRoot, "cache")), ["isolated"]);
@@ -936,7 +937,7 @@ describe("investigate: --verify CLI wiring", () => {
     });
   });
 
-  it("--isolated composes in verify mode (cache under isolated/<pid>)", async (t) => {
+  it("--isolated composes in verify mode (cache under isolated/<pid>-<token>)", async (t) => {
     await withTempDir(t, async (cacheRoot) => {
       const { grid, reader } = verifyGrid();
       const { adapter, stdout, stderr } = makeAdapter();
@@ -954,7 +955,7 @@ describe("investigate: --verify CLI wiring", () => {
       );
       assert.strictEqual(status, 0, `stderr=${JSON.stringify(stderr)}`);
       assert.ok(JSON.parse(stdout[0]).verify);
-      const isolatedDir = path.join(cacheRoot, "cache", "isolated", `${process.pid}`);
+      const isolatedDir = isolatedStoreDir(path.join(cacheRoot, "cache"));
       assert.ok(fs.existsSync(isolatedDir), "isolated cache dir exists");
     });
   });

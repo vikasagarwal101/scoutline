@@ -6,7 +6,7 @@
  *     1113+fallback = 2 rows) because journaling/save chains build from
  *     the ledger-rebuilt descriptor list;
  *   - M2: an --isolated run writes OCR cache entries ONLY under
- *     cache/isolated/<pid>, never the shared dir;
+ *     cache/isolated/<pid>-<token>, never the shared dir;
  *   - m1: a failed RETRIED parseLayout (after a successful prefetch)
  *     propagates its own taxonomy error, not the prefetch 422;
  *   - m2: vision batch globs pick up .pdf; extract-text .pdf passes
@@ -207,7 +207,7 @@ describe("glm-ocr review M1 — --save runs keep the ledger seam", () => {
 });
 
 describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", () => {
-  it("isolated flag via the ADAPTER env lands OCR entries under cache/isolated/<pid>, not the shared cache/", async () => {
+  it("isolated flag via the ADAPTER env lands OCR entries under cache/isolated/<pid>-<token>, not the shared cache/", async () => {
     // R1: the flag rides the adapter's own injected env (the production
     // channel — descriptor.create({env}) where main() merged
     // SCOUTLINE_ISOLATED), never a process.env mutation.
@@ -243,7 +243,10 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
 
       const isolatedRoot = path.join(sharedCache, "isolated");
       const pidDirs = await fs.readdir(isolatedRoot).catch(() => []);
-      assert.ok(pidDirs.includes(String(process.pid)), "entry landed under isolated/<pid>");
+      assert.ok(
+        pidDirs.some((name) => name.startsWith(`${process.pid}-`)),
+        "entry landed under isolated/<pid>-<token>",
+      );
       for (const pidDir of pidDirs) {
         const entries = await fs.readdir(path.join(isolatedRoot, pidDir)).catch(() => []);
         assert.ok(
@@ -256,7 +259,7 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
     }
   });
 
-  it("FLAG leg: main()-level --isolated run writes nothing shared, lands under isolated/<pid>", async () => {
+  it("FLAG leg: main()-level --isolated run writes nothing shared, lands under isolated/<pid>-<token>", async () => {
     const sharedRoot = await fs.mkdtemp(path.join(os.tmpdir(), "glm-flag-"));
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "glm-flag-src-"));
     const file = path.join(tmp, "flag.png");
@@ -304,8 +307,8 @@ describe("glm-ocr review M2/R1 — isolated runs never write the shared dir", ()
       const isolatedRoot = path.join(sharedCache, "isolated");
       const pidDirs = await fs.readdir(isolatedRoot).catch(() => []);
       assert.ok(
-        pidDirs.includes(String(process.pid)),
-        "--isolated run landed its OCR entry under isolated/<pid>",
+        pidDirs.some((name) => name.startsWith(`${process.pid}-`)),
+        "--isolated run landed its OCR entry under isolated/<pid>-<token>",
       );
     } finally {
       globalThis.fetch = savedGlobalFetch;

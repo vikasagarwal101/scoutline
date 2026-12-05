@@ -72,10 +72,19 @@ export interface CacheDirEnvironment {
   readonly SCOUTLINE_ISOLATED?: string | undefined;
 }
 
-export interface CacheDirPlatform {
+/**
+ * Process facts behind the isolated store segment (#364). `isolatedToken` is
+ * a deterministic seam for tests and embedders and must be a safe single path
+ * component; identity is never read from the environment or the CLI.
+ */
+export interface IsolatedStorePlatform {
+  readonly pid?: number | undefined;
+  readonly isolatedToken?: string | undefined;
+}
+
+export interface CacheDirPlatform extends IsolatedStorePlatform {
   readonly platform: NodeJS.Platform;
   readonly homedir: string;
-  readonly pid?: number | undefined;
 }
 
 /**
@@ -119,10 +128,32 @@ export function isIsolatedEnv(env: CacheDirEnvironment | undefined): boolean {
   return env?.SCOUTLINE_ISOLATED === "1" || env?.SCOUTLINE_ISOLATED === "true";
 }
 
+/** This process's isolated store token: generated on first isolated use, then fixed. */
+let processIsolatedToken: string | undefined;
+
+const ISOLATED_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * `<base>/isolated/<pid>-<token>` — the one builder behind all three isolated
+ * stores (response cache, tool cache, artifacts; #364). `<pid>` is an
+ * inspection hint only. `<token>` is random per process and fixed for the
+ * life of the invocation, so independent processes keep separate stores even
+ * when their numeric PIDs are equal (separate PID namespaces sharing a home,
+ * PID reuse). It separates legitimate stores; it is not a boundary against a
+ * process with its own filesystem access.
+ */
+export function isolatedStoreDir(baseDir: string, platform: IsolatedStorePlatform = {}): string {
+  const token = platform.isolatedToken ?? (processIsolatedToken ??= crypto.randomUUID());
+  if (!ISOLATED_TOKEN_PATTERN.test(token)) {
+    throw new Error(`Invalid isolated store token: ${JSON.stringify(token)}`);
+  }
+  return path.join(baseDir, "isolated", `${platform.pid ?? process.pid}-${token}`);
+}
+
 /**
  * Pure response-cache directory resolver. Under isolation
- * (`SCOUTLINE_ISOLATED="1"` or `"true"`), derives `<root>/cache/isolated/<pid>`.
- * Returns `<root>/cache` by default.
+ * (`SCOUTLINE_ISOLATED="1"` or `"true"`), derives `<root>/cache/isolated/<pid>-<token>`
+ * through {@link isolatedStoreDir}. Returns `<root>/cache` by default.
  */
 export function resolveResponseCacheDirPure(
   env: CacheDirEnvironment,
@@ -130,31 +161,25 @@ export function resolveResponseCacheDirPure(
 ): string {
   const root = resolveCacheRootPure(env, plat);
   const baseDir = path.join(root, "cache");
-  if (isIsolatedEnv(env)) {
-    const pid = plat.pid ?? process.pid;
-    return path.join(baseDir, "isolated", `${pid}`);
-  }
+  if (isIsolatedEnv(env)) return isolatedStoreDir(baseDir, plat);
   return baseDir;
 }
 
 /**
  * Pure tool-cache directory resolver. Under isolation
- * (`SCOUTLINE_ISOLATED="1"` or `"true"`), derives `<root>/tools/isolated/<pid>`.
- * Returns `<root>/tools` by default.
+ * (`SCOUTLINE_ISOLATED="1"` or `"true"`), derives `<root>/tools/isolated/<pid>-<token>`
+ * through {@link isolatedStoreDir}. Returns `<root>/tools` by default.
  */
 export function resolveToolCacheDirPure(env: CacheDirEnvironment, plat: CacheDirPlatform): string {
   const root = resolveCacheRootPure(env, plat);
   const baseDir = path.join(root, "tools");
-  if (isIsolatedEnv(env)) {
-    const pid = plat.pid ?? process.pid;
-    return path.join(baseDir, "isolated", `${pid}`);
-  }
+  if (isIsolatedEnv(env)) return isolatedStoreDir(baseDir, plat);
   return baseDir;
 }
 
 /**
  * Directory for response-cache entries. Always a `cache/` subdirectory
- * under the unified root (or `cache/isolated/<pid>` under `--isolated`).
+ * under the unified root (or `cache/isolated/<pid>-<token>` under `--isolated`).
  */
 export function responseCacheDir(env?: CacheDirEnvironment): string {
   if (!env) {
@@ -175,7 +200,7 @@ export function responseCacheDir(env?: CacheDirEnvironment): string {
 
 /**
  * Directory for the tool-discovery cache (consumed by mcp-client.ts).
- * Always a `tools/` subdirectory under the unified root (or `tools/isolated/<pid>`
+ * Always a `tools/` subdirectory under the unified root (or `tools/isolated/<pid>-<token>`
  * under `--isolated`). Scanned by `cacheStats()` and cleared by
  * `clearAllCaches()` in its non-isolated view (no-arg), but never touched by the
  * response cache's LRU eviction loop.
@@ -454,7 +479,7 @@ export function buildLegacyReaderCacheKey(
 }
 
 // ---------------------------------------------------------------------------
-// Response cache I/O (writes land under <root>/cache/ or <root>/cache/isolated/<pid>)
+// Response cache I/O (writes land under <root>/cache/ or <root>/cache/isolated/<pid>-<token>)
 // ---------------------------------------------------------------------------
 
 /**
@@ -583,7 +608,7 @@ export async function readCache(
 
 /**
  * Read a cached value from the directory derived for `env` (the
- * `cache/isolated/<pid>/` subtree when it carries SCOUTLINE_ISOLATED).
+ * `cache/isolated/<pid>-<token>/` subtree when it carries SCOUTLINE_ISOLATED).
  */
 export async function readCache(key: string, env?: CacheDirEnvironment): Promise<unknown | null>;
 
@@ -1193,7 +1218,7 @@ async function inventorySubdir(
     const ttlMs = getCacheTtlMs();
     for (const name of names) {
       // Skip lockfiles, atomic-write staging files, and isolated subtrees.
-      // Isolated cache subtrees (cache/isolated/<pid> and tools/isolated/<pid>) live
+      // Isolated cache subtrees (cache/isolated/<pid>-<token> and tools/isolated/<pid>-<token>) live
       // inside cache/ and tools/ so LRU/TTL can bound their growth per-process.
       // The non-isolated cache stats/clear/prune views do not see isolated subtrees.
       if (

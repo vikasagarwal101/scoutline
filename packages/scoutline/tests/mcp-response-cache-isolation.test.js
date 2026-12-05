@@ -7,7 +7,7 @@
  * the client's injected env carries SCOUTLINE_ISOLATED=1 — the tool cache
  * in the same file threaded options.env, the response cache beside it did
  * not. These pins drive callToolRaw through a fake UTCP client and assert
- * the response-cache entry lands under <root>/cache/isolated/<pid>/ with
+ * the response-cache entry lands under <root>/cache/isolated/<pid>-<token>/ with
  * the shared top level untouched, plus the non-isolated default staying
  * byte-identical (shared dir).
  */
@@ -18,6 +18,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { ZaiMcpClient } from "../dist/lib/mcp-client.js";
+import { isolatedStoreDir } from "../dist/lib/cache.js";
 import { FakeUtcpClient } from "./helpers/fake-utcp-client.js";
 
 const FAKE_KEY = "test-n6-mcp-key-DO-NOT-USE";
@@ -77,11 +78,11 @@ async function driveClient(env) {
 }
 
 describe("MCP client response cache follows the invocation env's isolation (N6)", () => {
-  it("isolated env: response-cache entry lands under cache/isolated/<pid>/, shared top level untouched", async () => {
+  it("isolated env: response-cache entry lands under cache/isolated/<pid>-<token>/, shared top level untouched", async () => {
     const root = freshRoot();
     await driveClient({ Z_AI_API_KEY: FAKE_KEY, SCOUTLINE_ISOLATED: "1" });
 
-    const isolatedDir = path.join(tempRoot, "cache", "isolated", `${process.pid}`);
+    const isolatedDir = isolatedStoreDir(path.join(tempRoot, "cache"));
     const isolatedEntries = entryFiles(isolatedDir);
     assert.ok(
       isolatedEntries.length >= 1,
@@ -141,7 +142,7 @@ describe("MCP client response cache follows the invocation env's isolation (N6)"
 // mcp-client.ts:555/:566 thread this.options.env into read/writeToolCache;
 // these pins drive listTools() through the fake UTCP factory (the public
 // path to discoverTools) and assert the tool-cache entry lands under
-// <root>/tools/isolated/<pid>/ with the shared top level untouched.
+// <root>/tools/isolated/<pid>-<token>/ with the shared top level untouched.
 // Teeth: mutation — drop the env arg at the two tool-cache sites and this
 // block fails while the response-cache blocks above stay green.
 // ---------------------------------------------------------------------------
@@ -159,7 +160,7 @@ describe("#189 — MCP tool-cache isolation (client-level pin)", () => {
     return fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
   }
 
-  it("isolated client: tool-cache entry lands under tools/isolated/<pid>, shared tools/ untouched", async () => {
+  it("isolated client: tool-cache entry lands under tools/isolated/<pid>-<token>, shared tools/ untouched", async () => {
     const root = freshRoot();
     const fake = new FakeUtcpClient({ discoveredTools: [TOOL] });
     const client = new ZaiMcpClient({
@@ -173,7 +174,7 @@ describe("#189 — MCP tool-cache isolation (client-level pin)", () => {
       await client.close().catch(() => {});
     }
     const shared = path.join(root, "tools");
-    const isolated = path.join(root, "tools", "isolated", String(process.pid));
+    const isolated = isolatedStoreDir(path.join(root, "tools"));
     assert.equal(toolEntryFiles(shared).length, 0, "shared tools/ top level must stay empty");
     const isolatedEntries = toolEntryFiles(isolated);
     assert.ok(isolatedEntries.length > 0, `expected a tool-cache entry under ${isolated}`);

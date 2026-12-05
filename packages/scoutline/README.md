@@ -459,17 +459,23 @@ run and silently break the double-charge guard, so the rejections name the
 store and the remedy (`drop --isolated to keep resume state`) instead of
 running with silently broken state.
 
-What isolates: the response cache (`<cache root>/cache/isolated/<pid>/`),
-the tool-discovery cache (`<cache root>/tools/isolated/<pid>/`), and the
-`--save` artifact store (`<artifacts root>/isolated/<pid>/`). Isolated
-subtrees stay inside their parent so the usual LRU/TTL eviction bounds
-them while the process lives. A cache injected through the embedding API
-still wins over the isolated default, and shared-state persistence (usage
-ledger, quota snapshots, background quota refresh) is skipped entirely.
+What isolates: the response cache
+(`<cache root>/cache/isolated/<pid>-<token>/`), the tool-discovery cache
+(`<cache root>/tools/isolated/<pid>-<token>/`), and the `--save` artifact
+store (`<artifacts root>/isolated/<pid>-<token>/`). `<pid>` is an
+inspection hint; `<token>` is random per process and fixed for the run, so
+processes that share a numeric PID (separate PID namespaces, or a reused
+PID) keep separate stores. Isolated subtrees stay inside their parent so
+the usual LRU/TTL eviction bounds them while the process lives. A cache
+injected through the embedding API still wins over the isolated default,
+and shared-state persistence (usage ledger, quota snapshots, background
+quota refresh) is skipped entirely.
 
 `cache stats`/`clear`/`prune` are non-isolated views — they skip the
 `isolated/` subdirectories, so a cleanup in one process never deletes
-another's in-flight entries. See
+another's in-flight entries. Isolated directories that earlier releases
+wrote under the bare `isolated/<pid>` name are not migrated, reopened, or
+deleted. See
 [docs/configuration.md](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#process-isolation---isolated)
 for the full contract.
 

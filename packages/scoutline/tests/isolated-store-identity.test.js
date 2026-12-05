@@ -22,7 +22,8 @@
  *      different directories in all three stores; one platform resolves to
  *      the same directory every time.
  *   2. All three stores share one segment for one platform.
- *   3. Non-isolated resolution ignores pid and token; explicit roots nest.
+ *   3. Non-isolated resolution ignores pid and token; a malformed token
+ *      stays inert there. Explicit roots nest.
  *   4. The live token is random per process and fixed for the process,
  *      generated on the first isolated use only.
  *   5. An injected token must be a string that is a safe single path
@@ -183,8 +184,16 @@ describe("isolated store segment: equal numeric PID, different identities (#364)
       assert.equal(other, path.join(store.shared, "isolated", "2-namespace-a"));
     });
 
-    it(`${store.name}: non-isolated resolution ignores pid and token`, () => {
-      for (const platform of [NAMESPACE_A, NAMESPACE_B, LIVE]) {
+    it(`${store.name}: non-isolated resolution ignores pid and token — a malformed token stays inert`, () => {
+      // The seam is consulted only inside the isolated branch, so without
+      // isolation a supplied token is never validated, however malformed.
+      const malformed = [
+        { pid: 1, isolatedToken: "" },
+        { pid: 1, isolatedToken: "two/parts" },
+        { pid: 1, isolatedToken: 123 },
+        { pid: 1, isolatedToken: null },
+      ];
+      for (const platform of [NAMESPACE_A, NAMESPACE_B, LIVE, ...malformed]) {
         assert.equal(store.resolve(store.plainEnv, platform), store.shared);
       }
     });

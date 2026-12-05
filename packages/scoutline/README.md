@@ -463,12 +463,14 @@ What isolates: the response cache
 (`<cache root>/cache/isolated/<pid>-<token>/`), the tool-discovery cache
 (`<cache root>/tools/isolated/<pid>-<token>/`), and the `--save` artifact
 store (`<artifacts root>/isolated/<pid>-<token>/`). `<pid>` is an
-inspection hint; `<token>` is random per process and fixed for the run, so
-processes that share a numeric PID (separate PID namespaces, or a reused
-PID) keep separate stores. Isolated subtrees stay inside their parent so
-the usual LRU/TTL eviction bounds them while the process lives. A cache
-injected through the embedding API still wins over the isolated default,
-and shared-state persistence (usage ledger, quota snapshots, background
+inspection hint; `<token>` is random per process for the CLI and fixed for
+the run (an embedder may supply its own), so processes that share a
+numeric PID (separate PID namespaces, or a reused PID) keep separate
+stores. The two cache subtrees stay inside their parent so the usual
+LRU/TTL eviction bounds them while the process lives; isolated `--save`
+artifacts are durable and stay until removed by hand. A cache injected
+through the embedding API still wins over the isolated default, and
+shared-state persistence (usage ledger, quota snapshots, background
 quota refresh) is skipped entirely.
 
 `cache stats`/`clear`/`prune` are non-isolated views — they skip the

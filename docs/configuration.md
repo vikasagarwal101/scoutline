@@ -1147,20 +1147,25 @@ Three local surfaces gain a per-process `isolated/<pid>-<token>` segment:
 
 The cache root is `SCOUTLINE_CACHE_DIR` (default `~/.scoutline/`); the
 artifact root is `SCOUTLINE_ARTIFACTS_DIR` (default
-`~/.scoutline/artifacts/`). Isolated subtrees stay inside their parent so
-the same LRU size cap and TTL eviction bound their growth while the
-process lives. A cache injected through the embedding API still wins over
-the isolated default — dependency injection is never overridden.
+`~/.scoutline/artifacts/`). The two cache subtrees stay inside their parent
+so the same LRU size cap and TTL eviction bound their growth while the
+process lives. The `--save` artifact subtree is durable: it is not subject
+to cache TTLs and stays until removed by hand. A cache injected through the
+embedding API still wins over the isolated default — dependency injection is
+never overridden.
 
 `<pid>` is the numeric process ID, kept only as an inspection hint.
-`<token>` is a random value the process generates on its first isolated
-store use and keeps for the rest of its run, so one invocation resolves
-one directory every time. The token is what keeps processes apart. Two
+`<token>` is a random value the CLI generates on its first isolated store
+use and keeps for the rest of its run, so one invocation resolves one
+directory every time. The token is what keeps processes apart. Two
 processes can report the same numeric PID — at the same time, in separate
 PID namespaces that share a mounted home or an explicit store root, or
 one after the other, when a PID is reused. Either way their directories
 differ, so neither reads the other's cache entries or artifacts. The
-token is never taken from the environment or the command line.
+token is never taken from the environment or the command line. An embedder
+that calls the resolvers through the embedding API may supply its own
+token on the platform object; it must be a string that is a safe single
+path component, and anything else supplied is rejected.
 
 This separates legitimate stores from each other. It is not a security
 boundary: a process with its own filesystem access can still read any
@@ -1206,9 +1211,10 @@ Drop --isolated to keep resume state.
 `scoutline cache stats`, `cache clear`, and `cache prune` are
 non-isolated views: they scan `cache/` and `tools/` but skip the
 `isolated/` subdirectories, so a cleanup in one process never deletes
-another process's in-flight entries. Isolated subtrees are reclaimed by
-the ordinary LRU/TTL eviction while their process runs; the directory
-itself remains until removed manually.
+another process's in-flight entries. The cache subtrees are reclaimed by
+the ordinary LRU/TTL eviction while their process runs. Isolated artifacts
+are durable, and every isolated directory itself remains until removed
+manually.
 
 ### Directories from earlier releases
 

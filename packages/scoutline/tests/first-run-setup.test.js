@@ -303,6 +303,48 @@ test('cancellation keeps precedence over the comparison setup gate',{timeout:500
   interrupt();
   await assert.rejects(pending,cancelled);
 });
+// One shared production-basis gate behind every investigation lane: the gate
+// and each carve-out are probed per lane. `readQuotaSnapshot` is the first
+// awaited step of runtime composition, so a sentinel thrown there proves the
+// gate was bypassed AND composition began, without composing a runtime.
+test('all four lanes share one production-basis gate with the same carve-outs',async()=>{
+  const { handleInvestigateRequirements }=await import('../dist/commands/investigate-requirements.js');
+  const { handleInvestigateCaller }=await import('../dist/commands/investigate-caller.js');
+  const { runEvidenceComparison }=await import('../dist/commands/investigate-comparison.js');
+  const { handleInvestigateWorkflow }=await import('../dist/commands/investigate-workflow.js');
+  const root=mkdtempSync(join(tmpdir(),'scoutline-shared-gate-'));
+  try {
+    const storeRoot=join(root,'records');
+    const source={kind:'inline',value:contract};
+    const workflow=text=>(deps,host)=>handleInvestigateWorkflow({source:{kind:'stdin'}},{now:()=>0,readStdin:async()=>text,...deps},host);
+    const lanes=[
+      ['requirements',(deps,host)=>handleInvestigateRequirements({source},{now:()=>0,...deps},host)],
+      ['caller start',(deps,host)=>handleInvestigateCaller(callerStart,storeRoot,{now:()=>0,...deps},host)],
+      ['plain comparison',(deps,host)=>runEvidenceComparison(comparisonRequest,{now:()=>0,...deps},host)],
+      ['workflow comparison',workflow(envelope('comparison',comparisonRequest))],
+      ['workflow resolution',workflow(envelope('resolution',resolutionRequest))],
+    ];
+    const keyless={providerDescriptors:[callerDescriptor],env:{},secrets:[]};
+    for (const [lane,run] of lanes) {
+      let snapshots=0;
+      await assert.rejects(run({}, {...keyless,readQuotaSnapshot:()=>{snapshots+=1;}}), assertSetupError, lane);
+      assert.equal(snapshots,0, `${lane}: the runtime was composed`);
+      // An injected runtime, an explicit provider pin and an unknown environment
+      // are never presumed unconfigured: each reaches runtime composition.
+      for (const [label,deps,host] of [
+        ['injected runtime',{requirementsRuntime:()=>{throw new Error('injected runtime');}},keyless],
+        ['explicit provider pin',{},{...keyless,provider:'tavily'}],
+        ['unknown environment',{},{providerDescriptors:[callerDescriptor],secrets:[]}],
+      ]) {
+        const reached=new Error(`${lane}: ${label} reached composition`);
+        await assert.rejects(run(deps,{...host,readQuotaSnapshot:()=>{throw reached;}}),error=>error===reached,`${lane}: ${label}`);
+      }
+    }
+    // The requirements host is optional: an omitted host is not presumed unconfigured.
+    await assert.rejects(handleInvestigateRequirements({source},{now:()=>0}), error=>error.code==='VALIDATION_ERROR');
+    assert.equal(existsSync(storeRoot),false,'no caller record created');
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
 function assertSetupError(error) {
   assert.equal(error.code,'CONFIGURATION_ERROR');
   assert.equal(error.exitCode,3);

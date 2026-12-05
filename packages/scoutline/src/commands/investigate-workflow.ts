@@ -30,7 +30,7 @@ import { devNull } from "node:os";
 
 import type { CommandResult } from "../command-invocation.js";
 import { CancellationError, TimeoutError, ValidationError } from "../lib/errors.js";
-import { requireSearchSetup } from "../lib/first-run-setup.js";
+import { requireProductionSearchSetup } from "../lib/first-run-setup.js";
 import { redactSecrets } from "../lib/redact.js";
 import { validateCallerPhysical, type CallerPhysicalSnapshot } from "../lib/caller-physical.js";
 import {
@@ -723,14 +723,10 @@ export async function handleInvestigateWorkflow(
     let composed: ComposedLeanRuntime | undefined;
     let outcome: Awaited<ReturnType<typeof resolveConflict>>;
     try {
-      // The factory runs after input and contract admission. Match
-      // requirements mode (#538): only a known production
-      // descriptor/environment basis without an injected runtime can
-      // establish that acquisition is unconfigured.
+      // The factory runs after input and contract admission (shared
+      // production-basis gate).
       outcome = await resolveConflict(request, async () => {
-        if (host.providerDescriptors !== undefined && host.env !== undefined && deps.requirementsRuntime === undefined) {
-          requireSearchSetup(host.env, host.providerDescriptors, host.provider);
-        }
+        requireProductionSearchSetup(deps, host);
         composed = await composeLeanRuntime(deps, host, owned);
         owned.settle();
         for (const id of alternativeIds) assertWorkflowId(id, basis);

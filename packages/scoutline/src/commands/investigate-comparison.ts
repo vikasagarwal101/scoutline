@@ -1,8 +1,10 @@
 /**
  * Evidence-backed comparison consumer (v3 seed 02 first slice,
  * docs/plans/v3/02-evidence-backed-comparison.md + FIRST-SLICE.json).
- * EXPERIMENTAL lane-owned surface — NOT yet dispatched from the public
- * CLI (index.ts wiring is a convergence-review item).
+ * EXPERIMENTAL lane-owned surface. Its public CLI entry point is the
+ * `comparison` kind of `investigate --workflow`: index.ts dispatches
+ * handleInvestigateWorkflow (investigate-workflow.ts), which calls
+ * runEvidenceComparison below. Also callable directly.
  *
  * Responsibilities (consumer layer only — the shared lean engine owns
  * acquisition, judgment, cancellation and acceptance):
@@ -63,7 +65,7 @@
 
 import { createHash } from "node:crypto";
 import { CancellationError, ValidationError } from "../lib/errors.js";
-import { requireSearchSetup } from "../lib/first-run-setup.js";
+import { requireProductionSearchSetup } from "../lib/first-run-setup.js";
 import { redactSecrets, configuredSecrets } from "../lib/redact.js";
 import {
   compileLeanContract,
@@ -777,13 +779,10 @@ export async function runEvidenceComparison(
   assertPublishableIdentifiers(expanded, {}, [], basis.host, "preflight");
   assertStableObjectKeys(expanded, basis.host);
 
-  // Match requirements mode (#538): only a known production
-  // descriptor/environment basis can establish that acquisition is
-  // unconfigured. Reads the CALLER's host — the owned host below always
-  // carries an environment, so it could not tell "unknown" from "empty".
-  if (host.providerDescriptors !== undefined && host.env !== undefined && deps.requirementsRuntime === undefined) {
-    requireSearchSetup(host.env, host.providerDescriptors, host.provider);
-  }
+  // Shared production-basis gate (#538). Pass the CALLER's host — the owned
+  // host below always carries an environment, so it could not tell "unknown"
+  // from "empty".
+  requireProductionSearchSetup(deps, host);
 
   let run: Awaited<ReturnType<typeof executeComparisonRun>>;
   try {

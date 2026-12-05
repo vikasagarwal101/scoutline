@@ -63,6 +63,7 @@
 
 import { createHash } from "node:crypto";
 import { CancellationError, ValidationError } from "../lib/errors.js";
+import { requireSearchSetup } from "../lib/first-run-setup.js";
 import { redactSecrets, configuredSecrets } from "../lib/redact.js";
 import {
   compileLeanContract,
@@ -746,7 +747,9 @@ function assertStableObjectKeys(expanded: ExpandedComparison, basis: readonly st
  * matrix.
  *
  * Exit codes: 0 complete / 1 partial / 130 interrupted, matching the
- * requirements-mode recommendation.
+ * requirements-mode recommendation. An unpinned keyless production call
+ * (known descriptors + environment, no injected runtime) throws the shared
+ * first-run setup error after preflight, before any runtime work.
  */
 export async function runEvidenceComparison(
   input: unknown,
@@ -773,6 +776,14 @@ export async function runEvidenceComparison(
   const expanded = expandComparison(input, basis.host);
   assertPublishableIdentifiers(expanded, {}, [], basis.host, "preflight");
   assertStableObjectKeys(expanded, basis.host);
+
+  // Match requirements mode (#538): only a known production
+  // descriptor/environment basis can establish that acquisition is
+  // unconfigured. Reads the CALLER's host — the owned host below always
+  // carries an environment, so it could not tell "unknown" from "empty".
+  if (host.providerDescriptors !== undefined && host.env !== undefined && deps.requirementsRuntime === undefined) {
+    requireSearchSetup(host.env, host.providerDescriptors, host.provider);
+  }
 
   let run: Awaited<ReturnType<typeof executeComparisonRun>>;
   try {

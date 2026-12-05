@@ -10,6 +10,17 @@ const bin = fileURLToPath(new URL('../bin/scoutline.js', import.meta.url));
 const contract = JSON.stringify({schemaVersion:1, question:'What version?', scope:{entity:'Example'}, requirements:{version:{question:'Which version?',schema:{type:'string'}}}});
 const callerStart={schemaVersion:1,operation:'start',requirements:JSON.parse(contract),dataScope:'synthetic',representations:[{format:'text',content:'Version 2.4.'}]};
 const callerDescriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set(['search']),create:()=>{throw Error('must not create');}};
+// Workflow lanes that compose the acquisition runtime (#538): kind, request, delivered kind.
+const comparisonRequest={schemaVersion:1,question:'Compare CSV export support across one ExampleApp release.',entities:['2.4.0'],dimensions:{csv_export:{question:'Does ExampleApp Community {entity} for Linux explicitly support CSV export?',criteria:['Same edition, release and platform as the requested scope.']}},frame:{entity:'ExampleApp',edition:'Community',platform:'Linux'}};
+const resolutionRequest={schemaVersion:1,scope:{entity:'ExampleApp',release:'2.4.0'},alternatives:[{id:'gpl',value:'GPL-3.0',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice',title:'gpl page'},scope:{entity:'ExampleApp',release:'2.4.0'}},{id:'mit-correction',value:'MIT',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice-correction',title:'correction page'},scope:{entity:'ExampleApp',release:'2.4.0'},correctionOf:'gpl'},{id:'apache',value:'Apache-2.0',source:{url:'https://releases.example.test/exampleapp/2.3.0/notice',title:'apache page'},scope:{entity:'ExampleApp',release:'2.3.0'}}]};
+const extractionRequest={manifestText:'Version: 2.4.0\nLicense: MIT\n',admission:{materialClass:'synthetic',claimedUrl:'https://offline.test/manifest',title:'Release manifest'}};
+const acquiring=[['comparison',comparisonRequest,'evidence-comparison'],['resolution',resolutionRequest,'conflict-resolution']];
+const envelope=(kind,request)=>JSON.stringify({schemaVersion:1,kind,request});
+function withWorkflow(text, run) {
+  const dir=mkdtempSync(join(tmpdir(),'scoutline-workflow-first-run-'));
+  try { const file=join(dir,'workflow.json'); writeFileSync(file,text); return run(file); }
+  finally { rmSync(dir,{recursive:true,force:true}); }
+}
 function assertFirstRun(result) {
   assert.equal(result.status,3,result.stderr);
   const lines=result.stderr.trim().split('\n');
@@ -215,3 +226,91 @@ test('investigation admission follows one context read', async () => {
   }),error=>error===sentinel);
   assert.equal(reads,1);
 });
+
+// Workflow comparison/resolution and the plain comparison consumer (#538).
+test('workflow comparison and resolution without credentials emit one setup error before provider work',()=>{
+  for (const [kind,request] of acquiring) withWorkflow(envelope(kind,request),file=>assertFirstRun(run(['investigate','--workflow',file])));
+});
+
+test('workflow explicit provider pins retain normal handoffs without setup guidance',()=>{
+  for (const [kind,request,outKind] of acquiring) for (const env of [{}, {SCOUTLINE_PROVIDER:'tavily'}]) {
+    withWorkflow(envelope(kind,request),file=>assertHandoff(run(['investigate','--workflow',file,...(env.SCOUTLINE_PROVIDER?[]:['--provider','tavily'])],env),outKind));
+  }
+});
+
+test('workflow invalid input retains validation precedence without setup guidance',()=>{
+  for (const text of ['{invalid', JSON.stringify({schemaVersion:1,kind:'nope',request:{}}), JSON.stringify({schemaVersion:1,kind:'comparison'}),
+    envelope('comparison',{...comparisonRequest,dimensions:{}}), envelope('comparison',{...comparisonRequest,extra:1}),
+    envelope('resolution',{schemaVersion:1,scope:resolutionRequest.scope,alternatives:[]})]) {
+    withWorkflow(text,file=>{
+      const result=run(['investigate','--workflow',file]);
+      assert.equal(result.status,1,result.stderr);
+      assert.equal(JSON.parse(result.stderr).code,'VALIDATION_ERROR',result.stderr);
+      assert.doesNotMatch(result.stderr,/scoutline init/);
+    });
+  }
+});
+
+test('keyless extraction stays a retained-only partial without dispatch or setup guidance',()=>{
+  withWorkflow(envelope('extraction',extractionRequest),file=>{
+    const result=run(['investigate','--workflow',file]);
+    assert.equal(result.status,1,result.stderr);
+    const out=JSON.parse(result.stdout);
+    assert.equal(out.kind,'manifest-extraction');
+    assert.equal(out.result.status,'partial');
+    assert.doesNotMatch(result.stderr,/No provider credentials configured/);
+  });
+});
+
+test('plain comparison consumer gates on a known production basis before runtime work',async()=>{
+  const { runEvidenceComparison }=await import('../dist/commands/investigate-comparison.js');
+  const sentinel=new Error('runtime reached');
+  let snapshots=0;
+  const base={now:()=>0};
+  await assert.rejects(runEvidenceComparison(comparisonRequest,{...base,requirementsRuntime:()=>{throw sentinel;}},{providerDescriptors:[callerDescriptor],env:{},secrets:[]}),error=>error===sentinel);
+  await assert.rejects(runEvidenceComparison(comparisonRequest,base,{providerDescriptors:[callerDescriptor],secrets:[]}),error=>error.code==='VALIDATION_ERROR');
+  await assert.rejects(runEvidenceComparison(comparisonRequest,base,{providerDescriptors:[callerDescriptor],env:{},secrets:[],readQuotaSnapshot:()=>{snapshots+=1;}}),assertSetupError);
+  assert.equal(snapshots,0,'the production runtime is never composed');
+});
+
+test('workflow setup gate follows validation and skips injected runtimes and unknown environments',async()=>{
+  const { handleInvestigateWorkflow }=await import('../dist/commands/investigate-workflow.js');
+  const sentinel=new Error('runtime reached');
+  let snapshots=0;
+  for (const [kind,request] of acquiring) {
+    const text=envelope(kind,request);
+    const workflow=(deps,host)=>handleInvestigateWorkflow({source:{kind:'stdin'}},{now:()=>0,readFile:async()=>text,readStdin:async()=>text,...deps},host);
+    await assert.rejects(workflow({requirementsRuntime:()=>{throw sentinel;}},{providerDescriptors:[callerDescriptor],env:{},secrets:[]}),error=>error===sentinel);
+    await assert.rejects(workflow({},{providerDescriptors:[callerDescriptor],secrets:[]}),error=>error.code==='VALIDATION_ERROR');
+    await assert.rejects(workflow({},{providerDescriptors:[callerDescriptor],env:{},secrets:[],readQuotaSnapshot:()=>{snapshots+=1;}}),assertSetupError);
+  }
+  assert.equal(snapshots,0,'the production runtime is never composed');
+});
+
+test('cancellation keeps precedence over the comparison setup gate',{timeout:5000},async()=>{
+  const { runEvidenceComparison }=await import('../dist/commands/investigate-comparison.js');
+  const { handleInvestigateWorkflow }=await import('../dist/commands/investigate-workflow.js');
+  const keyless={providerDescriptors:[callerDescriptor],env:{},secrets:[]};
+  const cancelled=error=>error.code==='USER_CANCELLED'&&error.exitCode===130;
+  await assert.rejects(runEvidenceComparison(comparisonRequest,{now:()=>0},keyless,AbortSignal.abort()),cancelled);
+  // An interrupt that cancels the pending input read is a cancellation, not a setup error.
+  let interrupt,entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const pending=handleInvestigateWorkflow({source:{kind:'stdin'}},{now:()=>0,readFile:async()=>'',
+    readStdin:signal=>{entered();return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Object.assign(new Error('stdin aborted'),{name:'AbortError'}))));},
+    registerUserInterrupt:onInterrupt=>{interrupt=onInterrupt;return()=>{};}},keyless);
+  await started;
+  interrupt();
+  await assert.rejects(pending,cancelled);
+});
+function assertSetupError(error) {
+  assert.equal(error.code,'CONFIGURATION_ERROR');
+  assert.equal(error.exitCode,3);
+  assert.match(error.message,/scoutline init/);
+  return true;
+}
+function assertHandoff(result, kind) {
+  assert.equal(result.status,1,result.stderr);
+  assert.equal(JSON.parse(result.stdout).kind,kind);
+  assert.doesNotMatch(result.stderr,/No provider credentials configured/);
+}

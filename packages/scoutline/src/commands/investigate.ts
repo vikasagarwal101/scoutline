@@ -79,7 +79,7 @@ import type { ConsumptionSink } from "../lib/consumption.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { ScoutlineError, UnsupportedCapabilityError, ValidationError } from "../lib/errors.js";
 import { redactSecrets } from "../lib/redact.js";
-import { applyBudget, type BudgetCompaction, type LadderRule } from "../lib/output-budget.js";
+import { applyBudget, COMPACTION_STAMP_RESERVE, measurePayload, type BudgetCompaction, type LadderRule } from "../lib/output-budget.js";
 import { persistCompaction } from "../lib/output-budget-persistence.js";
 import {
   executeFanoutPlan,
@@ -611,6 +611,23 @@ async function applyInvestigateOutputBudget(
   if (maxChars === undefined || result.kind !== "data") return result;
   const outcome = applyBudget(result.data, maxChars, INVESTIGATE_LADDER);
   if (outcome.compaction === undefined) return result;
+  let projection = outcome.projection as EvidencePack;
+  // At tight budgets the ladder can discard a source after trimming *every*
+  // quote. Reuse the space freed by that drop for a complete ranked passage.
+  // Verify-mode pointers address the original passage indices; leave those alone.
+  const first = result.data.sources[0];
+  if (!projection.verify && first && projection.sources.length < result.data.sources.length && projection.sources.length <= 1) {
+    const kept = projection.sources[0]?.passages ?? [];
+    const longest = kept.reduce((n, p) => Math.max(n, p.quote.length), 0);
+    for (const passage of first.passages) {
+      if (passage.quote.length <= longest) continue;
+      const candidate = { ...projection, sources: [{ ...first, passages: [passage] }] };
+      if (measurePayload(candidate) + COMPACTION_STAMP_RESERVE <= maxChars) {
+        projection = candidate;
+        break;
+      }
+    }
+  }
   const redactedEnvelope = redactSecrets(result.data, options.deps.secrets);
   const compaction: BudgetCompaction = await persistCompaction(
     redactedEnvelope,
@@ -633,7 +650,7 @@ async function applyInvestigateOutputBudget(
   return {
     kind: "data",
     data: {
-      ...(outcome.projection as EvidencePack & Record<string, unknown>),
+      ...projection,
       compaction,
     },
   };

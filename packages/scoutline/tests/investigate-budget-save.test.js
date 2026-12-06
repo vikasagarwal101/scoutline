@@ -372,6 +372,28 @@ function makeContext() {
 }
 
 describe("investigate --max-chars — compaction stamp + mirrored save + history-show recovery", () => {
+  it("returns a complete passage instead of one-character fragments when it fits", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const deps = budgetDeps({ artifactsDir: dir });
+      const content = Array.from({ length: 5 }, (_, i) => `Alpha passage ${i} explains the result in full.`).join("\n\n");
+      deps.descriptors[1] = makeReaderDescriptor("zai", {
+        "https://e/s1": { content }, "https://e/s2": { content },
+      });
+      const options = { provider: "tavily", sources: 2 };
+      const { context } = makeContext();
+      const full = (await investigate("alpha | beta", options, deps, context)).data;
+      const first = full.sources[0];
+      const passage = first.passages[0];
+      const budget = measurePayload({ ...full, sources: [{ ...first, passages: [passage] }] }) + COMPACTION_STAMP_RESERVE;
+      const compact = (await investigate("alpha | beta", { ...options, maxChars: budget }, deps, context)).data;
+      assert.ok(compact.compaction.ref);
+      assert.ok(measurePayload(compact) <= budget);
+
+      assert.ok(compact.sources[0].passages.some(p => first.passages.some(original =>
+        p.quote === original.quote && p.charRange[0] === original.charRange[0] && p.charRange[1] === original.charRange[1])));
+    });
+  });
+
   it("keeps an astral boundary well formed in a compacted plain investigation and its full artifact", async (t) => {
     await withTempDir(t, async (dir) => {
       const content = "alpha " + "x".repeat(100) + "😀" + "y".repeat(106);

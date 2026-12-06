@@ -127,6 +127,24 @@ test("conflicting AND identical duplicate labels abstain; first label never pick
   }
 });
 
+test("manifest parse explains abstentions without losing a valid sibling", () => {
+  for (const [lines, reason] of [
+    [[], "absent"],
+    [["MIT OR Apache-2.0"], "unsupported-value"],
+    [["MIT", "MIT"], "repeated-identical"],
+    [["MIT", "Apache-2.0"], "conflicting-values"],
+    [["Apache-2.0", "MIT"], "conflicting-values"],
+    [["MIT", "MIT OR Apache-2.0"], "unsupported-value"],
+  ]) {
+    const text = ["Version: 2.4.0", ...lines.map(value => `License: ${value}`)].join("\n");
+    const { fields: [version, license] } = dm.parseReleaseManifest(text, ["version", "license"]);
+    assert.equal(version.value, "2.4.0");
+    assert.equal(license.reason, reason);
+    assert.equal(license.status, lines.length > 1 ? "ambiguous" : "missing");
+    assert.equal(license.value, undefined);
+  }
+});
+
 test("a malformed-value duplicate still claims the label: ambiguity, not first-valid-wins", () => {
   // `Version: 2.0.0 (rc)` is not a grammar token, but the line CLAIMS the
   // Version label — two claims means abstain, never propose 2.4.0.

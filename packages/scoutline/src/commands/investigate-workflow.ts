@@ -87,10 +87,9 @@ investigate, --requirements/--requirements-json and the caller modes:
 Kinds (each maps to one reviewed engine-backed consumer):
 
   comparison   Evidence-backed comparison matrix across declared
-               entities and dimensions.
-               request: { schemaVersion, question, entities, dimensions,
-               frame, limits? } (the comparison contract; wrong-size
-               matrices and unsafe keys reject before any dispatch)
+               entities and dimensions: at most 3 cells in total
+               (entities × dimensions). Use {entity} exactly once in each
+               dimension question. A 2×2 request is rejected before dispatch.
   monitor      ONE explicit monitoring tick for one fact against its
                last accepted baseline.
                request: { monitorId, stateRoot, definition } — the
@@ -130,6 +129,17 @@ With no configured search provider and neither --provider nor
 SCOUTLINE_PROVIDER set, comparison and resolution report the
 scoutline init setup hint after request validation and before any
 provider work.
+
+Comparison example (save as compare.json):
+  {"schemaVersion":1,"kind":"comparison","request":{"schemaVersion":1,"question":"Which planet is largest?","entities":["Jupiter","Mars"],"dimensions":{"largest":{"question":"Is {entity} the largest planet in the Solar System?"}}}}
+
+  scoutline investigate --provider tavily --workflow compare.json
+
+Here --provider selects acquisition, not the judge. Configure a supplier
+that supports bounded search and read (tavily, exa, firecrawl, linkup, or
+spider). For semantic judging, configure a judge key and opt in to sending
+public evidence (SCOUTLINE_JUDGE_TRANSMIT=1). Exit 1 can mean a partial
+result on stdout or a preflight error on stderr; check both separately.
 
 Examples:
   scoutline investigate --workflow workflow.json

@@ -823,6 +823,8 @@ repository root and full commit ID from your local checkout.
 
 **Comparison**
 
+Use at most three cells total (entities × dimensions). Each dimension question must contain `{entity}` exactly once. For a runnable example with provider and judge setup notes, use `scoutline investigate --workflow --help`.
+
 ```json
 {"schemaVersion":1,"kind":"comparison","request":{"schemaVersion":1,"question":"Compare CSV export","entities":["2.4.0","2.5.0"],"dimensions":{"csv":{"question":"Does ExampleApp {entity} support CSV export?"}},"frame":{"entity":"ExampleApp","edition":"Community"}}}
 ```

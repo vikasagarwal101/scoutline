@@ -131,6 +131,7 @@ test("manifest parse explains abstentions without losing a valid sibling", () =>
   for (const [lines, reason] of [
     [[], "absent"],
     [["MIT OR Apache-2.0"], "unsupported-value"],
+    [["MIT OR Apache-2.0", "MIT OR Apache-2.0"], "unsupported-value"],
     [["MIT", "MIT"], "repeated-identical"],
     [["MIT", "Apache-2.0"], "conflicting-values"],
     [["Apache-2.0", "MIT"], "conflicting-values"],

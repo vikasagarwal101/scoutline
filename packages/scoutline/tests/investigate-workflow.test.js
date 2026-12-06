@@ -183,6 +183,8 @@ test("investigate --workflow --help renders the workflow help cold (no config, i
   assert.match(help, /at most 3 cells/);
   const example = JSON.parse(help.match(/^\s*(\{"schemaVersion":1,"kind":"comparison".*\})$/m)?.[1]);
   assert.equal(Object.keys(expandComparison(example.request, []).cells).length, 2);
+  const atLimit = { ...example.request, entities: [...example.request.entities, "Venus"] };
+  assert.equal(Object.keys(expandComparison(atLimit, []).cells).length, 3);
   assert.throws(() => expandComparison({ ...example.request, dimensions: {
     ...example.request.dimensions, other: { question: "Is {entity} small?" },
   } }, []), /4 cells/);

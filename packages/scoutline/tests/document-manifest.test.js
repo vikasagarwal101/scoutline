@@ -134,6 +134,8 @@ test("manifest parse explains abstentions without losing a valid sibling", () =>
     [["MIT", "MIT"], "repeated-identical"],
     [["MIT", "Apache-2.0"], "conflicting-values"],
     [["Apache-2.0", "MIT"], "conflicting-values"],
+    [["MIT OR Apache-2.0", "Apache-2.0", "MIT"], "conflicting-values"],
+    [["MIT", "Apache-2.0", "MIT OR Apache-2.0"], "conflicting-values"],
     [["MIT", "MIT OR Apache-2.0"], "unsupported-value"],
   ]) {
     const text = ["Version: 2.4.0", ...lines.map(value => `License: ${value}`)].join("\n");

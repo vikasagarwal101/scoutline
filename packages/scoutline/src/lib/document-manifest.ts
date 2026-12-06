@@ -252,8 +252,8 @@ export function parseReleaseManifest(
       }
     }
     if (claims > 1) {
-      const reason = matches.length !== claims ? "unsupported-value"
-        : matches.every(m => m.value === matches[0]!.value) ? "repeated-identical" : "conflicting-values";
+      const reason = matches.some(m => m.value !== matches[0]!.value) ? "conflicting-values"
+        : matches.length !== claims ? "unsupported-value" : "repeated-identical";
       rows.push({ fieldId, label, status: "ambiguous", reason });
       continue;
     }

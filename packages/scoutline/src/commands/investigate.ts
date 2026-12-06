@@ -612,15 +612,14 @@ async function applyInvestigateOutputBudget(
   const outcome = applyBudget(result.data, maxChars, INVESTIGATE_LADDER);
   if (outcome.compaction === undefined) return result;
   let projection = outcome.projection as EvidencePack;
-  // At tight budgets the ladder can discard a source after trimming *every*
-  // quote. Reuse the space freed by that drop for a complete ranked passage.
+  // When trimming leaves only fragments, prefer a complete ranked passage
+  // from the remaining source if it fits, including in single-source packs.
   // Verify-mode pointers address the original passage indices; leave those alone.
   const first = result.data.sources[0];
-  if (!projection.verify && first && projection.sources.length < result.data.sources.length && projection.sources.length <= 1) {
-    const kept = projection.sources[0]?.passages ?? [];
-    const longest = kept.reduce((n, p) => Math.max(n, p.quote.length), 0);
+  const kept = projection.sources[0]?.passages ?? [];
+  if (!projection.verify && first && projection.sources.length <= 1 &&
+      !kept.some((p, i) => p.quote === first.passages[i]?.quote)) {
     for (const passage of first.passages) {
-      if (passage.quote.length <= longest) continue;
       const candidate = { ...projection, sources: [{ ...first, passages: [passage] }] };
       if (measurePayload(candidate) + COMPACTION_STAMP_RESERVE <= maxChars) {
         projection = candidate;

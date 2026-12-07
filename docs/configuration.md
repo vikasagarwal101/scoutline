@@ -108,9 +108,17 @@ comparison, monitor, extraction, and resolution emit one stderr notice per run.
 > semantic judging disabled; enable with SCOUTLINE_JUDGE_TRANSMIT=1 or run `scoutline init`
 
 For example, a manifest field needs a proposed value before it can trigger the
-notice. Missing extraction, other partial reasons, and enabled-judge failures
-keep their existing diagnostics. Stdout, saved results, and exit statuses
-stay unchanged.
+notice; abstaining `parse.fields[]` rows report a diagnostic `reason` (`absent`
+or `unsupported-value` for `status: "missing"`; `conflicting-values`,
+`repeated-identical`, or `unsupported-value` for `status: "ambiguous"`) while
+valid sibling fields preserve `status: "proposed"`. Missing extraction, other
+partial reasons, and enabled-judge failures keep their existing diagnostics.
+The judge-disabled notice leaves stdout, saved results, and exit statuses unchanged.
+
+An unresolved classification field reports `judge_budget_exhausted` when
+the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+current retained evidence. Specific reasons such as a judge failure,
+deadline, unresolved dependency, or unmet counterevidence round take precedence.
 
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,

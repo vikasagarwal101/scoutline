@@ -681,8 +681,11 @@ billable searches + up to K sources (per-source Reader retries and
 fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
-sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+sources drop; once one source or none is left, whole passages take over as far as
+the budget allows while preserving at least as much quoted text. This
+applies to plain packs. `--verify` keeps the ladder's trimmed passages; the full untrimmed pack is
+saved and recoverable via `scoutline history show <ref>`), `--no-cache`,
+`--no-journal`,
 `--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
 in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned
@@ -727,6 +730,12 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics. Stdout and saved results stay unchanged.
+
+An unresolved classification field reports `judge_budget_exhausted` when
+the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+current retained evidence. Specific reasons such as a judge failure,
+deadline, unresolved dependency, or unmet counterevidence round take precedence.
+
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:
@@ -842,6 +851,8 @@ Use at most three cells total (entities × dimensions). Each dimension question 
 ```json
 {"schemaVersion":1,"kind":"extraction","request":{"manifestText":"Version: 2.4.0\nLicense: MIT\n","admission":{"materialClass":"synthetic","claimedUrl":"https://example.org/releases/2.4.0","title":"Release manifest"}}}
 ```
+
+Each row in `parse.fields[]` describes one bound field. A proposed row contains a candidate value even if a sibling abstains. A missing row reports `absent` or `unsupported-value`. An ambiguous row reports `conflicting-values`, `repeated-identical`, or `unsupported-value`.
 
 **Audit**
 

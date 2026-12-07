@@ -143,6 +143,8 @@ export interface ManifestParseRow {
   readonly fieldId: string;
   readonly label: string;
   readonly status: ManifestFieldStatus;
+  /** Diagnostic only; neither missing nor ambiguous rows propose a value. */
+  readonly reason?: "absent" | "unsupported-value" | "repeated-identical" | "conflicting-values";
   /** Proposed value only (never a guess). */
   readonly value?: string;
   /** The exact grammar-matching line, verbatim, without its line break. */
@@ -250,13 +252,15 @@ export function parseReleaseManifest(
       }
     }
     if (claims > 1) {
-      rows.push({ fieldId, label, status: "ambiguous" });
+      const reason = matches.some(m => m.value !== matches[0]!.value) ? "conflicting-values"
+        : matches.length !== claims ? "unsupported-value" : "repeated-identical";
+      rows.push({ fieldId, label, status: "ambiguous", reason });
       continue;
     }
     // Exactly one claim: proposed when its value is a grammar token;
     // otherwise the label has no declared value (missing, never guessed).
     if (matches.length === 0) {
-      rows.push({ fieldId, label, status: "missing" });
+      rows.push({ fieldId, label, status: "missing", reason: claims === 0 ? "absent" : "unsupported-value" });
       continue;
     }
     const m = matches[0]!;

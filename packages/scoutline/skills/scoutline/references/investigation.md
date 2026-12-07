@@ -84,6 +84,10 @@ Configure judge route, model, API key, and consent via
 
 - On `investigate --requirements` and `investigate --workflow`, **exit 1 is a valid structured partial on stdout**, not an error crash (preflight and validation failures emit error JSON on stderr instead).
 - Common partial causes: judging disabled (missing `SCOUTLINE_JUDGE_TRANSMIT=1` / `transmitConsent: true`), indeterminate judgment (`support_unknown` inside the `[0.1, 0.9]` trial band or `null` classifications), missing extractor (such as default `resolution`), or incomplete coverage/deadline (`audit`).
+- An unresolved classification field reports `judge_budget_exhausted` when
+  the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+  current retained evidence. Specific reasons such as a judge failure,
+  deadline, unresolved dependency, or unmet counterevidence round take precedence.
 - If the CLI prints `semantic judging disabled` on stderr, effective judge transmission was off and an eligible semantic field remained unresolved. The notice does not change structured stdout.
 - **What agents should do**: parse the stdout JSON (`status`, `outcomes` / `cells` / `report` / `resolution`, `evidence`, `usage`, `stopReason`). Use accepted fields and report unresolved/indeterminate reasons to the caller — **do not blindly retry the same command**.
 

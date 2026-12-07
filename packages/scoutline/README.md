@@ -810,14 +810,14 @@ and one-basis redaction as requirements mode:
   of an EXISTING local repository; evidence comes from bounded local
   Git object reads only (no fetch, no hooks, no shell); symlinks and
   submodules are refused as files.
-- `resolution` — conflicting-evidence resolution of a software-release
-  license under the caller's declared scope and alternatives. This kind is
-  license-specific and is not a general conflict resolver: the request must
-  set `"domain": "software-release-license"`, and a missing or unsupported
-  domain is rejected with `VALIDATION_ERROR` before any search, read or
-  judge work. A value requires proof covering every material alternative.
-  The default runtime has no resolution extractor, so it can return partial
-  evidence without a selected value.
+- `resolution` — evidence-backed selection between 2 or 3 competing claims
+  about one caller-declared question and scope, on any subject. Each claim
+  is classified `supported`, `refuted` or `disputed` on the same retained
+  evidence; a claim is selected only when exactly one is supported, every
+  other is refuted, and each declared source was read and assessed.
+  Anything else is an honest partial. Request version 1 is rejected with
+  `VALIDATION_ERROR` and migration help before any search, read or judge
+  work.
 
 Every kind returns a kind-tagged JSON document. Verify `resultSha256`
 by parsing the delivered object, removing its top-level `resultSha256`,
@@ -881,14 +881,40 @@ commit. To run it verbatim, that commit must be present in the local checkout.
 
 **Resolution**
 
-The request names the supported domain: the alternatives are competing
-license claims for one release. A request without `domain` — the shape
-earlier releases accepted, which ran a license search on any question — is
-rejected with a `VALIDATION_ERROR` whose help names the field to add.
+The request states a question and 2 or 3 competing claims about one
+subject. `scope` is an optional map identifying that subject (a software
+version, an event, a date, a jurisdiction, anything that applies), and each
+alternative may carry an optional `source` lead. Every claim is judged on
+the same retained evidence as a `supported`, `refuted` or `disputed`
+classification. A claim is selected only when exactly one claim is
+supported, every other claim is positively refuted, and each declared
+source was read and assessed; anything else is an honest partial (exit 1)
+that keeps every claim and gap visible. `evidence.criteria` holds the rules
+applied to every claim's judgment, and `limits` may only lower the engine's
+ceilings: it accepts `readBatchSize`, `maxUniqueReads`, `maxSearchAttempts`,
+`maxJudgeAttempts` and `deadlineMs`. One run admits at most 3 fields (one per
+claim), 7 searches, 6 unique reads and one shared judge budget. The
+`question`, each `id`, `claim` and source `title` are non-empty text of at
+most 512 UTF-8 bytes. `scope` keys must be non-empty and its values strings;
+each criterion must be a non-empty string. Their length is not capped here:
+the shared engine bounds the assembled judge context, and the CLI caps the
+whole request at 1 MiB. Each alternative is reported with
+its verdict and the evidence IDs that support or refute it; `gaps` name the
+blocked `claim:<id>`, a declared `source:<id>` that is unread, unassessed or
+of unknown relevance, or the single `selection` gap.
 
 ```json
-{"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":1,"domain":"software-release-license","scope":{"entity":"ExampleApp","release":"2.4.0"},"alternatives":[{"id":"notice","value":"GPL-3.0","source":{"url":"https://example.org/releases/notice"},"scope":{"entity":"ExampleApp","release":"2.4.0"}},{"id":"correction","value":"MIT","correctionOf":"notice","source":{"url":"https://example.org/releases/correction"},"scope":{"entity":"ExampleApp","release":"2.4.0"}}]}}
+{"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":2,"question":"What is the exact standard marathon distance?","scope":{"measurement":"standard race distance"},"evidence":{"criteria":["Prefer the reference that defines the standard over rounded summaries."]},"alternatives":[{"id":"standard","claim":"The standard distance is exactly 42.195 km.","source":{"url":"https://example.org/standards/marathon","title":"Marathon standard"}},{"id":"rounded","claim":"The standard distance is exactly 42 km."}]}}
 ```
+
+Request version 1 — an entity/release scope with alternative `value`s, with
+or without the license `domain` — is refused with `VALIDATION_ERROR` and
+migration help before any search, read or judge work: set
+`request.schemaVersion` to 2 (the outer envelope stays at `schemaVersion`
+1), add the `question`, turn each `value` into a complete `claim`, carry the
+subject scope into `request.scope`, keep each URL in its alternative's
+`source`, and declare a correction as its own claim whose `source` is the
+correcting document. `correctionOf` and `mirrors` are retired.
 
 #### Caller-assisted Investigation (EXPERIMENTAL)
 

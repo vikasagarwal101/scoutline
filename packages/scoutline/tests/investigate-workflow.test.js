@@ -600,125 +600,109 @@ test("audit kind: absent path leaves only its own claim unresolved; nonexistent 
 });
 
 // ---------------------------------------------------------------------------
-// Resolution kind
+// Resolution kind (request version 2): competing claims on any subject
 // ---------------------------------------------------------------------------
 
-const URL_GPL = "https://releases.example.test/exampleapp/2.4.0/notice";
-const URL_CORRECTION = "https://releases.example.test/exampleapp/2.4.0/notice-correction";
-const URL_APACHE = "https://releases.example.test/exampleapp/2.3.0/notice";
-const NOTICE_GPL = "ExampleApp 2.4.0 original release notice. License: GPL-3.0 applies to ExampleApp 2.4.0.";
-const NOTICE_CORRECTION =
-  "Correction to the ExampleApp 2.4.0 release notice. This correction explicitly supersedes the original ExampleApp 2.4.0 licensing notice. License: MIT applies to ExampleApp 2.4.0.";
-const NOTICE_APACHE = "ExampleApp 2.3.0 release notice. License: Apache-2.0 applies to ExampleApp 2.3.0.";
-const SCOPE_240 = /applies to ExampleApp 2\.4\.0\./;
-const LICENSE_OF = (text) => /License: (\S+) applies/.exec(text)?.[1];
+const MARATHON_STANDARD = "https://example.org/standards/marathon";
+const LICENSE_PACKAGING = "https://example.org/releases/packaging";
+/** Which claim each synthetic page supports or refutes. */
+const SIDES = {
+  [MARATHON_STANDARD]: { standard: "supports", rounded: "refutes" },
+  [LICENSE_PACKAGING]: { mit: "supports", gpl: "refutes" },
+};
+const RESOLUTION_DOCS = [
+  { url: MARATHON_STANDARD, title: "Marathon standard", content: "The official marathon distance is exactly 42.195 km." },
+  { url: LICENSE_PACKAGING, title: "ExampleApp packaging", content: "License: MIT applies to ExampleApp 2.4.0." },
+];
+const MARATHON_REQUEST = {
+  schemaVersion: 2, question: "What is the exact standard marathon distance?", scope: { measurement: "standard race distance" },
+  evidence: { criteria: ["Prefer the reference that defines the standard over rounded summaries."] },
+  alternatives: [
+    { id: "standard", claim: "The standard distance is exactly 42.195 km.", source: { url: MARATHON_STANDARD, title: "Marathon standard" } },
+    { id: "rounded", claim: "The standard distance is exactly 42 km." },
+  ],
+};
+const LICENSE_REQUEST = {
+  schemaVersion: 2, question: "Which license applies to ExampleApp 2.4.0?", scope: { project: "ExampleApp", version: "2.4.0" },
+  alternatives: [
+    { id: "mit", claim: "ExampleApp 2.4.0 is licensed under MIT." },
+    { id: "gpl", claim: "ExampleApp 2.4.0 is licensed under GPL-3.0." },
+  ],
+};
+const resolutionEnvelope = (request) => ({ schemaVersion: 1, kind: "resolution", request });
+/** An alternative as delivered: its id, its claim and, when declared, its source. */
+const delivered = ({ id, claim, source }) => (source === undefined ? { id, claim } : { id, claim, source });
 
-test("resolution kind: explicit correction selects MIT through the shared runtime", async () => {
-  const docs = [
-    { url: URL_GPL, title: "gpl page", content: NOTICE_GPL },
-    { url: URL_CORRECTION, title: "correction page", content: NOTICE_CORRECTION },
-    { url: URL_APACHE, title: "apache page", content: NOTICE_APACHE },
-  ];
-  const judge = async (input) => ({
-    documents: input.documents.map((d) => {
-      if (input.fieldId === "applicability") {
-        const applies = SCOPE_240.test(d.content);
-        if (d.url === URL_APACHE) return { evidenceId: d.evidenceId, relevant: true, supportsClaim: applies, refutesClaim: !applies };
-        return { evidenceId: d.evidenceId, relevant: false, supportsClaim: false, refutesClaim: false };
-      }
-      if (input.fieldId === "correction") {
-        if (d.url === URL_CORRECTION) return { evidenceId: d.evidenceId, relevant: true, supportsClaim: true, refutesClaim: false };
-        return { evidenceId: d.evidenceId, relevant: d.url === URL_GPL, supportsClaim: false, refutesClaim: false };
-      }
-      return { evidenceId: d.evidenceId, relevant: SCOPE_240.test(d.content), supportsClaim: false, refutesClaim: false };
-    }),
-  });
-  const extract = async (request) => {
-    const text = request.sourceText ?? "";
-    const payload = {};
-    for (const field of request.fields) {
-      const match = /License: (\S+) applies to (ExampleApp|OtherApp) [0-9.]+\./.exec(text);
-      payload[field.id] = match ? { value: match[1], quote: match[0] } : { value: null, quote: null };
-    }
-    return { finishReason: "stop", rawOutput: JSON.stringify(payload), usage: { inputTokens: 1, outputTokens: 1 }, observedCost: null, elapsedMs: 0, requestSha256: "0".repeat(64) };
-  };
-  const candidateJudge = async (input) => {
-    const opposing = input.opposingContext.filter((e) => e.url !== input.source.url && SCOPE_240.test(e.content));
-    const shield =
-      input.source.url === URL_CORRECTION && opposing.some((e) => e.url === URL_GPL);
-    const materialOpposing = shield ? opposing.filter((e) => e.url !== URL_GPL) : opposing;
-    const answers = {};
-    input.candidates.forEach((c, i) => {
-      const support = SCOPE_240.test(c.quote ?? "") ? 0.97 : 0.05;
-      const conflict = materialOpposing.some((e) => LICENSE_OF(e.content) !== c.value) ? 0.97 : 0.02;
-      answers[`q${i}s`] = { type: "noul", noul: support };
-      answers[`q${i}c`] = { type: "noul", noul: conflict };
-    });
-    return { model: "offline-conflict-judge-v1", answers, usage: { inputTokens: 1, outputTokens: 1 }, requestSha256: "0".repeat(64), elapsedMs: 0 };
-  };
-  const runtime = makeWorkflowRuntime(docs, { judge, extract, candidateJudge });
-  await withWorkflowFile(
-    {
-      schemaVersion: 1,
-      kind: "resolution",
-      request: {
-        schemaVersion: 1,
-        domain: "software-release-license",
-        scope: { entity: "ExampleApp", release: "2.4.0" },
-        alternatives: [
-          { id: "gpl", value: "GPL-3.0", source: { url: URL_GPL, title: "gpl page" }, scope: { entity: "ExampleApp", release: "2.4.0" } },
-          { id: "mit-correction", value: "MIT", source: { url: URL_CORRECTION, title: "correction page" }, scope: { entity: "ExampleApp", release: "2.4.0" }, correctionOf: "gpl" },
-          { id: "apache", value: "Apache-2.0", source: { url: URL_APACHE, title: "apache page" }, scope: { entity: "ExampleApp", release: "2.3.0" } },
-        ],
-      },
-    },
-    async (file) => {
-      const { code, parsed, stderr } = await runMain(["investigate", "--workflow", file], { runtime: runtime.factory });
-      assert.equal(code, 0, stderr);
-      assert.equal(parsed.kind, "conflict-resolution");
-      assert.equal(parsed.resolution.status, "resolved");
-      assert.equal(parsed.resolution.selected.value, "MIT");
-      for (const row of parsed.evidence) {
-        assert.equal(row.displayContentSha256, sha256(row.content));
-      }
-      assert.match(parsed.resultSha256, /^[0-9a-f]{64}$/);
-    },
-  );
+/** Engine-shaped judge over `SIDES`; a page outside the table is irrelevant. */
+const resolutionJudge = async (input) => ({
+  documents: input.documents.map((doc) => {
+    const side = SIDES[doc.url]?.[input.fieldId];
+    return { evidenceId: doc.evidenceId, relevant: side !== undefined, supportsClaim: side === "supports", refutesClaim: side === "refutes" };
+  }),
+  attempts: 1,
 });
 
-// ---------------------------------------------------------------------------
-// Resolution domain (#568): the kind reconciles software-release license
-// claims only, and the caller must say so before any provider work.
-// ---------------------------------------------------------------------------
+test("resolution kind: a version 2 request selects the supported claim through the shared runtime (file and stdin)", async () => {
+  const runtime = makeWorkflowRuntime(RESOLUTION_DOCS, { judge: resolutionJudge });
+  for (const [request, winner, fromFile] of [[MARATHON_REQUEST, "standard", true], [LICENSE_REQUEST, "mit", false]]) {
+    const { code, parsed, stderr } = fromFile
+      ? await withWorkflowFile(resolutionEnvelope(request), (file) => runMain(["investigate", "--workflow", file], { runtime: runtime.factory }))
+      : await runMain(["investigate", "--workflow", "-"], { runtime: runtime.factory, stdin: JSON.stringify(resolutionEnvelope(request)) });
+    assert.equal(code, 0, stderr);
+    assert.equal(parsed.kind, "conflict-resolution");
+    assert.equal(parsed.resolution.schemaVersion, 2);
+    assert.equal(parsed.resolution.status, "resolved");
+    assert.equal(parsed.resolution.selectedId, winner);
+    assert.deepEqual(parsed.resolution.alternatives.map(delivered), request.alternatives);
+    // Every cited evidence id dereferences to a delivered evidence row.
+    const deliveredIds = new Set(parsed.evidence.map((row) => row.evidenceId));
+    for (const alternative of parsed.resolution.alternatives) {
+      for (const evidenceId of [...alternative.evidence.supporting, ...alternative.evidence.refuting]) {
+        assert.ok(deliveredIds.has(evidenceId), `${alternative.id} cites ${evidenceId}`);
+      }
+    }
+    for (const row of parsed.evidence) assert.equal(row.displayContentSha256, sha256(row.content));
+    const { resultSha256, ...envelope } = parsed;
+    assert.equal(resultSha256, sha256(JSON.stringify(envelope)));
+  }
+});
 
-/** The issue's request: two measured distances presented as general
- *  resolution. It used to be searched as a license question. */
-const MARATHON_DOCUMENT = {
-  schemaVersion: 1, kind: "resolution",
-  request: {
-    schemaVersion: 1, scope: { entity: "marathon", release: "standard" },
+test("resolution report is redacted on the same basis as evidence, and the hash binds the redacted object", async () => {
+  const runtime = makeWorkflowRuntime(RESOLUTION_DOCS, { judge: resolutionJudge });
+  const request = {
+    ...MARATHON_REQUEST,
     alternatives: [
-      { id: "standard", value: "42.195 km", source: { url: "https://worldathletics.org/disciplines/road-running/marathon" }, scope: { entity: "marathon", release: "standard" } },
-      { id: "rounded", value: "42 km", source: { url: "https://www.olympics.com/en/sports/athletics/" }, scope: { entity: "marathon", release: "standard" } },
+      { id: "standard", claim: "The key guard-synthetic-key sets exactly 42.195 km." },
+      MARATHON_REQUEST.alternatives[1],
     ],
-  },
-};
+  };
+  const { code, parsed, stderr } = await runMain(["investigate", "--workflow", "-"], {
+    runtime: runtime.factory, stdin: JSON.stringify(resolutionEnvelope(request)),
+  });
+  assert.equal(code, 0, stderr);
+  assert.equal(parsed.resolution.selectedId, "standard");
+  assert.doesNotMatch(JSON.stringify(parsed), /guard-synthetic-key/);
+  assert.match(parsed.resolution.alternatives[0].claim, /REDACTED/);
+  const { resultSha256, ...envelope } = parsed;
+  assert.equal(resultSha256, sha256(JSON.stringify(envelope)));
+});
 
-describe("resolution kind requires an explicit license domain", () => {
+describe("resolution kind (request version 2) through the compiled command", () => {
   let directory;
   let preload;
 
   before(async () => {
-    directory = await mkdtemp(join(tmpdir(), "scoutline-workflow-domain-"));
+    directory = await mkdtemp(join(tmpdir(), "scoutline-workflow-resolution-"));
     preload = join(directory, "traffic.mjs");
-    const docs = [
-      { url: "https://example.org/releases/notice", title: "ExampleApp release notice", content: "ExampleApp 2.4.0 original release notice. License: GPL-3.0 applies to ExampleApp 2.4.0." },
-      { url: "https://example.org/releases/correction", title: "ExampleApp release correction", content: "Correction to the ExampleApp 2.4.0 release notice. This correction explicitly supersedes the original ExampleApp 2.4.0 licensing notice. License: MIT applies to ExampleApp 2.4.0." },
-    ];
     await writeFile(preload, [
       'import { appendFileSync } from "node:fs";',
       'const log = (stage) => appendFileSync(process.env.TEST_WORKFLOW_TRAFFIC, stage + "\\n");',
-      `const docs = ${JSON.stringify(docs)};`,
+      `const docs = ${JSON.stringify(RESOLUTION_DOCS)};`,
+      // Claim phrases keyed by page: which claim a page supports or refutes.
+      `const sides = ${JSON.stringify({
+        [MARATHON_STANDARD]: { "42.195 km.": "supports", "exactly 42 km.": "refutes" },
+        [LICENSE_PACKAGING]: { "under MIT.": "supports", "GPL-3.0.": "refutes" },
+      })};`,
       'globalThis.fetch = async (raw, init) => {',
       '  const target = String(raw);',
       '  if (target === "https://api.tavily.com/usage") { log("quota"); throw Error("synthetic quota refusal"); }',
@@ -733,9 +717,21 @@ describe("resolution kind requires an explicit license domain", () => {
       '  }',
       '  if (target === "https://api.typesafe.ai/v1/systemone") {',
       '    log("judge");',
-      '    const ids = Object.keys(JSON.parse(init.body).questions);',
-      '    return Response.json({ model: "jev-1.13.0", usage: { input_tokens: 1, output_tokens: 1 },',
-      '      answers: Object.fromEntries(ids.map((id) => [id, { type: "noul", noul: /[cf]$/.test(id) ? 0.02 : 0.98 }])) });',
+      // Interruption control: the signal arrives once the declared source is
+      // read and retained, during the first judgment.
+      '    if (process.env.TEST_WORKFLOW_ABORT === "1") process.emit("SIGINT");',
+      '    const { state } = JSON.parse(init.body);',
+      '    const answers = {};',
+      '    state.sources.forEach((source, i) => {',
+      '      const side = Object.entries(sides[source.url] ?? {}).find(([phrase]) => state.requirement.includes(phrase))?.[1];',
+      // Under-evidenced control: a page still supports its claim but no
+      // page refutes the competitor.
+      '      const refutes = side === "refutes" && process.env.TEST_WORKFLOW_UNDER_EVIDENCED !== "1";',
+      '      answers[`q${i}r`] = { type: "noul", noul: side === undefined ? 0.02 : 0.98 };',
+      '      answers[`q${i}s`] = { type: "noul", noul: side === "supports" ? 0.98 : 0.02 };',
+      '      answers[`q${i}f`] = { type: "noul", noul: refutes ? 0.98 : 0.02 };',
+      '    });',
+      '    return Response.json({ model: "jev-1.13.0", usage: { input_tokens: 1, output_tokens: 1 }, answers });',
       '  }',
       '  log("unexpected"); throw Error("unexpected synthetic transport");',
       '};',
@@ -747,18 +743,23 @@ describe("resolution kind requires an explicit license domain", () => {
   /** One compiled-CLI run over the synthetic transport: the exit code, stdout,
    *  the stderr error envelope (its last line; env credentials print a
    *  one-time hint first) and every provider stage that was dispatched. */
-  async function dispatch(file) {
+  async function dispatch(document, { consent = "1", abort = false, underEvidenced = false, unconfigured = false } = {}) {
     const home = await mkdtemp(join(directory, "run-"));
     const log = join(home, "traffic.log");
+    const file = join(home, "workflow.json");
     await writeFile(log, "");
+    await writeFile(file, typeof document === "string" ? document : JSON.stringify(document));
     const env = {
       PATH: process.env.PATH, HOME: home, TMPDIR: home,
       SCOUTLINE_CONFIG_DIR: join(home, "config"), SCOUTLINE_CACHE_DIR: join(home, "cache"),
       SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
-      SCOUTLINE_PROVIDER: "tavily", TAVILY_API_KEY: "test-domain-tavily",
-      SCOUTLINE_JUDGE: "typesafe", TYPESAFE_API_KEY: "test-domain-typesafe", SCOUTLINE_JUDGE_TRANSMIT: "1",
-      TEST_WORKFLOW_TRAFFIC: log,
+      SCOUTLINE_PROVIDER: "tavily", TAVILY_API_KEY: "test-resolution-tavily",
+      SCOUTLINE_JUDGE: "typesafe", TYPESAFE_API_KEY: "test-resolution-typesafe", SCOUTLINE_JUDGE_TRANSMIT: consent,
+      TEST_WORKFLOW_TRAFFIC: log, TEST_WORKFLOW_ABORT: abort ? "1" : "0", TEST_WORKFLOW_UNDER_EVIDENCED: underEvidenced ? "1" : "0",
     };
+    if (unconfigured) {
+      for (const key of ["SCOUTLINE_PROVIDER", "TAVILY_API_KEY", "SCOUTLINE_JUDGE", "TYPESAFE_API_KEY", "SCOUTLINE_JUDGE_TRANSMIT"]) delete env[key];
+    }
     const result = await execFileP(process.execPath, [
       "--import", preload, join(REPO_ROOT, "packages/scoutline/bin/scoutline.js"), "investigate", "--workflow", file,
     ], { env }).then(
@@ -770,45 +771,150 @@ describe("resolution kind requires an explicit license domain", () => {
     return { ...result, calls };
   }
 
-  async function refused(document, message) {
-    await withWorkflowFile(document, async (file) => {
-      const run = await dispatch(file);
-      assert.equal(run.code, 1);
-      assert.deepEqual(run.calls, [], "nothing was searched, read or judged");
-      assert.equal(run.stdout, "", "no workflow result is delivered");
-      const envelope = JSON.parse(run.stderr.trim().split("\n").at(-1));
-      assert.equal(envelope.code, "VALIDATION_ERROR");
-      assert.match(envelope.error, message);
-      assert.match(envelope.help, /"domain": "software-release-license"/);
-      assert.match(envelope.help, /not a general-purpose conflict resolver/);
-    });
+  /** A preflight refusal: exit 1, nothing dispatched, no result on stdout, a
+   *  VALIDATION_ERROR envelope on stderr. */
+  async function refused(document, message, options) {
+    const run = await dispatch(document, options);
+    assert.equal(run.code, 1);
+    assert.deepEqual(run.calls, [], "nothing was searched, read or judged");
+    assert.equal(run.stdout, "", "no workflow result is delivered");
+    const envelope = JSON.parse(run.stderr.trim().split("\n").at(-1));
+    assert.equal(envelope.code, "VALIDATION_ERROR");
+    assert.match(envelope.error, message);
+    return { run, envelope };
   }
 
-  it("refuses the issue's distance request before any search, read or judge", async () => {
-    await refused(MARATHON_DOCUMENT, /request\.domain is required/);
-  });
+  function assertResolved(run, request, winner, proofUrl) {
+    assert.equal(run.code, 0);
+    for (const stage of ["search", "read", "judge"]) assert.ok(run.calls.includes(stage), `${stage} reached the workflow`);
+    // Each claim is judged at least once (a claim is re-judged when the
+    // retained evidence grows, so the count can exceed the claim count).
+    assert.ok(run.calls.filter((stage) => stage === "judge").length >= 2, "each claim was judged");
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.kind, "conflict-resolution");
+    assert.equal(parsed.cancelled, undefined);
+    assert.equal(parsed.resolution.schemaVersion, 2);
+    assert.equal(parsed.resolution.status, "resolved");
+    assert.equal(parsed.resolution.selectedId, winner);
+    assert.deepEqual(parsed.resolution.alternatives.map(delivered), request.alternatives);
+    // Every cited evidence id dereferences to the delivered page that proved it.
+    for (const alternative of parsed.resolution.alternatives) {
+      const cited = alternative.id === winner ? alternative.evidence.supporting : alternative.evidence.refuting;
+      assert.deepEqual(cited.length, 1);
+      assert.equal(parsed.evidence.find((row) => row.evidenceId === cited[0])?.url, proofUrl);
+    }
+    for (const row of parsed.evidence) assert.equal(row.displayContentSha256, sha256(row.content));
+    const { resultSha256, ...envelope } = parsed;
+    assert.equal(resultSha256, sha256(JSON.stringify(envelope)));
+  }
 
-  it("refuses an unsupported domain before any search, read or judge", async () => {
-    const { request } = MARATHON_DOCUMENT;
-    await refused({ ...MARATHON_DOCUMENT, request: { ...request, domain: "distance" } }, /request\.domain must be "software-release-license"/);
-  });
+  /** The issue's version 1 request (#568): two measured distances with the
+   *  research question left implicit. */
+  const V1_MARATHON = {
+    schemaVersion: 1, scope: { entity: "marathon", release: "standard" },
+    alternatives: [
+      { id: "standard", value: "42.195 km", source: { url: "https://worldathletics.org/disciplines/road-running/marathon" }, scope: { entity: "marathon", release: "standard" } },
+      { id: "rounded", value: "42 km", source: { url: "https://www.olympics.com/en/sports/athletics/" }, scope: { entity: "marathon", release: "standard" } },
+    ],
+  };
 
-  it("runs the documented license example through the same workflow as an honest partial", async () => {
+  it("resolves the documented example with real search, read and judge dispatches", async () => {
     const example = JSON.parse(INVESTIGATE_WORKFLOW_HELP.match(/^\s*(\{"schemaVersion":1,"kind":"resolution".*\})$/m)?.[1]);
-    assert.equal(example.request.domain, "software-release-license");
+    assert.equal(example.request.schemaVersion, 2);
     const readme = await readFile(join(REPO_ROOT, "packages/scoutline/README.md"), "utf8");
     assert.deepEqual(JSON.parse(readme.match(/^(\{"schemaVersion":1,"kind":"resolution".*\})$/m)?.[1]), example, "the README shows the same request");
-    await withWorkflowFile(example, async (file) => {
-      const { code, calls, stdout } = await dispatch(file);
-      assert.equal(code, 1);
-      for (const stage of ["search", "read", "judge"]) assert.ok(calls.includes(stage), `${stage} reached the workflow`);
-      const { kind, resolution, cancelled } = JSON.parse(stdout);
-      assert.equal(kind, "conflict-resolution");
-      assert.equal(cancelled, undefined);
+    assertResolved(await dispatch(example), example.request, "standard", MARATHON_STANDARD);
+  });
+
+  it("resolves a license request through the same command", async () => {
+    assertResolved(await dispatch(resolutionEnvelope(LICENSE_REQUEST)), LICENSE_REQUEST, "mit", LICENSE_PACKAGING);
+  });
+
+  it("returns an honest partial when no evidence refutes the competitor", async () => {
+    for (const [request, supported, blocked] of [[MARATHON_REQUEST, "standard", "rounded"], [LICENSE_REQUEST, "mit", "gpl"]]) {
+      const run = await dispatch(resolutionEnvelope(request), { underEvidenced: true });
+      assert.equal(run.code, 1);
+      assert.ok(run.calls.includes("judge"), "the partial follows a real judgment, not a missing judge");
+      const { resolution } = JSON.parse(run.stdout);
       assert.equal(resolution.status, "unresolved");
-      assert.ok(resolution.gaps.some(({ requirement, reason }) => requirement === "license" && reason === "no_extractor"));
-      assert.deepEqual(resolution.alternatives.map(({ id }) => id), ["notice", "correction"]);
-    });
+      assert.equal(resolution.selectedId, undefined);
+      assert.deepEqual(resolution.alternatives.map(({ id, verdict, reason }) => [id, verdict, reason]), [
+        [supported, "supported", undefined], [blocked, "unresolved", "exhausted"],
+      ]);
+      assert.deepEqual(resolution.gaps, [
+        { requirement: `claim:${blocked}`, reason: "exhausted" },
+        { requirement: "selection", reason: `${blocked} is unresolved, not refuted` },
+      ]);
+    }
+  });
+
+  it("refuses version 1 requests with migration help before any search, read or judge", async () => {
+    // The third carrier names a claim after the configured key: version 1
+    // detection precedes the redaction-basis identifier screen.
+    const [standard, rounded] = V1_MARATHON.alternatives;
+    for (const request of [V1_MARATHON, { ...V1_MARATHON, domain: "software-release-license" }, { ...V1_MARATHON, alternatives: [{ ...standard, id: "test-resolution-tavily" }, rounded] }]) {
+      const { envelope, run } = await refused(resolutionEnvelope(request), /schemaVersion must be the number 2/);
+      for (const step of [/version 2/, /question/, /claim/, /evidence\.criteria/, /correction/, /2 or 3/]) assert.match(envelope.help, step);
+      assert.doesNotMatch(run.stderr, /identifier cannot be represented/);
+    }
+    // A malformed request takes precedence over an unset provider.
+    await refused(resolutionEnvelope(V1_MARATHON), /schemaVersion must be the number 2/, { unconfigured: true });
+  });
+
+  it("refuses version 2 requests that still carry version 1 fields before any dispatch", async () => {
+    const [standard, rounded] = MARATHON_REQUEST.alternatives;
+    for (const carrier of [
+      { ...MARATHON_REQUEST, domain: "software-release-license" },
+      { ...MARATHON_REQUEST, alternatives: [{ id: "standard", value: "42.195 km" }, rounded] },
+      { ...MARATHON_REQUEST, alternatives: [{ id: "standard", claim: standard.claim, correctionOf: "rounded" }, rounded] },
+      { ...MARATHON_REQUEST, alternatives: [{ id: "standard", claim: standard.claim, mirrors: [] }, rounded] },
+    ]) {
+      await refused(resolutionEnvelope(carrier), /unsupported/);
+    }
+  });
+
+  it("refuses invalid version 2 shapes before any dispatch", async () => {
+    const [standard, rounded] = MARATHON_REQUEST.alternatives;
+    for (const [carrier, message] of [
+      [{ ...MARATHON_REQUEST, question: undefined }, /question must be a non-empty string/],
+      [{ ...MARATHON_REQUEST, alternatives: [standard] }, /2 to 3 claims/],
+      [{ ...MARATHON_REQUEST, alternatives: [standard, rounded, { id: "miles", claim: "A mile claim." }, { id: "fourth", claim: "A fourth claim." }] }, /2 to 3 claims/],
+      [{ ...MARATHON_REQUEST, alternatives: [standard, { ...rounded, id: "standard" }] }, /unique/],
+      [{ ...MARATHON_REQUEST, alternatives: [{ id: "standard", claim: standard.claim, source: { url: "http://192.168.1.4/notice" } }, rounded] }, /URL admission/],
+      [{ ...MARATHON_REQUEST, alternatives: [{ id: "standard", claim: standard.claim, source: { url: "https://user:secret-token@example.org/notice" } }, rounded] }, /URL admission/],
+      [{ ...MARATHON_REQUEST, limits: { maxSearchAttempts: 8 } }, /engine ceiling/],
+    ]) {
+      const { run } = await refused(resolutionEnvelope(carrier), message);
+      assert.doesNotMatch(run.stderr, /secret-token/, "no credential material echoed");
+    }
+  });
+
+  it("without judge consent reports an honest partial and dispatches no judge", async () => {
+    const run = await dispatch(resolutionEnvelope(MARATHON_REQUEST), { consent: "0" });
+    assert.equal(run.code, 1);
+    assert.ok(run.calls.includes("search") && run.calls.includes("read"));
+    assert.ok(!run.calls.includes("judge"));
+    const { resolution } = JSON.parse(run.stdout);
+    assert.equal(resolution.status, "unresolved");
+    assert.equal(resolution.selectedId, undefined);
+    assert.deepEqual(resolution.alternatives.map(({ id, verdict, reason }) => [id, verdict, reason]), [
+      ["standard", "unresolved", "no_semantic_judge"], ["rounded", "unresolved", "no_semantic_judge"],
+    ]);
+    const notice = "semantic judging disabled; enable with SCOUTLINE_JUDGE_TRANSMIT=1 or run `scoutline init`";
+    assert.equal(run.stderr.split("\n").filter((line) => line === notice).length, 1, run.stderr);
+  });
+
+  it("returns 130 on interruption with retained evidence, measured usage and no selection", async () => {
+    const run = await dispatch(resolutionEnvelope(MARATHON_REQUEST), { abort: true });
+    assert.equal(run.code, 130);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.kind, "conflict-resolution");
+    assert.equal(parsed.cancelled, true);
+    assert.equal(parsed.resolution, null, "a cancelled run projects no resolution");
+    assert.equal(parsed.evidence.length, 1, "evidence read before the interrupt is retained");
+    assert.ok(parsed.measurement.physical.stages.acquisition >= 1);
+    const { resultSha256, ...envelope } = parsed;
+    assert.equal(resultSha256, sha256(JSON.stringify(envelope)));
   });
 });
 
@@ -992,14 +1098,16 @@ test("bad runtime telemetry refuses a monitor tick before publication", async ()
   }
 });
 
-test("domain preflight rejects before the runtime factory", async () => {
+test("request preflight rejects before the runtime factory", async () => {
   const runtime = makeWorkflowRuntime([]);
   const rejects = [
     ["monitor", { monitorId: "valid", stateRoot: "/unused", definition: {} }],
-    // The previous resolution shape (#568): valid apart from its missing domain.
+    // Resolution: the published version 1 license shape, a version 2 request
+    // still carrying the license domain, and a version 2 request with one claim.
     ["resolution", { schemaVersion: 1, scope: { entity: "ExampleApp", release: "2.4.0" }, alternatives: [
-      { id: "notice", value: "GPL-3.0", source: { url: URL_GPL }, scope: { entity: "ExampleApp", release: "2.4.0" } }] }],
-    ["resolution", { schemaVersion: 1, domain: "software-release-license", scope: { entity: "ExampleApp", release: "2.4.0" }, alternatives: [] }],
+      { id: "notice", value: "GPL-3.0", source: { url: "https://releases.example.test/exampleapp/2.4.0/notice" }, scope: { entity: "ExampleApp", release: "2.4.0" } }] }],
+    ["resolution", { ...LICENSE_REQUEST, domain: "software-release-license" }],
+    ["resolution", { ...LICENSE_REQUEST, alternatives: [LICENSE_REQUEST.alternatives[0]] }],
     ["extraction", { manifestText: "x".repeat(16_385),
       admission: { materialClass: "synthetic", claimedUrl: "https://offline.test/note", title: "Release note" } }],
   ];
@@ -1246,17 +1354,15 @@ test("interrupting an entered extraction judge returns 130 and stops new dispatc
 
 test("resolution refuses IDs that would collapse to the same redaction marker", async () => {
   const runtime = makeWorkflowRuntime([]);
-  const scope = { entity: "ExampleApp", release: "2.4.0" };
   const { code, stderr, parsed } = await runMain(["investigate", "--workflow", "-"], {
     env: { ...ENV, Z_AI_API_KEY: "first-synthetic-id", EXA_API_KEY: "second-synthetic-id" },
     runtime: runtime.factory,
-    stdin: JSON.stringify({
-      schemaVersion: 1, kind: "resolution",
-      request: { schemaVersion: 1, domain: "software-release-license", scope, alternatives: [
-        { id: "first-synthetic-id", scope, value: "GPL-3.0", source: { url: URL_GPL } },
-        { id: "second-synthetic-id", scope, value: "MIT", source: { url: URL_CORRECTION }, correctionOf: "first-synthetic-id" },
-      ] },
-    }),
+    stdin: JSON.stringify(resolutionEnvelope({
+      schemaVersion: 2, question: MARATHON_REQUEST.question, alternatives: [
+        { id: "first-synthetic-id", claim: "The distance is exactly 42.195 km." },
+        { id: "second-synthetic-id", claim: "The distance is exactly 42 km.", source: { url: MARATHON_STANDARD } },
+      ],
+    })),
   });
   assert.equal(code, 1);
   assert.match(stderr, /VALIDATION_ERROR/);

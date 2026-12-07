@@ -2225,6 +2225,27 @@ describe("CI wait before publishing (#482)", () => {
     }
   });
 
+  for (const [extra, diagnostic] of [
+    [["--dry-run"], /--prepare-only cannot be combined with --dry-run/],
+    [["--prepare-only"], /--prepare-only may only be given once/],
+    [["--skip-ci-wait"], /--prepare-only requires release CI/],
+    [["--notes-file", "release-notes.md"], /takes its notes from CHANGELOG.md/],
+  ]) {
+    it(`rejects --prepare-only with ${extra[0]} before release preconditions`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const { res, calls } = await runRelease(fx, ["0.25.0", "--prepare-only", ...extra]);
+        assert.equal(res.code, 1, res.stdout);
+        assert.match(res.stderr, diagnostic);
+        assertNoMutationOrSideEffects(before, await readRepoFiles(fx.repoDir), calls);
+        assert.deepEqual(calls, []);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("--skip-ci-wait publishes without reading CI and says so", async () => {
     // The scripted answer would stop the release if the opt-out were ignored.
     const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[]] });

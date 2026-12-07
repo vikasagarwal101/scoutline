@@ -27,7 +27,9 @@
 # node via fnm. Manual publication also requires npm authentication.
 # --dry-run runs the local gates and then restores the tree (no commit, no
 # tag, no push, CI lookup, or publish). --prepare-only pushes and waits for
-# the exact release CI run, then hands publication to GitHub Actions.
+# the exact release CI run before handing publication to GitHub Actions.
+# If a CI lookup reaches its 10-run response limit, preparation stops and
+# leaves the pushed tag unpublished because the result may be truncated.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -78,6 +80,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ -n "$PREPARE_ONLY" ] && [ -n "$DRY_RUN" ]; then
+  echo "--prepare-only cannot be combined with --dry-run." >&2
+  exit 1
+fi
 
 if [ -n "$PREPARE_ONLY" ] && { [ -n "$SKIP_CI_WAIT" ] || [ -n "$NOTES_SOURCE" ]; }; then
   echo "--prepare-only requires release CI and takes its notes from CHANGELOG.md." >&2

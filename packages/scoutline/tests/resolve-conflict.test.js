@@ -506,7 +506,6 @@ const BAD = [
   ['legacy mirrors', (r) => ({ ...r, alternatives: [claim('a', { mirrors: [] }), r.alternatives[1]] })],
   ['empty id', (r) => ({ ...r, alternatives: [claim(''), r.alternatives[1]] })],
   ['oversized id', (r) => ({ ...r, alternatives: [claim('x'.repeat(600)), r.alternatives[1]] })],
-  ['reserved id', (r) => ({ ...r, alternatives: [claim('constructor'), r.alternatives[1]] })],
   ['duplicate ids', (r) => ({ ...r, alternatives: [claim('a'), claim('a')] })],
   ['missing claim text', (r) => ({ ...r, alternatives: [{ id: 'a', source: { url: FEDERATION } }, r.alternatives[1]] })],
   ['oversized claim text', (r) => ({ ...r, alternatives: [claim('a', { claim: 'c'.repeat(600) }), r.alternatives[1]] })],
@@ -521,6 +520,10 @@ const BAD = [
   ['limit above the engine ceiling', (r) => ({ ...r, limits: { maxSearchAttempts: 8 } })],
   ['zero limit', (r) => ({ ...r, limits: { maxUniqueReads: 0 } })],
   ['fractional limit', (r) => ({ ...r, limits: { maxJudgeAttempts: 1.5 } })],
+  ['negative limit', (r) => ({ ...r, limits: { maxUniqueReads: -1 } })],
+  ['not-a-number limit', (r) => ({ ...r, limits: { maxUniqueReads: NaN } })],
+  ['infinite limit', (r) => ({ ...r, limits: { maxUniqueReads: Infinity } })],
+  ['numeric string limit', (r) => ({ ...r, limits: { maxUniqueReads: '2' } })],
 ];
 
 test('malformed or inadmissible requests fail before any acquisition', async () => {
@@ -533,6 +536,38 @@ test('malformed or inadmissible requests fail before any acquisition', async () 
     }, label);
   }
   assert.deepEqual(dispatchCount(w), [0, 0, 0]);
+});
+
+test('reserved ids are refused by name before a requirement map is keyed with them', async () => {
+  // "__proto__" as a plain-object key would reach the prototype setter; the
+  // resolver's own refusal must come first, not the compiler's.
+  const w = world();
+  for (const id of ['__proto__', 'constructor', 'prototype']) {
+    await assert.rejects(
+      () => resolveConflict({ ...base(), alternatives: [claim(id), base().alternatives[1]] }, w.deps),
+      /alternative id is reserved/,
+    );
+  }
+  assert.deepEqual(dispatchCount(w), [0, 0, 0]);
+});
+
+test('scope values and criteria take the engine validation only: no byte ceiling at this boundary', async () => {
+  // The 512-byte ceiling names question, id, claim and source title. Scope
+  // keys must be non-empty and scope values strings, which may be empty;
+  // criteria must be non-empty strings. That is the shared compiler's rule,
+  // and their length is not bounded here.
+  const scopeValue = 's'.repeat(600);
+  const criterion = 'c'.repeat(600);
+  const scope = { ...marathon.scope, note: scopeValue, quiet: '' };
+  const w = world({ searchResults: [{ url: FEDERATION }] });
+  const { resolution } = await resolveConflict(request(marathon, { scope, evidence: { criteria: [criterion] } }), w.deps);
+  assert.equal(resolution.status, 'resolved');
+  assert.deepEqual(resolution.scope, scope);
+  assert.ok(w.calls.judge.length >= 2);
+  for (const judged of w.calls.judge) {
+    assert.deepEqual(judged.scope, scope);
+    assert.ok(judged.criteria.includes(criterion));
+  }
 });
 
 test('an inadmissible derived contract is refused before the runtime factory runs', async () => {

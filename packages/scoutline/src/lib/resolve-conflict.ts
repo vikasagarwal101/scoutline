@@ -38,6 +38,7 @@ import {
   type LeanDeps,
   type LeanEvidenceRecord,
   type LeanFieldRow,
+  type LeanJudgeDocVerdict,
   type LeanResult,
   type LeanUsage,
 } from "./lean-investigation.js";
@@ -273,13 +274,18 @@ function validatedInput(input: unknown): ResolutionRequest {
   const question = boundedText(input.question, "question");
   let scope: Record<string, string> | undefined;
   if (input.scope !== undefined) {
-    // Owned copy; the engine compiler owns the key/value validation.
+    // Owned copy. Scope takes the SHARED ENGINE's contract as approved:
+    // non-empty keys and string values (which may be empty), with no length
+    // bound here. The engine bounds the assembled judge context; the CLI
+    // bounds the input envelope. The 512-byte ceiling names only question,
+    // id, claim and source title.
     if (!isObject(input.scope)) throw new ValidationError("Invalid conflicting-evidence input: scope must be an object of string values.");
     scope = { ...input.scope } as Record<string, string>;
   }
   let evidence: ResolutionRequest["evidence"];
   if (input.evidence !== undefined) {
-    // Owned copy; the engine compiler owns criteria validation.
+    // Owned copy. Criteria likewise take the engine's contract: each must be
+    // a non-empty string, with no length bound here.
     if (!isObject(input.evidence)) throw new ValidationError("Invalid conflicting-evidence input: evidence must be an object { criteria? }.");
     requireKeys(input.evidence, EVIDENCE_KEYS, "evidence");
     evidence = Array.isArray(input.evidence.criteria)
@@ -356,6 +362,15 @@ export interface ClaimAssessment {
 
 const identityKey = (ids: readonly string[]): string => [...ids].sort().join("\n");
 
+/** The claim's last accepted judgment round, only when it was judged over
+ *  EXACTLY the final retained evidence; otherwise undefined. One rule for
+ *  the verdict binding and for the declared source's assessment, so the two
+ *  cannot drift apart. */
+function roundOnFinalEvidence(row: LeanFieldRow | undefined, finalEvidenceKey: string): LeanJudgeDocVerdict[] | undefined {
+  const round = row?.assessments?.at(-1) ?? [];
+  return identityKey(round.map((verdict) => verdict.evidenceId)) === finalEvidenceKey ? round : undefined;
+}
+
 /** Bind one claim's engine row to the final retained evidence. Fails closed:
  *  an accepted value counts only when the accepted judgment round covers
  *  exactly the final evidence set and carries a positive verdict of its
@@ -366,11 +381,9 @@ export function bindClaimVerdict(row: LeanFieldRow | undefined, evidence: readon
   if (accepted !== "supported" && accepted !== "refuted" && accepted !== "disputed") {
     return { ...unbound, reason: row?.status === "unresolved" ? row.reason ?? "unresolved" : "unassessed" };
   }
-  const round = row?.assessments?.at(-1) ?? [];
   // The accepted round must have been judged over exactly the final evidence.
-  if (identityKey(round.map((verdict) => verdict.evidenceId)) !== identityKey(evidence.map((record) => record.evidenceId))) {
-    return { ...unbound, reason: "verdict_unbound" };
-  }
+  const round = roundOnFinalEvidence(row, identityKey(evidence.map((record) => record.evidenceId)));
+  if (round === undefined) return { ...unbound, reason: "verdict_unbound" };
   const supporting = round.filter((v) => v.relevant === true && v.supportsClaim === true).map((v) => v.evidenceId);
   const refuting = round.filter((v) => v.relevant === true && v.refutesClaim === true).map((v) => v.evidenceId);
   const positive = accepted === "disputed"
@@ -562,8 +575,8 @@ export async function resolveConflict(
     if (source === undefined) return undefined;
     const declared = engineResult.evidence.find((record) => record.url === source.url);
     if (declared === undefined) return "unread";
-    const round = row?.assessments?.at(-1) ?? [];
-    if (identityKey(round.map((verdict) => verdict.evidenceId)) !== finalEvidenceKey) return "unassessed";
+    const round = roundOnFinalEvidence(row, finalEvidenceKey);
+    if (round === undefined) return "unassessed";
     const verdict = round.find((v) => v.evidenceId === declared.evidenceId);
     return verdict === undefined ? "unassessed"
       : verdict.relevant === false ? "irrelevant"
@@ -592,7 +605,7 @@ export async function resolveConflict(
   // single `selection` gap.
   const gaps: { requirement: string; reason: string }[] = assessed
     .filter((claim) => claim.verdict === "unresolved")
-    .map((claim) => ({ requirement: `claim:${claim.id}`, reason: claim.reason! }));
+    .map((claim) => ({ requirement: `claim:${claim.id}`, reason: claim.reason ?? "unresolved" }));
   // A source gap is owed only for a source that was not read, not assessed
   // on the final evidence, or of unknown applicability. A source with a
   // known assessment adds none, even when its own claim is unresolved: the

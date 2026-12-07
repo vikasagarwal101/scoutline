@@ -679,8 +679,11 @@ billable searches + up to K sources (per-source Reader retries and
 fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
-sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+sources drop; once one source or none is left, whole passages take over as far as
+the budget allows while preserving at least as much quoted text. This
+applies to plain packs. `--verify` keeps the ladder's trimmed passages; the full untrimmed pack is
+saved and recoverable via `scoutline history show <ref>`), `--no-cache`,
+`--no-journal`,
 `--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
 in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned

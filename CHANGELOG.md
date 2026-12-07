@@ -10,6 +10,10 @@
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).
 
+### Fixed
+
+- **Whole passages in compact investigation packs (#567):** With `--max-chars`, once the budget ladder leaves one source or none, `scoutline investigate` now keeps whole passages instead of one-character fragments: every whole passage that fits, in rank order, falling back to a lower-ranked source when the top source has none that fits. A whole-passage replacement must retain at least as much quoted text as the trimmed pack. Otherwise, the leading excerpts stay and individual passages are restored where they fit. `--verify` packs, packs that keep two or more sources, and the saved untrimmed pack are unchanged.
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

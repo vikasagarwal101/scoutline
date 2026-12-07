@@ -86,6 +86,20 @@ test("stable full verdict tuples allow genuinely new contrary evidence", async (
   assert.equal(result.requirements.csv.inconsistentJudgments, 0);
 });
 
+test("judge budget exhaustion is specific to fields missing a current assessment", async () => {
+  const field = { question: QUESTION, required: true, schema: { enum: ["supported", "refuted", "disputed"] } };
+  const result = await runLeanInvestigation({ schemaVersion: 1, question: SHARED,
+    requirements: { first: field, second: { ...field, question: "Does the release support PDF?" } },
+    limits: { maxJudgeAttempts: 1 },
+  }, { now: () => 0, search: async q => q === SHARED ? [hit(GUIDE)] : [], read: async () => "Silent on both formats.",
+    judge: async ({ documents }) => ({ documents: documents.map(d => verdict(d, false, false, false)) }),
+  });
+  assert.equal(result.usage.judgeCalls, 1);
+  assert.equal(result.requirements.first.reason, "exhausted");
+  assert.equal(result.requirements.second.reason, "judge_budget_exhausted");
+  assert.equal(result.requirements.second.judgmentCount, 0);
+});
+
 test("newly retained contrary source still requires fresh assessment under judge cap", async () => {
   const result = await run(
     async (query) => query === SHARED ? [hit(GUIDE)]
@@ -96,5 +110,6 @@ test("newly retained contrary source still requires fresh assessment under judge
   assert.equal(result.evidence.length, 2);
   assert.equal(result.usage.judgeCalls, 1);
   assert.equal(result.requirements.csv.status, "unresolved");
+  assert.equal(result.requirements.csv.reason, "judge_budget_exhausted");
   assert.equal(Object.hasOwn(result.data, "csv"), false);
 });

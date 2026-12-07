@@ -679,8 +679,11 @@ billable searches + up to K sources (per-source Reader retries and
 fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
-sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+sources drop; once one source or none is left, whole passages take over as far as
+the budget allows while preserving at least as much quoted text. This
+applies to plain packs. `--verify` keeps the ladder's trimmed passages; the full untrimmed pack is
+saved and recoverable via `scoutline history show <ref>`), `--no-cache`,
+`--no-journal`,
 `--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
 in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned
@@ -725,15 +728,21 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics. Stdout and saved results stay unchanged.
-An unresolved field whose every scoped source was rejected over the
-16,384-byte per-document ceiling reports `evidence_oversize` instead of
-the generic `exhausted`. Scope follows the query that surfaced each
-source — the shared question counts for every field and a field's own
-queries for that field alone — so a field with no hits keeps `exhausted`,
-while retained, supplied or relevant evidence, a failed read, or a failed
-search the field was owed keeps the field's existing reason. The ceiling
-is unchanged; `coverageNotes` still names each rejected source and its
-size.
+
+An unresolved classification field reports `judge_budget_exhausted` when
+the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+current retained evidence. Specific reasons such as a judge failure,
+deadline, unresolved dependency, or unmet counterevidence round take precedence.
+
+An unresolved field can report `evidence_oversize` in place of `exhausted`
+when at least one scoped URL was attempted and every attempted scoped URL
+was rejected for exceeding the per-document byte ceiling. Retained scoped
+evidence, evidence judged relevant, a failed read or search in scope, or no
+attempted scoped URL keeps the existing reason.
+Shared queries and URLs with no recorded origin count for every field.
+Field-specific queries count for their own field. `coverageNotes` lists
+rejected URLs and sizes.
+
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:

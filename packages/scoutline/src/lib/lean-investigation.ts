@@ -2232,6 +2232,9 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         const hasUnknownFlag = f.assessmentHistory
           .at(-1)
           ?.some((d) => d.relevant === null || d.supportsClaim === null || d.refutesClaim === null);
+        const missedEnumJudgment = f.req.schema.mode === "classification" && evidence.length > 0 &&
+          f.lastJudgedKey !== evidenceKey() && judgeCalls + candidateJudgeCalls >= limits.maxJudgeAttempts &&
+          (reason === "exhausted" || reason === "limits_reached");
         const finalReason =
           f.stopReason !== null
             ? f.stopReason
@@ -2264,7 +2267,11 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
                             : (hasClearSide || hasUnknownFlag) && reason === "exhausted"
                               ? "uncertain_evidence"
                               : reason;
-        f.terminal = { status: "unresolved", reason: finalReason };
+        // Only replace generic exhaustion/uncertainty. A failure, deadline,
+        // unresolved prerequisite or unmet counter-round retains its own cause.
+        const budgetWasBinding = missedEnumJudgment &&
+          (finalReason === "exhausted" || finalReason === "limits_reached" || finalReason === "uncertain_evidence");
+        f.terminal = { status: "unresolved", reason: budgetWasBinding ? "judge_budget_exhausted" : finalReason };
         terminalizedCount += 1;
       }
       return terminalizedCount;
@@ -3963,11 +3970,11 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
       }
       // Terminal diagnostic only: acquisition, admission and retention are
       // unchanged. The generic exhaustion label is replaced for a field when
-      // every source scoped to that field was rejected as oversized. Scope is
-      // the engine's own provenance: a URL surfaced by one of the field's
-      // queries, by the shared question (owed to every field), or seeded with
-      // no lineage (run-scoped work). Evidence judged relevant to the field or
-      // a failed search the field was owed keeps the more honest existing reason.
+      // at least one scoped URL was attempted and every attempted scoped URL
+      // was rejected as oversized. The scope includes URLs from the field's
+      // own queries, the shared query, and URLs without recorded origin.
+      // Retained scoped evidence, relevant evidence, or a failed search in
+      // scope keeps the existing reason.
       const oversizeUrls = new Set(
         log.filter((event) => event.kind === "evidence-oversize-rejected").map((event) => event.detail),
       );

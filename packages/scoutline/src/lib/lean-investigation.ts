@@ -3961,6 +3961,8 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         }
         if (!withdrew) break;
       }
+      const onlyOversizedSources = evidence.length === 0 && attemptedUrls.size > 0 &&
+        log.filter(event => event.kind === "evidence-oversize-rejected").length === attemptedUrls.size;
       const rows: Record<string, LeanFieldRow> = {};
       const data: Record<string, string> = {};
       let satisfied = 0;
@@ -4013,7 +4015,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         } else {
           rows[f.id] = {
             status: "unresolved",
-            reason: terminal.reason,
+            reason: terminal.reason === "exhausted" && onlyOversizedSources ? "evidence_oversize" : terminal.reason,
             required: f.req.required,
             evidenceIds: [...f.relevantEvidenceIds],
             judgmentCount: f.judgmentCount,

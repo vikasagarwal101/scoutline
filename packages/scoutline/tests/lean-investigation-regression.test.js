@@ -57,6 +57,25 @@ async function rejectsVerdicts(judge, options = {}) {
   })), [{ trusted: false, reason: "invalid_response", assessments: [] }]);
 }
 
+test("field reason identifies the byte ceiling only when all attempted sources were oversized", async () => {
+  const limit = LEAN_LIMIT_CEILINGS.maxEvidenceBytesPerDoc;
+  const search = async q => q === SHARED ? [hit(GUIDE)]
+    : q === `${question("csv")} contrary evidence refuted` ? [hit(CONTRARY)] : [];
+  const text = (url, size) => (url === GUIDE ? "supports csv" : "refutes csv").padEnd(size, ".");
+  const atLimit = await run({ search, read: async url => text(url, limit) });
+  assert.equal(atLimit.data.csv, "disputed");
+  const overLimit = await run({ search, read: async url => text(url, limit + 1) });
+  unresolved(overLimit);
+  assert.equal(overLimit.usage.judgeCalls, 0);
+  assert.equal(overLimit.evidence.length, 0);
+  assert.equal(overLimit.requirements.csv.reason, "evidence_oversize");
+  const mixed = await run({ search, read: async url => {
+    if (url === CONTRARY) throw new Error("unavailable");
+    return text(url, limit + 1);
+  } });
+  assert.equal(mixed.requirements.csv.reason, "exhausted");
+});
+
 test("search cap cannot waive required counterevidence", async () => {
   const result = await run({ limits: { maxSearchAttempts: 1 } });
   assert.equal(result.usage.searches, 1);

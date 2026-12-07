@@ -859,6 +859,8 @@ Use at most three cells total (entities × dimensions). Each dimension question 
 {"schemaVersion":1,"kind":"extraction","request":{"manifestText":"Version: 2.4.0\nLicense: MIT\n","admission":{"materialClass":"synthetic","claimedUrl":"https://example.org/releases/2.4.0","title":"Release manifest"}}}
 ```
 
+Each row in `parse.fields[]` describes one bound field. A proposed row contains a candidate value even if a sibling abstains. A missing row reports `absent` or `unsupported-value`. An ambiguous row reports `conflicting-values`, `repeated-identical`, or `unsupported-value`.
+
 **Audit**
 
 Run `git rev-parse HEAD` from your local repository root and substitute

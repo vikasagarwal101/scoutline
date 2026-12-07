@@ -6,14 +6,12 @@
 
 - **Oversize evidence diagnosed by field (#559):** An unresolved field reports `evidence_oversize` in place of `exhausted` when it has attempted URLs in scope, every attempted scoped URL was rejected for exceeding the per-document byte ceiling, and the field has neither retained scoped evidence, evidence judged relevant, nor a failed search in scope. Shared queries and URLs with no recorded origin count toward every field. Size and URL details remain available in `coverageNotes`.
 - Report `judge_budget_exhausted` instead of generic exhaustion when an unresolved classification field with retained evidence misses current-context judgment due to `limits.maxJudgeAttempts`, while preserving specific stop reasons (#561).
+- **Whole passages in compact investigation packs (#567):** With `--max-chars`, once the budget ladder leaves one source or none, `scoutline investigate` now keeps whole passages instead of one-character fragments: every whole passage that fits, in rank order, falling back to a lower-ranked source when the top source has none that fits. A whole-passage replacement must retain at least as much quoted text as the trimmed pack. Otherwise, the leading excerpts stay and individual passages are restored where they fit. `--verify` packs, packs that keep two or more sources, and the saved untrimmed pack are unchanged.
+- Add diagnostic `parse.fields[].reason` values (`absent`, `unsupported-value`, `repeated-identical`, `conflicting-values`) for missing and ambiguous release-manifest extractions while preserving valid sibling fields (#563).
 
 ### Documentation
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).
-
-### Fixed
-
-- **Whole passages in compact investigation packs (#567):** With `--max-chars`, once the budget ladder leaves one source or none, `scoutline investigate` now keeps whole passages instead of one-character fragments: every whole passage that fits, in rank order, falling back to a lower-ranked source when the top source has none that fits. A whole-passage replacement must retain at least as much quoted text as the trimmed pack. Otherwise, the leading excerpts stay and individual passages are restored where they fit. `--verify` packs, packs that keep two or more sources, and the saved untrimmed pack are unchanged.
 
 ## [0.26.0] - 2026-12-06
 

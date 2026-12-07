@@ -68,6 +68,8 @@ question, `--requirements*`, `--caller-request*`, and plain-mode controls.
 | `audit` | Literal implementation claims against one pinned commit of an **existing local repository** via bounded local Git object reads only (no fetch, no hooks, no shell, no provider/judge runtime). Reports incomplete coverage if the read deadline is reached. |
 | `resolution` | Conflicting-evidence resolution under declared scope and alternatives (**consent-gated** semantic runtime). The default runtime has no registered resolution extractor, so it can return partial evidence without selecting a value. |
 
+Each row in `parse.fields[]` describes one bound field. A proposed row contains a candidate value even if a sibling abstains. A missing row reports `absent` or `unsupported-value`. An ambiguous row reports `conflicting-values`, `repeated-identical`, or `unsupported-value`.
+
 - **Integrity digests**: verify `resultSha256` over UTF-8 bytes of `JSON.stringify` of the delivered redacted object with its own `resultSha256` field removed (a `comparison` `engine` object carries its own digest computed the same way).
 - **Exit codes & post-run refresh**: `0` complete, `1` honest partial, `2` monitor late-commit rejection, `130` interrupted (`cancelled: true`, `stopReason: "cancelled"` where earned). Completed workflows with provider acquisition can trigger ordinary due quota refresh outside the attempt ledger.
 

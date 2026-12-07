@@ -433,6 +433,8 @@ scoutline history clear                             # clears journal entries onl
 scoutline history clear --all                       # also wipes --save artifacts + masters
 ```
 
+`history recall --as-of <date>` and `history export --since <date>` accept ISO-8601 dates or digit-only epoch milliseconds from `0` through `8640000000000000`. An out-of-range epoch or an invalid calendar day in an ISO-shaped date returns `VALIDATION_ERROR`.
+
 **Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the
 directory is created 0700 and the files inside 0600, never uploaded), and
 query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in

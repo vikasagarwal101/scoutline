@@ -4938,6 +4938,36 @@ async function handleHistoryNote(
   );
 }
 
+const MAX_HISTORY_CUTOFF_MS = 8_640_000_000_000_000;
+
+/**
+ * Parse an ISO-8601 date or epoch-ms cutoff for `history recall --as-of`
+ * and `history export --since`, rejecting missing values, calendar
+ * overflows, and finite numbers outside the ECMAScript Date range
+ * (`±8_640_000_000_000_000` ms) with `VALIDATION_ERROR` before reading
+ * history.
+ */
+function parseHistoryCutoff(
+  raw: string | boolean,
+  flag: string,
+  help: string,
+): number {
+  if (raw === true) {
+    throw new ValidationError(`${flag} requires a value.`, help);
+  }
+  const str = String(raw);
+  const parsed = /^\d+$/.test(str) ? Number(str) : Date.parse(str);
+  if (
+    !Number.isFinite(parsed) ||
+    isCalendarOverflow(str) ||
+    parsed < -MAX_HISTORY_CUTOFF_MS ||
+    parsed > MAX_HISTORY_CUTOFF_MS
+  ) {
+    throw new ValidationError(`Invalid ${flag} value "${str}".`, help);
+  }
+  return parsed;
+}
+
 /**
  * T5 (`history recall`, PRD AC4 / DESIGN D4): lexical recollection over
  * the recorded journal corpus. Pure scoring over `readLog` — the ONLY
@@ -5025,25 +5055,15 @@ async function handleHistoryRecall(
   // --as-of <date>: ISO-8601 or epoch-ms; the INCLUSIVE upper bound on
   // entry timestamps (boundary-pinned: ≤, not <). Invalid dates are
   // VALIDATION_ERROR, never silently "now" — a day that does not exist
-  // included, since `Date.parse` would roll it into the next month.
+  // or a finite epoch outside the JavaScript Date range included.
   let asOf: number | undefined;
   const rawAsOf = flags["as-of"];
   if (rawAsOf !== undefined) {
-    if (rawAsOf === true) {
-      throw new ValidationError(
-        "--as-of requires a value.",
-        "Pass an ISO-8601 date or epoch-ms, e.g. --as-of 2026-09-01T00:00:00Z.",
-      );
-    }
-    const str = String(rawAsOf);
-    const parsed = /^\d+$/.test(str) ? Number(str) : Date.parse(str);
-    if (!Number.isFinite(parsed) || isCalendarOverflow(str)) {
-      throw new ValidationError(
-        `Invalid --as-of value "${str}".`,
-        "Pass an ISO-8601 date or epoch-ms, e.g. --as-of 2026-09-01T00:00:00Z.",
-      );
-    }
-    asOf = parsed;
+    asOf = parseHistoryCutoff(
+      rawAsOf,
+      "--as-of",
+      "Pass an ISO-8601 date or epoch-ms, e.g. --as-of 2026-09-01T00:00:00Z.",
+    );
   }
 
   const dir = resolveArtifactsDir(deps.env);
@@ -5165,29 +5185,11 @@ async function handleHistoryExport(
   let since: number | undefined;
   const rawSince = flags["since"];
   if (rawSince !== undefined) {
-    if (rawSince === true) {
-      throw new ValidationError(
-        "--since requires a value.",
-        "Pass an ISO-8601 date or epoch-ms, e.g. --since 2026-09-01.",
-      );
-    }
-    const str = String(rawSince);
-    const parsed = /^\d+$/.test(str) ? Number(str) : Date.parse(str);
-    // Reject finite-but-out-of-Date-range values too: the renderer's
-    // new Date(since).toISOString() would throw a raw RangeError on
-    // them — the documented contract is VALIDATION_ERROR (review r3).
-    if (
-      !Number.isFinite(parsed) ||
-      isCalendarOverflow(str) ||
-      parsed < -8_640_000_000_000_000 ||
-      parsed > 8_640_000_000_000_000
-    ) {
-      throw new ValidationError(
-        `Invalid --since value "${str}".`,
-        "Pass an ISO-8601 date or epoch-ms, e.g. --since 2026-09-01.",
-      );
-    }
-    since = parsed;
+    since = parseHistoryCutoff(
+      rawSince,
+      "--since",
+      "Pass an ISO-8601 date or epoch-ms, e.g. --since 2026-09-01.",
+    );
   }
 
   // Strict flag set + no positionals — export takes no identity args

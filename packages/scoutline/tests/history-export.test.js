@@ -530,6 +530,7 @@ describe("T6c: help surfaces", () => {
     const exportHelp = h2.stdout.join("");
     assert.ok(exportHelp.includes("History export"), "export help renders its own surface");
     assert.ok(exportHelp.includes("--since"), "export help documents --since");
+    assert.ok(exportHelp.includes("8640000000000000"), "export help documents Date range bound");
   });
 
   it("unknown subcommand error roster names export (dispatcher dispatches it)", async () => {

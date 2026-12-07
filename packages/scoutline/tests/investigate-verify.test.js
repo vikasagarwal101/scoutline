@@ -43,6 +43,7 @@ import { investigate, INVESTIGATE_LADDER } from "../dist/commands/investigate.js
 import { decodeInvestigationPack } from "../dist/capabilities/investigation.js";
 import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
 import { ValidationError } from "../dist/lib/errors.js";
+import { withTempDir } from "./helpers/temp-dir.js";
 
 const URLS = { s1: "https://e/s1", s2: "https://e/s2", s3: "https://e/s3" };
 
@@ -554,6 +555,29 @@ describe("investigate --verify: budget ladder extension", () => {
       assert.ok(Array.isArray(projection.sources));
       assert.equal(projection.question, questionPack.question);
     }
+  });
+
+  it("--max-chars through the command seam leaves the verify pack exactly as the ladder projects it", async (t) => {
+    // The rows above drive applyBudget directly. This one runs the seam where
+    // plain packs gain whole passages: evidence pointers index the original
+    // passages, so a verify pack must stay the ladder's own projection.
+    const { applyBudget, measurePayload, COMPACTION_STAMP_RESERVE } = await import("../dist/lib/output-budget.js");
+    await withTempDir(t, async (dir) => {
+      const { deps } = verifyDeps();
+      deps.env = { SCOUTLINE_ARTIFACTS_DIR: dir };
+      const full = (await investigate(STATEMENT, VOPTIONS, deps, makeContext().context)).data;
+      // A budget that fits the top source whole — where a plain pack swaps.
+      const budget = measurePayload({ ...full, sources: [full.sources[0]] }) + COMPACTION_STAMP_RESERVE;
+      const { compaction, ...compact } = (await investigate(STATEMENT, { ...VOPTIONS, maxChars: budget }, deps, makeContext().context)).data;
+      assert.ok(compaction?.ref);
+      const { projection } = applyBudget(full, budget, INVESTIGATE_LADDER);
+      assert.deepEqual(compact.sources, projection.sources);
+      assert.deepEqual(compact.verify, projection.verify);
+      // Not vacuous: one trimmed passage survives, and a pointer still addresses it.
+      assert.equal(compact.sources.length, 1);
+      assert.ok(compact.sources[0].passages[0].quote.length < full.sources[0].passages[0].quote.length);
+      assert.deepEqual(compact.verify.claims[0].evidence, [{ sourceIndex: 0, passageIndex: 0 }]);
+    });
   });
 });
 

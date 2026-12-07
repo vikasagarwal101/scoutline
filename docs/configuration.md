@@ -115,6 +115,11 @@ valid sibling fields preserve `status: "proposed"`. Missing extraction, other
 partial reasons, and enabled-judge failures keep their existing diagnostics.
 The judge-disabled notice leaves stdout, saved results, and exit statuses unchanged.
 
+An unresolved classification field reports `judge_budget_exhausted` when
+the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+current retained evidence. Specific reasons such as a judge failure,
+deadline, unresolved dependency, or unmet counterevidence round take precedence.
+
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,
 `TYPESAFE_ENDPOINT` and unknown `SCOUTLINE_JUDGE_*` controls are rejected.

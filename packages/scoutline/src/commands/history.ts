@@ -923,8 +923,8 @@ Options:
   <text>                The recall text (required, positional).
   --limit N             Keep the top N ranked results.
   --as-of <date>        Temporal boundary: entries with timestamp
-                        <= date. Accepts ISO-8601 or epoch-ms within
-                        JavaScript Date range (+/-8640000000000000).
+                        <= date. Accepts ISO-8601 or digit-only epoch-ms
+                        from 0 through 8640000000000000.
   --capability <name>   Restrict the corpus to one capability.
 
 An empty or missing journal recalls an empty list (exit 0) with one
@@ -1091,8 +1091,8 @@ renders byte-identical output.
 
 Options:
   --since <date>  Lower bound on entry timestamps (inclusive: >=).
-                  Accepts ISO-8601 or epoch-ms within JavaScript
-                  Date range (+/-8640000000000000).
+                  Accepts ISO-8601 or digit-only epoch-ms
+                  from 0 through 8640000000000000.
 
 Exit codes:
   0  Success (including an empty or missing store — header-only

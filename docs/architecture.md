@@ -928,7 +928,10 @@ seam; entries inherit the store's 0600 discipline.
 
 Consumption stays inside `history`: `recall "<text>"` scores token
 overlap over recorded queries + skeletons (local-only, never network,
-never cache reads; `--as-of`/`--capability`/`--limit`, where `--as-of` validates ISO-8601 or Date-range epoch-ms `±8640000000000000` before reading the log; markers resolve
+never cache reads; `--as-of`/`--capability`/`--limit`; the cutoff is
+validated before reading the log and accepts digit-only epoch
+milliseconds from `0` through `8640000000000000` as well as ISO-8601 dates;
+markers resolve
 to their referenced entry rather than scoring separately), `export`
 renders a cited markdown dossier (repeat markers never become
 sections), `note` is the explicit write, `clear` (the family's only

@@ -103,7 +103,11 @@ Kinds (each maps to one reviewed engine-backed consumer):
                request: { manifestText, admission: { materialClass,
                claimedUrl, title } } — judgment routes ONLY through the
                authorized runtime judge (consent-gated); a request may
-               never carry its own judge.
+               never carry its own judge. When parse.fields[] abstains,
+               missing rows set reason to absent or unsupported-value and
+               ambiguous rows set conflicting-values, repeated-identical,
+               or unsupported-value without proposing a value, while valid
+               sibling fields preserve status "proposed".
   audit        Literal implementation claims against ONE pinned revision
                of an EXISTING local repository (bounded local Git object
                reads; no fetch, no hooks, no shell).

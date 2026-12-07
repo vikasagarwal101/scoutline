@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Skip planned web searches on the retained-manifest `extraction` workflow so zero searches are dispatched or counted (`usage.searches: 0`, physical acquisition `0`) while leaving judge consent behavior unchanged (#562).
+
 ### Documentation
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).

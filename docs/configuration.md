@@ -44,8 +44,11 @@ evidence. Perplexity V1.1 has no serving endpoint in the checked metadata and
 is not included. Chat models, Sonar, moving aliases and other authors are
 unsupported. The judge handles text-based Noul classification and candidate
 judgments. The `investigate --workflow` request kind `extraction` parses the
-retained manifest locally and sends candidate judgments through the authorized
-runtime judge. The shared trial thresholds are not calibrated per model.
+retained manifest locally, dispatches and counts zero searches (leaving
+physical acquisition at `0`), and routes candidate judgments through the
+consent-gated authorized runtime judge (without consent, judgment does not run
+and eligible fields return an honest partial). The shared trial thresholds are
+not calibrated per model.
 
 All these model authors are reached through the OpenRouter route and key;
 selecting a different model changes the underlying model provider. Route consent

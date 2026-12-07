@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Report `judge_budget_exhausted` instead of generic exhaustion when an unresolved classification field with retained evidence misses current-context judgment due to `limits.maxJudgeAttempts`, while preserving specific stop reasons (#561).
+
 ### Documentation
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).

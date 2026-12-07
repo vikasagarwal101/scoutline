@@ -112,6 +112,15 @@ notice. Missing extraction, other partial reasons, and enabled-judge failures
 keep their existing diagnostics. Stdout, saved results, and exit statuses
 stay unchanged.
 
+When an unresolved classification field has retained evidence that missed
+judgment on the current evidence context because `limits.maxJudgeAttempts` was
+reached, its outcome `reason` reports `judge_budget_exhausted` instead of
+generic exhaustion (`exhausted`, `limits_reached`, or `uncertain_evidence`),
+distinguishing judge-cap truncation from actual evidence exhaustion where the
+current evidence was already judged. Specific stop reasons (failures,
+deadlines, unresolved dependencies, or unmet counterevidence rounds) keep their
+own cause.
+
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,
 `TYPESAFE_ENDPOINT` and unknown `SCOUTLINE_JUDGE_*` controls are rejected.

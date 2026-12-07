@@ -725,6 +725,13 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics. Stdout and saved results stay unchanged.
+When an unresolved classification field has retained evidence that was not yet
+judged in the current evidence context because `limits.maxJudgeAttempts` was
+reached, its outcome `reason` reports `judge_budget_exhausted` instead of
+generic exhaustion (`exhausted` / `limits_reached` / `uncertain_evidence`) —
+distinct from actual evidence exhaustion where the current evidence was already
+judged; specific stop reasons (failures, deadlines, unresolved dependencies, or
+unmet counterevidence rounds) are preserved.
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:

@@ -371,13 +371,15 @@ function makeContext() {
   };
 }
 
+/** Five term-bearing sentences: five whole passages for the compact-pack rows. */
+const FIVE_PASSAGES = Array.from({ length: 5 }, (_, i) => `Alpha passage ${i} explains the result in full.`).join("\n\n");
+
 describe("investigate --max-chars — compaction stamp + mirrored save + history-show recovery", () => {
   it("returns a complete passage instead of one-character fragments when it fits", async (t) => {
     await withTempDir(t, async (dir) => {
       const deps = budgetDeps({ artifactsDir: dir });
-      const content = Array.from({ length: 5 }, (_, i) => `Alpha passage ${i} explains the result in full.`).join("\n\n");
       deps.descriptors[1] = makeReaderDescriptor("zai", {
-        "https://e/s1": { content }, "https://e/s2": { content },
+        "https://e/s1": { content: FIVE_PASSAGES }, "https://e/s2": { content: FIVE_PASSAGES },
       });
       for (const sources of [1, 2]) {
         const options = { provider: "tavily", sources };
@@ -391,6 +393,63 @@ describe("investigate --max-chars — compaction stamp + mirrored save + history
         assert.ok(measurePayload(compact) <= budget);
         assert.deepEqual(compact.sources[0].passages, [passage]);
       }
+    });
+  });
+
+  it("keeps every whole passage that fits beside the first", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const deps = budgetDeps({ artifactsDir: dir });
+      deps.descriptors[1] = makeReaderDescriptor("zai", { "https://e/s1": { content: FIVE_PASSAGES } });
+      const options = { provider: "tavily", sources: 1 };
+      const { context } = makeContext();
+      const full = (await investigate("alpha | beta", options, deps, context)).data;
+      const passages = full.sources[0].passages.slice(0, 2);
+      const budget = measurePayload({ ...full, sources: [{ ...full.sources[0], passages }] }) + COMPACTION_STAMP_RESERVE;
+      const compact = (await investigate("alpha | beta", { ...options, maxChars: budget }, deps, context)).data;
+      assert.ok(measurePayload(compact) <= budget);
+      assert.deepEqual(compact.sources[0].passages, passages);
+    });
+  });
+
+  it("keeps a long leading excerpt over a shorter whole passage, restoring what fits beside it", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const content = "alpha " + "x".repeat(255) + ". beta " + "y".repeat(41) + ".";
+      const deps = budgetDeps({ artifactsDir: dir });
+      deps.descriptors[1] = makeReaderDescriptor("zai", { "https://e/s1": { content } });
+      const options = { provider: "tavily", sources: 1 };
+      const { context } = makeContext();
+      const full = (await investigate("alpha | beta", options, deps, context)).data;
+      // One ladder trim pass halves every quote.
+      const trimmed = INVESTIGATE_LADDER[0].apply(full).sources[0].passages;
+      // (1) the ladder's own projection fits; (2) the short passage also fits whole.
+      for (const passages of [trimmed, [trimmed[0], full.sources[0].passages[1]]]) {
+        const budget = measurePayload({ ...full, sources: [{ ...full.sources[0], passages }] }) + COMPACTION_STAMP_RESERVE;
+        const compact = (await investigate("alpha | beta", { ...options, maxChars: budget }, deps, context)).data;
+        assert.ok(measurePayload(compact) <= budget);
+        assert.deepEqual(compact.sources[0].passages, passages);
+        assertRoundTrip(compact, { "https://e/s1": content });
+      }
+    });
+  });
+
+  it("uses a whole passage from a lower-ranked source when none from the top source fits", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const deps = budgetDeps({ artifactsDir: dir });
+      deps.descriptors[1] = makeReaderDescriptor("zai", {
+        "https://e/s1": { content: FIVE_PASSAGES }, "https://e/s2": { content: "beta turbines ship fast." },
+      });
+      const options = { provider: "tavily", sources: 2 };
+      const { context } = makeContext();
+      const full = (await investigate("alpha | beta", options, deps, context)).data;
+      const budget = measurePayload({ ...full, sources: [full.sources[1]] }) + COMPACTION_STAMP_RESERVE;
+      const compact = (await investigate("alpha | beta", { ...options, maxChars: budget }, deps, context)).data;
+      assert.ok(measurePayload(compact) <= budget);
+      assert.deepEqual(compact.sources, [full.sources[1]]);
+      const { log } = await readLog(dir);
+      const report = await buildHistoryShowReport(log, compact.compaction.ref, async (entry) =>
+        fs.readFile(path.join(dir, entry.masterPath), "utf8"),
+      );
+      assert.deepEqual(report.report.result.sources, full.sources, "the master keeps every ranked source");
     });
   });
 

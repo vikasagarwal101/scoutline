@@ -183,6 +183,10 @@ Requirements mode (EXPERIMENTAL — unified-investigation):
   the shared limits.maxJudgeAttempts cap prevents judgment on its current
   retained evidence. Specific stop reasons such as judge failure, deadline,
   unresolved dependency, or unmet counterevidence take precedence.
+  A field that would report exhausted can report evidence_oversize if at
+  least one scoped URL was attempted and every attempted scoped URL exceeded
+  the per-document byte ceiling. Retained scoped evidence, relevant
+  evidence, or a failed search or read in scope keeps the existing reason.
 `;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "question", "scope", "requirements", "evidence", "limits"]);

@@ -41,6 +41,14 @@ question and `--verify`/`--synthesize`/`--context`/`--sources`/`--max-chars`.
 - **Executable supplier subset**: `tavily`, `exa`, `firecrawl`, `linkup`, `spider` (serving both search and reader over an injected transport). Selection keeps standard precedence (`--provider > SCOUTLINE_PROVIDER > routing > quota-ranked > zai` compatibility default, snapshot-sensitive); any resolved supplier outside the subset fails closed without rerouting.
 - **Physical ceiling & quota refresh**: acquisition, judge, and an observing producer share one finite physical-dispatch ceiling (`SCOUTLINE_REQUIREMENTS_MAX_PHYSICAL` may lower it to `1..48`, never raise); an opaque injected producer leaves its count unknown. After returning complete or partial results (even if a trailing `--save` fails), due quota refresh may contact configured quota-capable providers whose snapshot is stale or missing unless `--isolated` is passed ([process isolation](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#process-isolation---isolated)); preflight/error/interrupted runs suppress it.
 - **Redirect boundary**: acquisition refuses redirects on the supplier API hop; remote Readers control content-URL DNS resolution and redirects.
+- **Oversize sources.** An unresolved field can report `evidence_oversize` in place of `exhausted`
+  when at least one scoped URL was attempted and every attempted scoped URL
+  was rejected for exceeding the per-document byte ceiling. Retained scoped
+  evidence, evidence judged relevant, a failed read or search in scope, or no
+  attempted scoped URL keeps the existing reason. Shared queries and URLs with no
+  recorded origin count for every field. Field-specific queries count for
+  their own field. `coverageNotes` lists rejected URLs and sizes. A later
+  caller round can retry a rejected lead and report the new result.
 
 ## Workflow Mode (`investigate --workflow`, EXPERIMENTAL)
 

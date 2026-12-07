@@ -3974,6 +3974,29 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         }
         if (!withdrew) break;
       }
+      // Terminal diagnostic only: acquisition, admission and retention are
+      // unchanged. The generic exhaustion label is replaced for a field when
+      // at least one scoped URL was attempted and every attempted scoped URL
+      // was rejected as oversized. The scope includes URLs from the field's
+      // own queries, the shared query, and URLs without recorded origin.
+      // Retained scoped evidence, relevant evidence, or a failed search in
+      // scope keeps the existing reason.
+      const oversizeUrls = new Set(
+        log.filter((event) => event.kind === "evidence-oversize-rejected").map((event) => event.detail),
+      );
+      const owedToField = (query: string, f: FieldState): boolean =>
+        query === compiled.question || plan.some((p) => p.query === query && p.fieldId === f.id);
+      const scopedToField = (url: string, f: FieldState): boolean => {
+        const origins = originsByUrl.get(url);
+        return origins === undefined || origins.size === 0 || [...origins].some((q) => owedToField(q, f));
+      };
+      const oversizeOnly = (f: FieldState): boolean => {
+        const attempts = [...attemptedUrls].filter((url) => scopedToField(url, f));
+        return attempts.length > 0 && attempts.every((url) => oversizeUrls.has(url)) &&
+          !evidence.some((record) => scopedToField(record.url, f)) &&
+          f.relevantEvidenceIds.length === 0 &&
+          !log.some((event) => event.kind === "search-failed" && owedToField(event.detail, f));
+      };
       const rows: Record<string, LeanFieldRow> = {};
       const data: Record<string, string> = {};
       let satisfied = 0;
@@ -4026,7 +4049,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         } else {
           rows[f.id] = {
             status: "unresolved",
-            reason: terminal.reason,
+            reason: terminal.reason === "exhausted" && oversizeOnly(f) ? "evidence_oversize" : terminal.reason,
             required: f.req.required,
             evidenceIds: [...f.relevantEvidenceIds],
             judgmentCount: f.judgmentCount,

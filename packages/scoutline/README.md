@@ -736,6 +736,15 @@ the shared `limits.maxJudgeAttempts` cap prevents judgment on its
 current retained evidence. Specific reasons such as a judge failure,
 deadline, unresolved dependency, or unmet counterevidence round take precedence.
 
+An unresolved field can report `evidence_oversize` in place of `exhausted`
+when at least one scoped URL was attempted and every attempted scoped URL
+was rejected for exceeding the per-document byte ceiling. Retained scoped
+evidence, evidence judged relevant, a failed read or search in scope, or no
+attempted scoped URL keeps the existing reason.
+Shared queries and URLs with no recorded origin count for every field.
+Field-specific queries count for their own field. `coverageNotes` lists
+rejected URLs and sizes.
+
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:

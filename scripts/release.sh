@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mechanical release driver for scoutline.
 #
-#   scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait]
+#   scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait] [--prepare-only]
 #
 # Encodes the manual flow from RELEASING.md with fail-loud gates at
 # every step that has historically failed silently:
@@ -23,10 +23,13 @@
 #
 # Prerequisites: on main with a clean tree; a `## [Unreleased]` section at
 # the top of CHANGELOG.md (it is always retitled into the release heading;
-# curated notes replace only the release body); gh authenticated; npm
-# authenticated; python3; node via fnm.
+# curated notes replace only the release body); gh authenticated; python3;
+# node via fnm. Manual publication also requires npm authentication.
 # --dry-run runs the local gates and then restores the tree (no commit, no
-# tag, no push, CI lookup, or publish).
+# tag, no push, CI lookup, or publish). --prepare-only pushes and waits for
+# the exact release CI run before handing publication to GitHub Actions.
+# If a CI lookup reaches its 10-run response limit, preparation stops and
+# leaves the pushed tag unpublished because the result may be truncated.
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -35,7 +38,7 @@ PKG="$ROOT/packages/scoutline"
 TODAY="$(date +%F)"
 
 usage() {
-  echo "usage: scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait]" >&2
+  echo "usage: scripts/release.sh <X.Y.Z> [--dry-run] [--notes-file <path>] [--skip-ci-wait] [--prepare-only]" >&2
 }
 
 [ -n "$VERSION" ] || { usage; exit 1; }
@@ -45,6 +48,7 @@ if [ $# -gt 0 ]; then shift; fi
 DRY_RUN=""
 NOTES_SOURCE=""
 SKIP_CI_WAIT=""
+PREPARE_ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run)
@@ -60,6 +64,10 @@ while [ $# -gt 0 ]; do
       NOTES_SOURCE="$2"
       shift
       ;;
+    --prepare-only)
+      [ -z "$PREPARE_ONLY" ] || { echo "--prepare-only may only be given once" >&2; usage; exit 1; }
+      PREPARE_ONLY="--prepare-only"
+      ;;
     --skip-ci-wait)
       [ -z "$SKIP_CI_WAIT" ] || { echo "--skip-ci-wait may only be given once" >&2; usage; exit 1; }
       SKIP_CI_WAIT="--skip-ci-wait"
@@ -72,6 +80,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ -n "$PREPARE_ONLY" ] && [ -n "$DRY_RUN" ]; then
+  echo "--prepare-only cannot be combined with --dry-run." >&2
+  exit 1
+fi
+
+if [ -n "$PREPARE_ONLY" ] && { [ -n "$SKIP_CI_WAIT" ] || [ -n "$NOTES_SOURCE" ]; }; then
+  echo "--prepare-only requires release CI and takes its notes from CHANGELOG.md." >&2
+  exit 1
+fi
 
 step() { echo "== $* =="; }
 
@@ -538,6 +556,12 @@ else
   step "wait for CI on the pushed commit (workflow ci, branch main, event push)"
   wait_for_ci
   trap - INT TERM HUP
+fi
+
+if [ -n "$PREPARE_ONLY" ]; then
+  echo "Prepared scoutline@$VERSION. To publish with npm OIDC:"
+  echo "  gh workflow run publish.yml --ref v$VERSION --repo $CI_REPO"
+  exit 0
 fi
 
 step "github release"

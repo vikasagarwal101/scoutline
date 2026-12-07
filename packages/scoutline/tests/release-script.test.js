@@ -2208,6 +2208,44 @@ describe("CI wait before publishing (#482)", () => {
     }
   });
 
+  it("--prepare-only pushes the tag and verifies CI without publishing", async () => {
+    const fx = await createSyntheticFixture({
+      releaseCommitSha: RELEASE_SHA,
+      ciRuns: [[ciRun({ status: "completed", conclusion: "success" })]],
+    });
+    try {
+      const { res, calls } = await runRelease(fx, ["0.25.0", "--prepare-only"]);
+      assert.equal(res.code, 0, res.stderr);
+      assert.ok(calls.some((call) => call.args.includes("--atomic")));
+      assert.deepEqual(calls.filter(isCiQuery).map((call) => call.args), [CI_QUERY_ARGS]);
+      assert.ok(!calls.some(isRelease) && !calls.some(isPublish));
+      assert.match(res.stdout, /gh workflow run publish.yml --ref v0.25.0/);
+    } finally {
+      await fs.rm(fx.baseDir, { recursive: true, force: true });
+    }
+  });
+
+  for (const [extra, diagnostic] of [
+    [["--dry-run"], /--prepare-only cannot be combined with --dry-run/],
+    [["--prepare-only"], /--prepare-only may only be given once/],
+    [["--skip-ci-wait"], /--prepare-only requires release CI/],
+    [["--notes-file", "release-notes.md"], /takes its notes from CHANGELOG.md/],
+  ]) {
+    it(`rejects --prepare-only with ${extra[0]} before release preconditions`, async () => {
+      const fx = await createSyntheticFixture();
+      try {
+        const before = await readRepoFiles(fx.repoDir);
+        const { res, calls } = await runRelease(fx, ["0.25.0", "--prepare-only", ...extra]);
+        assert.equal(res.code, 1, res.stdout);
+        assert.match(res.stderr, diagnostic);
+        assertNoMutationOrSideEffects(before, await readRepoFiles(fx.repoDir), calls);
+        assert.deepEqual(calls, []);
+      } finally {
+        await fs.rm(fx.baseDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("--skip-ci-wait publishes without reading CI and says so", async () => {
     // The scripted answer would stop the release if the opt-out were ignored.
     const fx = await createSyntheticFixture({ releaseCommitSha: RELEASE_SHA, ciRuns: [[]] });
@@ -2236,7 +2274,7 @@ describe("CI wait before publishing (#482)", () => {
       assert.match(res.stderr, /--skip-ci-wait may only be given once/);
       assert.match(
         res.stderr,
-        /usage: scripts\/release\.sh <X\.Y\.Z> \[--dry-run\] \[--notes-file <path>\] \[--skip-ci-wait\]/,
+        /usage: scripts\/release\.sh <X\.Y\.Z> \[--dry-run\] \[--notes-file <path>\] \[--skip-ci-wait\] \[--prepare-only\]/,
       );
       assertNoMutationOrSideEffects(before, await readRepoFiles(fx.repoDir), await readCalls(fx.logPath));
     } finally {

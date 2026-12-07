@@ -198,7 +198,7 @@ Options:
                       quotes truncate, charRange adjusts — then late
                       sources drop; with one source or none left, whole
                       passages take over as far as the budget allows
-                      without losing quote text (plain packs only);
+                      without reducing total quoted text (plain packs only);
                       question/subQueries/coverage are never cut; the
                       full untrimmed pack is saved to the artifacts
                       store — recover with "scoutline history show").

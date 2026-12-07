@@ -358,9 +358,9 @@ invokes a model:
   longest;
 - `investigate` → passage quotes trim first, late sources drop; once one
   source or none is left, whole passages take over as far as the budget
-  allows without losing quote text (plain packs only — `--verify` keeps
-  the ladder's trimmed passages); question, sub-queries, and coverage
-  are never cut;
+  allows while preserving at least as much quoted text. This applies to
+  plain packs. `--verify` keeps the ladder's trimmed passages. Every pack
+  retains its question, sub-queries, and coverage;
 - `repo search` → excerpts trim, trailing excerpts drop; URLs never cut;
 - `repo read` → file content trims; `originalContentLength` and
   `truncated` always describe the pre-truncation length;

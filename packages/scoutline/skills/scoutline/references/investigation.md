@@ -93,7 +93,7 @@ Configure judge route, model, API key, and consent via
 ### Handling Structured Partials (Exit 1)
 
 - On `investigate --requirements` and `investigate --workflow`, **exit 1 is a valid structured partial on stdout**, not an error crash (preflight and validation failures emit error JSON on stderr instead).
-- Common partial causes: judging disabled (missing `SCOUTLINE_JUDGE_TRANSMIT=1` / `transmitConsent: true`), indeterminate judgment (`support_unknown` inside the `[0.1, 0.9]` trial band or `null` classifications), missing extractor (such as default `resolution`), or incomplete coverage/deadline (`audit`).
+- Common partial causes: judging disabled (missing `SCOUTLINE_JUDGE_TRANSMIT=1` / `transmitConsent: true`), indeterminate judgment (`support_unknown` inside the `[0.1, 0.9]` trial band or `null` classifications), a `--requirements` value field with no extractor configured, no proven `resolution` selection (a competing claim not positively refuted, or a declared `source` unread, unassessed or of unknown relevance), or incomplete coverage/deadline (`audit`).
 - An unresolved classification field reports `judge_budget_exhausted` when
   the shared `limits.maxJudgeAttempts` cap prevents judgment on its
   current retained evidence. Specific reasons such as a judge failure,

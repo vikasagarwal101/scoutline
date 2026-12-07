@@ -948,13 +948,8 @@ describe("init --register non-interactive agent registration (#475)", () => {
     assert.match(configDoc, /scoutline init --register/);
 
     const changelog = await fs.readFile(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
-    // Newest NON-EMPTY section: [Unreleased] pre-release; the new version
-    // heading after a release (its successor [Unreleased] stub is blank).
-    const newest = changelog
-      .split(/^## \[/m)
-      .slice(1)
-      .find((section) => section.slice(section.indexOf("\n") + 1).trim().length > 0) ?? "";
-    assert.match(newest, /--register/);
-    assert.match(newest, /#475/);
+    const released = changelog.split(/^## \[/m).find(section => section.startsWith("0.26.0]")) ?? "";
+    assert.match(released, /--register/);
+    assert.match(released, /#475/);
   });
 });

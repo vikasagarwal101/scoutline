@@ -22,10 +22,9 @@
  * later mutation of the caller's input object cannot reach the record,
  * the read seam, or the parse report.
  *
- * CLOSED DOCUMENT SET — no fake acquisition. This slice configures NO
- * external search: the search dependency refuses loudly and the engine
- * records search-failed events (a failed search is never coverage, and
- * nothing is faked as a successful one). Contrary coverage for the
+ * CLOSED DOCUMENT SET — the engine skips planned searches because the
+ * manifest is already retained. No search attempts or failures are
+ * recorded. Contrary coverage for the
  * slice's fields closes through the engine's closed-evidence capability
  * (deps.closedEvidence, a private adapter capability declared HERE —
  * never a client-assertable contract key): the retained manifest record

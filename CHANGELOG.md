@@ -6,6 +6,10 @@
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).
 
+### Fixed
+
+- **Oversize evidence named at field level (#559):** An unresolved field row of the shared investigation engine (requirements mode and the consumers that pass its rows through) now reports `evidence_oversize` instead of the generic `exhausted` when every source scoped to that field was rejected over the 16,384-byte per-document ceiling. The label is derived per field from the query that surfaced each source — the shared question counts for every field and a field's own queries for that field alone — so a field with no hits keeps `exhausted`, while retained, supplied or relevant evidence, a failed read, or a failed search the field was owed keeps the field's existing reason. The ceiling, acquisition scheduling, admission and retention are unchanged, and `coverageNotes` still names each rejected source and its size.
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

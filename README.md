@@ -308,6 +308,9 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics, and stdout keeps its existing format and data.
+An unresolved field whose every scoped source was rejected over the
+16,384-byte per-document ceiling reports `evidence_oversize` instead of the
+generic `exhausted`; scope follows the query that surfaced each source.
 
 Caller URL acquisition screens local hostname forms and non-public IP literals
 before the reader callback; remote Reader Providers retain control of DNS and

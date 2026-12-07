@@ -179,6 +179,8 @@ Requirements mode (EXPERIMENTAL — unified-investigation):
   one stderr notice per run when effective judge transmission is off
   and an eligible semantic field remains unresolved for lack of a judge.
   Other partial reasons keep their diagnostics. Stdout stays unchanged.
+  An unresolved field whose every scoped source was rejected over the
+  16,384-byte per-document ceiling reports reason 'evidence_oversize'.
 `;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "question", "scope", "requirements", "evidence", "limits"]);

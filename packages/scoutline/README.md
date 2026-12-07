@@ -725,6 +725,15 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics. Stdout and saved results stay unchanged.
+An unresolved field whose every scoped source was rejected over the
+16,384-byte per-document ceiling reports `evidence_oversize` instead of
+the generic `exhausted`. Scope follows the query that surfaced each
+source — the shared question counts for every field and a field's own
+queries for that field alone — so a field with no hits keeps `exhausted`,
+while retained, supplied or relevant evidence, a failed read, or a failed
+search the field was owed keeps the field's existing reason. The ceiling
+is unchanged; `coverageNotes` still names each rejected source and its
+size.
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:

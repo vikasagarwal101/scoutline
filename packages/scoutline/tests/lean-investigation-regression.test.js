@@ -22,20 +22,20 @@ const assess = async ({ fieldId, documents }) => ({
   }),
 });
 
-function run({ ids = ["csv"], limits = {}, search, read, judge = assess } = {}) {
+function run({ ids = ["csv"], limits = {}, search, read, judge = assess, seed, dependsOn = {} } = {}) {
   return runLeanInvestigation({
     schemaVersion: 1, question: SHARED,
     scope: { entity: "ExampleApp", release: "2.4.0" },
     requirements: Object.fromEntries(ids.map((id) => [id, {
       question: question(id), schema: { enum: ["supported", "refuted", "disputed"] },
-      required: true,
+      required: true, ...(dependsOn[id] ? { dependsOn: dependsOn[id] } : {}),
     }])),
     evidence: { criteria: ["Check relevant contrary evidence before accepting a result."] },
     limits,
   }, {
     search: search ?? (async (query) => query === SHARED ? [hit(GUIDE)] : []),
     read: read ?? (async () => "ExampleApp 2.4.0 supports csv; supports offline."),
-    judge, now: () => 0,
+    judge, now: () => 0, seed,
   });
 }
 
@@ -74,6 +74,79 @@ test("field reason identifies the byte ceiling only when all attempted sources w
     return text(url, limit + 1);
   } });
   assert.equal(mixed.requirements.csv.reason, "exhausted");
+});
+
+const OVERSIZED = "x".repeat(LEAN_LIMIT_CEILINGS.maxEvidenceBytesPerDoc + 1);
+const OWN = "https://fixture.invalid/own";
+const contraryTo = (id) => `${question(id)} contrary evidence refuted`;
+
+test("oversize reason is limited to the field whose sources were oversized", async () => {
+  // csv: its contrary source is oversized. json: no search returns anything.
+  const result = await run({ ids: ["csv", "json"], read: async () => OVERSIZED,
+    search: async (q) => q === contraryTo("csv") ? [hit(CONTRARY)] : [] });
+  assert.equal(result.requirements.csv.reason, "evidence_oversize");
+  assert.equal(result.requirements.json.reason, "exhausted");
+});
+
+test("another field's retained evidence does not hide a field's oversize sources", async () => {
+  const result = await run({ ids: ["csv", "json"], search: async (q) =>
+    q === question("csv") ? [hit(GUIDE)] : q === question("json") ? [hit(OWN)] : [],
+    read: async (url) => url === GUIDE ? "ExampleApp 2.4.0 supports csv; supports offline." : OVERSIZED });
+  assert.equal(result.data.csv, "supported");
+  assert.equal(result.requirements.json.reason, "evidence_oversize");
+});
+
+test("a failed search owed to the field keeps the generic reason beside oversize sources", async () => {
+  for (const failed of [question("csv"), SHARED]) {
+    const result = await run({ read: async () => OVERSIZED, search: async (q) => {
+      if (q === failed) throw new Error("fixture search failure");
+      return q === contraryTo("csv") ? [hit(CONTRARY)] : [];
+    } });
+    assert.equal(result.requirements.csv.reason, "exhausted", failed);
+  }
+});
+
+test("an unrelated field's failed search does not hide the oversize reason", async () => {
+  const result = await run({ ids: ["csv", "json"], read: async () => OVERSIZED, search: async (q) => {
+    if (q === question("json")) throw new Error("fixture search failure");
+    return q === contraryTo("csv") ? [hit(CONTRARY)] : [];
+  } });
+  assert.equal(result.requirements.csv.reason, "evidence_oversize");
+  assert.equal(result.requirements.json.reason, "exhausted");
+});
+
+test("a typed reason is kept beside the field's own oversize sources", async () => {
+  // json depends on csv; each field's contrary source is oversized.
+  const result = await run({ ids: ["csv", "json"], dependsOn: { json: ["csv"] },
+    read: async () => OVERSIZED, search: async (q) =>
+      q === contraryTo("csv") || q === contraryTo("json") ? [hit(CONTRARY)] : [] });
+  assert.equal(result.requirements.csv.reason, "evidence_oversize");
+  assert.equal(result.requirements.json.reason, "prerequisite_unresolved:csv");
+});
+
+test("evidence judged relevant to the field keeps the generic reason beside oversize sources", async () => {
+  // GUIDE arrives through csv's query and is relevant to json too; json's own source is oversized.
+  const result = await run({ ids: ["csv", "json"], search: async (q) =>
+    q === question("csv") ? [hit(GUIDE)] : q === question("json") ? [hit(OWN)] : [],
+    read: async (url) => url === OWN ? OVERSIZED : "ExampleApp 2.4.0 is silent on csv and json.",
+    judge: async ({ documents }) => ({ documents: documents.map((d) =>
+      ({ evidenceId: d.evidenceId, relevant: true, supportsClaim: false, refutesClaim: false })) }) });
+  assert.equal(result.requirements.json.reason, "exhausted");
+});
+
+test("seeded evidence scoped to the field keeps the generic reason", async () => {
+  const content = "ExampleApp 2.4.0 is silent on csv.";
+  const result = await run({ seed: { evidence: [{ evidenceId: "e1", url: GUIDE, title: GUIDE, content,
+      byteLength: Buffer.byteLength(content), origins: [SHARED] }] },
+    search: async (q) => q === contraryTo("csv") ? [hit(CONTRARY)] : [],
+    read: async () => OVERSIZED });
+  assert.equal(result.requirements.csv.reason, "exhausted");
+});
+
+test("an unscoped seeded lead rejected as oversized labels the field", async () => {
+  const result = await run({ seed: { leads: [{ url: GUIDE, title: GUIDE }] },
+    search: async () => [], read: async () => OVERSIZED });
+  assert.equal(result.requirements.csv.reason, "evidence_oversize");
 });
 
 test("search cap cannot waive required counterevidence", async () => {

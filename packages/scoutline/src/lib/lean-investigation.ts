@@ -3961,8 +3961,29 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         }
         if (!withdrew) break;
       }
-      const onlyOversizedSources = evidence.length === 0 && attemptedUrls.size > 0 &&
-        log.filter(event => event.kind === "evidence-oversize-rejected").length === attemptedUrls.size;
+      // Terminal diagnostic only: acquisition, admission and retention are
+      // unchanged. The generic exhaustion label is replaced for a field when
+      // every source scoped to that field was rejected as oversized. Scope is
+      // the engine's own provenance: a URL surfaced by one of the field's
+      // queries, by the shared question (owed to every field), or seeded with
+      // no lineage (run-scoped work). Evidence judged relevant to the field or
+      // a failed search the field was owed keeps the more honest existing reason.
+      const oversizeUrls = new Set(
+        log.filter((event) => event.kind === "evidence-oversize-rejected").map((event) => event.detail),
+      );
+      const owedToField = (query: string, f: FieldState): boolean =>
+        query === compiled.question || plan.some((p) => p.query === query && p.fieldId === f.id);
+      const scopedToField = (url: string, f: FieldState): boolean => {
+        const origins = originsByUrl.get(url);
+        return origins === undefined || origins.size === 0 || [...origins].some((q) => owedToField(q, f));
+      };
+      const oversizeOnly = (f: FieldState): boolean => {
+        const sources = [...new Set([...attemptedUrls, ...evidence.map((record) => record.url)])]
+          .filter((url) => scopedToField(url, f));
+        return sources.length > 0 && sources.every((url) => oversizeUrls.has(url)) &&
+          f.relevantEvidenceIds.length === 0 &&
+          !log.some((event) => event.kind === "search-failed" && owedToField(event.detail, f));
+      };
       const rows: Record<string, LeanFieldRow> = {};
       const data: Record<string, string> = {};
       let satisfied = 0;
@@ -4015,7 +4036,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         } else {
           rows[f.id] = {
             status: "unresolved",
-            reason: terminal.reason === "exhausted" && onlyOversizedSources ? "evidence_oversize" : terminal.reason,
+            reason: terminal.reason === "exhausted" && oversizeOnly(f) ? "evidence_oversize" : terminal.reason,
             required: f.req.required,
             evidenceIds: [...f.relevantEvidenceIds],
             judgmentCount: f.judgmentCount,

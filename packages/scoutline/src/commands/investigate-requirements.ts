@@ -179,13 +179,10 @@ Requirements mode (EXPERIMENTAL — unified-investigation):
   one stderr notice per run when effective judge transmission is off
   and an eligible semantic field remains unresolved for lack of a judge.
   Other partial reasons keep their diagnostics. Stdout stays unchanged.
-  When an unresolved classification field has retained evidence that
-  missed judgment on the current evidence context because
-  limits.maxJudgeAttempts was reached, its outcome reason reports
-  judge_budget_exhausted rather than generic exhaustion (distinct from
-  exhausted when the current evidence was already judged). Specific stop
-  reasons (failures, deadlines, unresolved dependencies, or unmet
-  counterevidence rounds) keep their own cause.
+  An unresolved classification field reports judge_budget_exhausted when
+  the shared limits.maxJudgeAttempts cap prevents judgment on its current
+  retained evidence. Specific stop reasons such as judge failure, deadline,
+  unresolved dependency, or unmet counterevidence take precedence.
 `;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "question", "scope", "requirements", "evidence", "limits"]);

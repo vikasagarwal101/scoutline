@@ -198,6 +198,20 @@ test('contradictory evidence disputes a claim and cites each side by role', asyn
   assert.deepEqual(resolution.gaps, [{ requirement: 'selection', reason: 'no alternative is supported by accepted evidence' }]);
 });
 
+test('a disputed competitor blocks selection when every source is covered', async () => {
+  // Exactly one claim is supported and nothing is unread or unassessed, so
+  // only the requirement that every other claim be positively refuted
+  // withholds the selection.
+  const w = world({ sides: { [OLYMPIC]: { rounded: 'supports' } }, searchResults: [{ url: FEDERATION }, { url: OLYMPIC }] });
+  const { resolution } = await resolveConflict(request(marathon, {
+    alternatives: [withSource(marathon.winner, FEDERATION), marathon.loser, { id: 'miles', claim: 'The standard distance is exactly 26.2 miles.' }],
+  }), w.deps);
+  assert.deepEqual(resolution.alternatives.map((a) => [a.verdict, a.sourceAssessment ?? null]), [['supported', 'assessed'], ['disputed', null], ['refuted', null]]);
+  assert.equal(resolution.status, 'disputed');
+  assert.equal(resolution.selectedId, undefined);
+  assert.deepEqual(resolution.gaps, [{ requirement: 'selection', reason: 'rounded is disputed, not refuted' }]);
+});
+
 test('two supported claims are both reported and leave the selection absent', async () => {
   const w = world({ sides: { [FEDERATION]: { standard: 'supports' }, [OLYMPIC]: { rounded: 'supports' } }, searchResults: [{ url: FEDERATION }, { url: OLYMPIC }] });
   const { resolution } = await resolveConflict(request(marathon), w.deps);

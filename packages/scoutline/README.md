@@ -891,8 +891,10 @@ supported, every other claim is positively refuted, and each declared
 source was read and assessed; anything else is an honest partial (exit 1)
 that keeps every claim and gap visible. `evidence.criteria` holds the rules
 applied to every claim's judgment, and `limits` may only lower the engine's
-ceilings (at most 3 fields, 7 searches, 6 unique reads and one shared judge
-budget per run). The `question`, each `id`, `claim` and source `title` are
+ceilings: it accepts `readBatchSize`, `maxUniqueReads`, `maxSearchAttempts`,
+`maxJudgeAttempts` and `deadlineMs`. One run admits at most 3 fields (one per
+claim), 7 searches, 6 unique reads and one shared judge budget. The
+`question`, each `id`, `claim` and source `title` are
 non-empty text of at most 512 UTF-8 bytes. Each alternative is reported with
 its verdict and the evidence IDs that support or refute it; `gaps` name the
 blocked `claim:<id>`, a declared `source:<id>` that is unread, unassessed or

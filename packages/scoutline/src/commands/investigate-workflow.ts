@@ -72,6 +72,14 @@ import { resolveConflict } from "../lib/resolve-conflict.js";
 export const WORKFLOW_KINDS = ["comparison", "monitor", "extraction", "audit", "resolution"] as const;
 export type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
 
+/** The only domain the resolution kind supports: competing claims about a
+ *  software-release license. The public workflow requires the caller to name
+ *  it, so a request about anything else is refused before any runtime work. */
+const RESOLUTION_DOMAIN = "software-release-license";
+
+/** Compatibility and migration guidance carried by the domain rejection. */
+const RESOLUTION_DOMAIN_HELP = `The resolution kind reconciles competing claims about a software-release license only: it asks which license applies to the declared entity and release, and it is not a general-purpose conflict resolver. Add "domain": ${JSON.stringify(RESOLUTION_DOMAIN)} to the request when the alternatives are license claims for one release; a request about anything else is not supported here. Earlier releases accepted a request without a domain and ran the license search anyway. Nothing was searched, read or judged.`;
+
 export const INVESTIGATE_WORKFLOW_HELP = `
 Investigate Workflow Mode - v3 consumer integration (EXPERIMENTAL)
 
@@ -116,9 +124,14 @@ Kinds (each maps to one reviewed engine-backed consumer):
                request: { repository, revision, localRepositoryPath,
                claims: [{ id, text, proofClass, criteria?, checks: [{ path,
                allOf: [...] }] }] }
-  resolution   Conflicting-evidence resolution under the caller's
-               declared scope and alternatives.
-               request: { schemaVersion, scope, alternatives, limits? }
+  resolution   Conflicting-evidence resolution of a software-release
+               license under the caller's declared scope and alternatives.
+               This kind is license-specific and is not a general conflict
+               resolver: it asks which license applies to the declared
+               entity and release. request.domain must say so explicitly; a
+               missing or unsupported domain is rejected before any search,
+               read or judge work.
+               request: { schemaVersion, domain, scope, alternatives, limits? }
 
 Output: one JSON document per kind (kind-tagged, schemaVersion 1).
 resultSha256 hashes the UTF-8 bytes of JSON.stringify of the delivered
@@ -150,6 +163,18 @@ For semantic judging with the default OpenRouter route, configure its key
 (OPENROUTER_API_KEY) and opt in to sending public evidence
 (SCOUTLINE_JUDGE_TRANSMIT=1). Exit 1 can mean a partial
 result on stdout or a preflight error on stderr; check both separately.
+
+Resolution example (save as resolve.json):
+  {"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":1,"domain":"software-release-license","scope":{"entity":"ExampleApp","release":"2.4.0"},"alternatives":[{"id":"notice","value":"GPL-3.0","source":{"url":"https://example.org/releases/notice"},"scope":{"entity":"ExampleApp","release":"2.4.0"}},{"id":"correction","value":"MIT","correctionOf":"notice","source":{"url":"https://example.org/releases/correction"},"scope":{"entity":"ExampleApp","release":"2.4.0"}}]}}
+
+  scoutline investigate --provider tavily --workflow resolve.json
+
+  The alternatives are competing license claims for one release, which
+  request.domain declares. Provider and judge setup are the same as for
+  the comparison example. A value is selected only when every material
+  alternative is accounted for; the default runtime has no license
+  extractor, so this example returns an honest partial (exit 1) that
+  reports the gap instead of a winner.
 
 Examples:
   scoutline investigate --workflow workflow.json
@@ -720,7 +745,19 @@ export async function handleInvestigateWorkflow(
       );
     }
 
-    requireWorkflowKeys(request, ["schemaVersion", "scope", "alternatives", "limits"]);
+    requireWorkflowKeys(request, ["schemaVersion", "domain", "scope", "alternatives", "limits"]);
+    // The license-only scope is part of the public contract (#568): a generic
+    // alternatives request must not be run as a license investigation. The
+    // discriminator is public-only, so it is stripped before the lane callable.
+    const { domain, ...resolutionInput } = request;
+    if (domain !== RESOLUTION_DOMAIN) {
+      throw new ValidationError(
+        domain === undefined
+          ? `workflow resolution request.domain is required and must be ${JSON.stringify(RESOLUTION_DOMAIN)}.`
+          : `workflow resolution request.domain must be ${JSON.stringify(RESOLUTION_DOMAIN)} (the only supported domain).`,
+        RESOLUTION_DOMAIN_HELP,
+      );
+    }
     if (isPlainObject(request.scope)) requireWorkflowKeys(request.scope, ["entity", "release"]);
     const alternativeIds: string[] = [];
     if (Array.isArray(request.alternatives)) {
@@ -745,7 +782,7 @@ export async function handleInvestigateWorkflow(
     try {
       // The factory runs after input and contract admission (shared
       // production-basis gate).
-      outcome = await resolveConflict(request, async () => {
+      outcome = await resolveConflict(resolutionInput, async () => {
         requireProductionSearchSetup(deps, host);
         composed = await composeLeanRuntime(deps, host, owned);
         owned.settle();

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: the resolution workflow requires an explicit license domain (#568):** `investigate --workflow` kind `resolution` now rejects requests without `"domain": "software-release-license"`, the only request shape earlier releases accepted. The kind reconciles competing claims about a software-release license only, but its help presented it as general conflicting-evidence resolution, so any alternatives request was run as a license investigation. In the run reported in #568, a request comparing the marathon distance (`42.195 km` against `42 km`) was searched as "Assess the license conflict for marathon standard." and spent 5 searches, 9 read attempts and 2 judge calls on software and game sources before reporting `license: no_extractor`. The request must now carry `"domain": "software-release-license"`. A missing or unsupported domain is rejected with `VALIDATION_ERROR` (exit 1) and a help message that names the field to add; the rejection precedes runtime composition, so nothing is searched, read or judged. An explicitly licensed request reaches the unchanged workflow with the same acceptance rules, honest partials, transport and cancellation, and the programmatic `resolveConflict` callable keeps its input contract (the workflow strips the public-only field at the CLI boundary). `investigate --workflow --help` and the package README now state the license-only scope and carry a runnable example, and the shipped skill reference states the requirement. Callers that saved the previous request shape must add the `domain` field.
+
 ### Fixed
 
 - **Oversize evidence diagnosed by field (#559):** An unresolved field reports `evidence_oversize` in place of `exhausted` when it has attempted URLs in scope, every attempted scoped URL was rejected for exceeding the per-document byte ceiling, and the field has neither retained scoped evidence, evidence judged relevant, nor a failed search in scope. Shared queries and URLs with no recorded origin count toward every field. Size and URL details remain available in `coverageNotes`.

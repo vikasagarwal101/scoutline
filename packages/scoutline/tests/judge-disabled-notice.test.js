@@ -162,7 +162,7 @@ test("workflow comparison, monitor, extraction and resolution report only disabl
     comparison: { schemaVersion: 1, question, entities: ["2.4.0"], dimensions: { csv: { question: "Does {entity} support CSV export?" } } },
     monitor: { monitorId: "csv", stateRoot: root, definition: contract },
     extraction: manifest,
-    resolution: { schemaVersion: 1, scope, alternatives: [
+    resolution: { schemaVersion: 1, domain: "software-release-license", scope, alternatives: [
       { id: "original", value: "GPL", scope, source: { url: source } },
       { id: "correction", value: "MIT", scope, source: { url: "https://example.test/correction" }, correctionOf: "original" },
     ] },

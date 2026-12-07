@@ -810,10 +810,14 @@ and one-basis redaction as requirements mode:
   of an EXISTING local repository; evidence comes from bounded local
   Git object reads only (no fetch, no hooks, no shell); symlinks and
   submodules are refused as files.
-- `resolution` — conflicting-evidence resolution under the caller's
-  declared scope and alternatives. A value requires proof covering every
-  material alternative. The default runtime has no resolution extractor,
-  so it can return partial evidence without a selected value.
+- `resolution` — conflicting-evidence resolution of a software-release
+  license under the caller's declared scope and alternatives. This kind is
+  license-specific and is not a general conflict resolver: the request must
+  set `"domain": "software-release-license"`, and a missing or unsupported
+  domain is rejected with `VALIDATION_ERROR` before any search, read or
+  judge work. A value requires proof covering every material alternative.
+  The default runtime has no resolution extractor, so it can return partial
+  evidence without a selected value.
 
 Every kind returns a kind-tagged JSON document. Verify `resultSha256`
 by parsing the delivered object, removing its top-level `resultSha256`,
@@ -877,8 +881,13 @@ commit. To run it verbatim, that commit must be present in the local checkout.
 
 **Resolution**
 
+The request names the supported domain: the alternatives are competing
+license claims for one release. A request without `domain` — the shape
+earlier releases accepted, which ran a license search on any question — is
+rejected with a `VALIDATION_ERROR` whose help names the field to add.
+
 ```json
-{"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":1,"scope":{"entity":"ExampleApp","release":"2.4.0"},"alternatives":[{"id":"notice","value":"GPL-3.0","source":{"url":"https://example.org/releases/notice"},"scope":{"entity":"ExampleApp","release":"2.4.0"}},{"id":"correction","value":"MIT","correctionOf":"notice","source":{"url":"https://example.org/releases/correction"},"scope":{"entity":"ExampleApp","release":"2.4.0"}}]}}
+{"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":1,"domain":"software-release-license","scope":{"entity":"ExampleApp","release":"2.4.0"},"alternatives":[{"id":"notice","value":"GPL-3.0","source":{"url":"https://example.org/releases/notice"},"scope":{"entity":"ExampleApp","release":"2.4.0"}},{"id":"correction","value":"MIT","correctionOf":"notice","source":{"url":"https://example.org/releases/correction"},"scope":{"entity":"ExampleApp","release":"2.4.0"}}]}}
 ```
 
 #### Caller-assisted Investigation (EXPERIMENTAL)

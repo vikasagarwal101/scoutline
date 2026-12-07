@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Out-of-range epoch milliseconds in `history recall --as-of` (#556):** `scoutline history recall --as-of` now exits 1 with `VALIDATION_ERROR` before reading history when given a finite numeric epoch-ms outside the JavaScript Date range (`±8640000000000000`), matching `history export --since`. Valid ISO-8601 dates, valid epoch-ms values including the inclusive upper boundary `8640000000000000`, existing calendar-spelling acceptance, and exit/output contracts are unchanged.
+
 ### Documentation
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).

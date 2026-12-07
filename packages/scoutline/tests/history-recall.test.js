@@ -41,6 +41,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../dist/index.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
+import { runProcess } from "./helpers/run-process.js";
 import {
   appendJournalEntry,
 } from "../dist/lib/journal.js";
@@ -680,6 +681,7 @@ describe("T5: envelope shape + validation (family conventions)", () => {
       assert.strictEqual(s3, 0);
       const recallHelp = h3.stdout.join("");
       assert.ok(recallHelp.includes("--as-of"));
+      assert.ok(recallHelp.includes("8640000000000000"));
       assert.ok(recallHelp.includes("--capability"));
       assert.ok(recallHelp.includes("--limit"));
       assert.ok(!existsSync(join(artifactsDir, "index.json")), "help writes nothing");
@@ -789,6 +791,86 @@ describe("review batch 3: orientation gate vs corrupt-log notice (issue 10)", ()
       const joined = stderr.join("\n");
       assert.ok(joined.includes("journal is empty"), `orientation fires: ${joined}`);
       assert.ok(!joined.includes("corrupt"), "no corruption diagnostic on a clean store");
+    } finally {
+      rmSync(artifactsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("#556: --as-of Date-range boundary (max accepted, max+1 rejected pre-read)", () => {
+  it("finite-but-out-of-Date-range --as-of rejects with VALIDATION_ERROR before reading history", async () => {
+    const artifactsDir = makeTempDir("scoutline-recall-range-preread-");
+    try {
+      // Seed a corrupt index.json: if readLog ran, stderr would carry a
+      // "corrupt (invalid JSON)" diagnostic notice.
+      writeFileSync(join(artifactsDir, "index.json"), "{ not json");
+      for (const raw of ["8640000000000001", "99999999999999999", "1e309", "9".repeat(400)]) {
+        const { adapter, stderr, stdout } = makeAdapter();
+        const status = await main(
+          ["history", "recall", "q", "--as-of", raw],
+          recallDeps(adapter, { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir }, now: fixedNow }),
+        );
+        assert.strictEqual(status, 1, `raw=${raw}`);
+        const envelope = JSON.parse(stderr.find((l) => l.trim().startsWith("{")) ?? "{}");
+        assert.strictEqual(envelope.error?.code ?? envelope.code, "VALIDATION_ERROR", `raw=${raw}`);
+        assert.strictEqual(stdout.length, 0, "no stdout on validation error");
+        assert.ok(!stderr.join("\n").includes("corrupt"), `history must not be read before rejecting raw=${raw}`);
+      }
+      // Exact Date ceiling 8640000000000000 is accepted and reaches readLog.
+      const { adapter, stdout, stderr } = makeAdapter();
+      const status = await main(
+        ["history", "recall", "q", "--as-of", "8640000000000000"],
+        recallDeps(adapter, { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir }, now: fixedNow }),
+      );
+      assert.strictEqual(status, 0);
+      assert.strictEqual(parseEnvelope(stdout).total, 0);
+      assert.ok(stderr.join("\n").includes("corrupt (invalid JSON)"), "accepted boundary reaches readLog");
+    } finally {
+      rmSync(artifactsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("compiled CLI: synthetic note accepts 8640000000000000 and rejects 8640000000000001 pre-read", async () => {
+    const artifactsDir = makeTempDir("scoutline-recall-cli-range-");
+    try {
+      const seeded = await runProcess(
+        ["history", "note", "--capability", "search", "synthetic epoch note"],
+        { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir } },
+      );
+      assert.strictEqual(seeded.code, 0, seeded.stderr);
+
+      for (const argv of [
+        ["history", "recall", "synthetic", "--as-of", "8640000000000000"],
+        ["history", "recall", "synthetic", "--as-of=8640000000000000"],
+      ]) {
+        const res = await runProcess(argv, { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir } });
+        assert.strictEqual(res.code, 0, res.stderr);
+        const envelope = JSON.parse(res.stdout);
+        assert.strictEqual(envelope.total, 1);
+        assert.strictEqual(envelope.results[0].query, "synthetic epoch note");
+      }
+
+      for (const argv of [
+        ["history", "recall", "synthetic", "--as-of", "8640000000000001"],
+        ["history", "recall", "synthetic", "--as-of=8640000000000001"],
+      ]) {
+        const res = await runProcess(argv, { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir } });
+        assert.strictEqual(res.code, 1, `expected exit 1 for ${JSON.stringify(argv)}, got stdout=${res.stdout}`);
+        assert.strictEqual(res.stdout, "", "stdout must be empty on validation error");
+        const envelope = JSON.parse(res.stderr);
+        assert.strictEqual(envelope.code, "VALIDATION_ERROR");
+      }
+
+      // Corrupt store confirms compiled CLI rejects max+1 before reading history.
+      writeFileSync(join(artifactsDir, "index.json"), "{ not json");
+      const preRead = await runProcess(
+        ["history", "recall", "synthetic", "--as-of", "8640000000000001"],
+        { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir } },
+      );
+      assert.strictEqual(preRead.code, 1);
+      assert.strictEqual(preRead.stdout, "");
+      assert.ok(!preRead.stderr.includes("corrupt"), "compiled CLI must reject before reading history");
+      assert.strictEqual(JSON.parse(preRead.stderr).code, "VALIDATION_ERROR");
     } finally {
       rmSync(artifactsDir, { recursive: true, force: true });
     }

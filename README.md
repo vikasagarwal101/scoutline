@@ -473,7 +473,7 @@ scoutline history clear                             # clears journal entries onl
 scoutline history clear --all                       # also wipes --save artifacts + masters
 ```
 
-`history note` also accepts repeatable evidence pairs (`--url <url> [--title <title>]`) and `--tags a,b` to attach provenance and tags to the explicit entry.
+`history note` also accepts repeatable evidence pairs (`--url <url> [--title <title>]`) and `--tags a,b` to attach provenance and tags to the explicit entry. `history recall --as-of <date>` and `history export --since <date>` accept ISO-8601 dates or epoch-ms within the JavaScript Date range (`±8640000000000000`), rejecting invalid calendar days and out-of-range epochs with `VALIDATION_ERROR`.
 
 **Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science`/`investigate` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as web search.
 

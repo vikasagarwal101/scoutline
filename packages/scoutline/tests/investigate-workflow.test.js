@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 
 import { main } from "../dist/index.js";
+import { expandComparison } from "../dist/commands/investigate-comparison.js";
 import { createTavilyDescriptor } from "../dist/providers/tavily/adapter.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 
@@ -179,6 +180,14 @@ test("investigate --workflow --help renders the workflow help cold (no config, i
   });
   assert.equal(code, 0, stderr.join(""));
   const help = stdout.join("");
+  assert.match(help, /at most 3 cells/);
+  const example = JSON.parse(help.match(/^\s*(\{"schemaVersion":1,"kind":"comparison".*\})$/m)?.[1]);
+  assert.equal(Object.keys(expandComparison(example.request, []).cells).length, 2);
+  const atLimit = { ...example.request, entities: [...example.request.entities, "Venus"] };
+  assert.equal(Object.keys(expandComparison(atLimit, []).cells).length, 3);
+  assert.throws(() => expandComparison({ ...example.request, dimensions: {
+    ...example.request.dimensions, other: { question: "Is {entity} small?" },
+  } }, []), /4 cells/);
   assert.match(help, /Workflow Mode/);
   for (const kind of ["comparison", "monitor", "extraction", "audit", "resolution"]) {
     assert.match(help, new RegExp(`\\b${kind}\\b`));

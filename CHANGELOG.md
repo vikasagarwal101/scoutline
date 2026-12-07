@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- Document the three-cell comparison limit and include a runnable example in workflow help (#564).
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

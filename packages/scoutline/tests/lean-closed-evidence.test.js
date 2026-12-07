@@ -139,6 +139,7 @@ test("malformed declarations reject before any dispatch", async () => {
     },
   };
   for (const closedEvidence of [
+    ...[false, "true", null, undefined].map(skipSearch => ({ ...base.closedEvidence, skipSearch })),
     { sources: [], fieldSources: { version: [URL_A] } },
     { sources: [{ url: URL_A, sha256: "not-hex" }], fieldSources: {} },
     { sources: [{ url: URL_A, sha256: SHA_A }, { url: URL_A, sha256: SHA_A }], fieldSources: {} },

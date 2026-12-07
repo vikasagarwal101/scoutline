@@ -100,6 +100,8 @@ Kinds (each maps to one reviewed engine-backed consumer):
   extraction   Structured extraction over ONE caller-retained public or
                synthetic release-manifest text (closed document set; the
                claimed URL is attribution, never verified origin).
+               Dispatches and counts zero web searches (physical
+               acquisition remains 0).
                request: { manifestText, admission: { materialClass,
                claimedUrl, title } } — judgment routes ONLY through the
                authorized runtime judge (consent-gated); a request may

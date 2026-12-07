@@ -848,6 +848,8 @@ Use at most three cells total (entities × dimensions). Each dimension question 
 
 **Extraction**
 
+Runs over the caller-retained manifest with zero web searches dispatched or counted (`usage.searches: 0`; physical acquisition remains `0`). Candidate judgment remains consent-gated through the authorized runtime judge.
+
 ```json
 {"schemaVersion":1,"kind":"extraction","request":{"manifestText":"Version: 2.4.0\nLicense: MIT\n","admission":{"materialClass":"synthetic","claimedUrl":"https://example.org/releases/2.4.0","title":"Release manifest"}}}
 ```

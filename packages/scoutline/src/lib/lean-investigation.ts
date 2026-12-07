@@ -237,8 +237,8 @@ export interface LeanDispatchOptions {
  * basis ONLY while every source its obligation names is currently
  * retained byte-exact. Nothing else changes: the open-search contrary
  * policy, the frozen query plan and the acceptCandidate/final-context
- * proof machinery are untouched, and no search is faked as successful —
- * acquisition events keep reporting honest refusals.
+ * proof machinery are untouched. Skipped searches contribute neither
+ * acquisition events nor evidence of coverage.
  */
 export interface LeanClosedEvidenceSource {
   readonly url: string;
@@ -247,6 +247,8 @@ export interface LeanClosedEvidenceSource {
 }
 
 export interface LeanClosedEvidence {
+  /** All acquisition inputs are already supplied; never dispatch planned searches. */
+  readonly skipSearch?: true;
   /** Distinct declared sources: identity + digest of the retained bytes. */
   readonly sources: readonly LeanClosedEvidenceSource[];
   /** Per-field required source urls (⊆ sources). A field not named here
@@ -266,6 +268,9 @@ function validateClosedEvidence(
   if (declaration === undefined) return undefined;
   if (!isPlainObject(declaration)) {
     throw new ValidationError("closedEvidence must be an object.");
+  }
+  if (Object.hasOwn(declaration, "skipSearch") && declaration.skipSearch !== true) {
+    throw new ValidationError("closedEvidence.skipSearch must be true when supplied.");
   }
   if (!Array.isArray(declaration.sources) || declaration.sources.length === 0 ||
       declaration.sources.length > LEAN_LIMIT_CEILINGS.maxUniqueReads) {
@@ -1743,6 +1748,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
     };
 
     const nextUnissuedQuery = (index: number): number => {
+      if (closedDeclaration?.skipSearch === true) return plan.length;
       while (index < plan.length && issuedQueries.has(plan[index]!.query)) index += 1;
       return index;
     };

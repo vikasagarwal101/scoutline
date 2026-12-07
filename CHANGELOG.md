@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Add diagnostic `parse.fields[].reason` values (`absent`, `unsupported-value`, `repeated-identical`, `conflicting-values`) for missing and ambiguous release-manifest extractions while preserving valid sibling fields (#563).
+
 ### Documentation
 
 - Document the three-cell comparison limit and include a runnable example in workflow help (#564).

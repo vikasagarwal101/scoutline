@@ -837,6 +837,8 @@ Use at most three cells total (entities × dimensions). Each dimension question 
 
 **Extraction**
 
+`parse.fields[]` evaluates each bound manifest field independently: valid fields keep `status: "proposed"` and their extracted `value` even when sibling fields abstain. Abstaining rows omit `value` and set `reason` to `absent` or `unsupported-value` when `status` is `"missing"`, and to `conflicting-values`, `repeated-identical`, or `unsupported-value` when `status` is `"ambiguous"`.
+
 ```json
 {"schemaVersion":1,"kind":"extraction","request":{"manifestText":"Version: 2.4.0\nLicense: MIT\n","admission":{"materialClass":"synthetic","claimedUrl":"https://example.org/releases/2.4.0","title":"Release manifest"}}}
 ```

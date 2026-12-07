@@ -108,9 +108,12 @@ comparison, monitor, extraction, and resolution emit one stderr notice per run.
 > semantic judging disabled; enable with SCOUTLINE_JUDGE_TRANSMIT=1 or run `scoutline init`
 
 For example, a manifest field needs a proposed value before it can trigger the
-notice. Missing extraction, other partial reasons, and enabled-judge failures
-keep their existing diagnostics. Stdout, saved results, and exit statuses
-stay unchanged.
+notice; abstaining `parse.fields[]` rows report a diagnostic `reason` (`absent`
+or `unsupported-value` for `status: "missing"`; `conflicting-values`,
+`repeated-identical`, or `unsupported-value` for `status: "ambiguous"`) while
+valid sibling fields preserve `status: "proposed"`. Missing extraction, other
+partial reasons, and enabled-judge failures keep their existing diagnostics.
+Stdout, saved results, and exit statuses stay unchanged.
 
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,

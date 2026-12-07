@@ -3978,9 +3978,9 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         return origins === undefined || origins.size === 0 || [...origins].some((q) => owedToField(q, f));
       };
       const oversizeOnly = (f: FieldState): boolean => {
-        const sources = [...new Set([...attemptedUrls, ...evidence.map((record) => record.url)])]
-          .filter((url) => scopedToField(url, f));
-        return sources.length > 0 && sources.every((url) => oversizeUrls.has(url)) &&
+        const attempts = [...attemptedUrls].filter((url) => scopedToField(url, f));
+        return attempts.length > 0 && attempts.every((url) => oversizeUrls.has(url)) &&
+          !evidence.some((record) => scopedToField(record.url, f)) &&
           f.relevantEvidenceIds.length === 0 &&
           !log.some((event) => event.kind === "search-failed" && owedToField(event.detail, f));
       };

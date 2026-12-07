@@ -578,6 +578,49 @@ test("two rounds: an oversized lead is retried and the reason follows the read",
   }
 });
 
+test("an oversized reread does not hide evidence retained for the same URL", async () => {
+  const root = await freshRoot();
+  const url = "https://example.test/pkg";
+  const question = "What version is package foo?";
+  const originalContent = "Package foo has a README.";
+  let content = originalContent;
+  const deps = {
+    ...world({ [url]: originalContent }).deps(),
+    search: async (query) => query === question ? [{ url }] : [],
+    read: async () => content,
+    judge: async ({ documents }) => ({ documents: documents.map(({ evidenceId }) => ({
+      evidenceId,
+      relevant: false,
+      supportsClaim: false,
+      refutesClaim: false,
+    })) }),
+  };
+  const contract = { schemaVersion: 1, question, requirements: {
+    version: { question: "Does package foo state a version?", required: true,
+      schema: { enum: ["supported", "refuted", "disputed"] } },
+  } };
+  const input = { storeRoot: root, deps, judgeIdentity: "fixture", policyRevision: "1" };
+  try {
+    const first = await startCallerRound({ ...input, contract });
+    assert.equal(first.result.requirements.version.reason, "exhausted");
+    assert.equal(first.result.evidence[0]?.content, originalContent);
+
+    content = originalContent.padEnd(16385, ".");
+    const second = await continueCallerRound({
+      ...input,
+      investigationRef: first.investigationRef,
+      expectedRevision: first.handoff.revision,
+      leads: [{ url }],
+    });
+    assert.ok(second.result.acquisitionLog.some((event) =>
+      event.kind === "evidence-oversize-rejected" && event.detail === url));
+    assert.equal(second.result.evidence[0]?.content, originalContent);
+    assert.equal(second.result.requirements.version.reason, "exhausted");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // helper: continue a round from a prior handoff (uses the public API)
 // ---------------------------------------------------------------------------

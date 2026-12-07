@@ -15,7 +15,7 @@
  * the delivered bytes; no credential leakage), and plain-mode help
  * compatibility.
  */
-import test from "node:test";
+import test, { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 
 import { main } from "../dist/index.js";
+import { INVESTIGATE_WORKFLOW_HELP } from "../dist/commands/investigate-workflow.js";
 import { expandComparison } from "../dist/commands/investigate-comparison.js";
 import { createTavilyDescriptor } from "../dist/providers/tavily/adapter.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
@@ -662,6 +663,7 @@ test("resolution kind: explicit correction selects MIT through the shared runtim
       kind: "resolution",
       request: {
         schemaVersion: 1,
+        domain: "software-release-license",
         scope: { entity: "ExampleApp", release: "2.4.0" },
         alternatives: [
           { id: "gpl", value: "GPL-3.0", source: { url: URL_GPL, title: "gpl page" }, scope: { entity: "ExampleApp", release: "2.4.0" } },
@@ -682,6 +684,132 @@ test("resolution kind: explicit correction selects MIT through the shared runtim
       assert.match(parsed.resultSha256, /^[0-9a-f]{64}$/);
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Resolution domain (#568): the kind reconciles software-release license
+// claims only, and the caller must say so before any provider work.
+// ---------------------------------------------------------------------------
+
+/** The issue's request: two measured distances presented as general
+ *  resolution. It used to be searched as a license question. */
+const MARATHON_DOCUMENT = {
+  schemaVersion: 1, kind: "resolution",
+  request: {
+    schemaVersion: 1, scope: { entity: "marathon", release: "standard" },
+    alternatives: [
+      { id: "standard", value: "42.195 km", source: { url: "https://worldathletics.org/disciplines/road-running/marathon" }, scope: { entity: "marathon", release: "standard" } },
+      { id: "rounded", value: "42 km", source: { url: "https://www.olympics.com/en/sports/athletics/" }, scope: { entity: "marathon", release: "standard" } },
+    ],
+  },
+};
+
+describe("resolution kind requires an explicit license domain", () => {
+  let directory;
+  let preload;
+
+  before(async () => {
+    directory = await mkdtemp(join(tmpdir(), "scoutline-workflow-domain-"));
+    preload = join(directory, "traffic.mjs");
+    const docs = [
+      { url: "https://example.org/releases/notice", title: "ExampleApp release notice", content: "ExampleApp 2.4.0 original release notice. License: GPL-3.0 applies to ExampleApp 2.4.0." },
+      { url: "https://example.org/releases/correction", title: "ExampleApp release correction", content: "Correction to the ExampleApp 2.4.0 release notice. This correction explicitly supersedes the original ExampleApp 2.4.0 licensing notice. License: MIT applies to ExampleApp 2.4.0." },
+    ];
+    await writeFile(preload, [
+      'import { appendFileSync } from "node:fs";',
+      'const log = (stage) => appendFileSync(process.env.TEST_WORKFLOW_TRAFFIC, stage + "\\n");',
+      `const docs = ${JSON.stringify(docs)};`,
+      'globalThis.fetch = async (raw, init) => {',
+      '  const target = String(raw);',
+      '  if (target === "https://api.tavily.com/usage") { log("quota"); throw Error("synthetic quota refusal"); }',
+      '  if (target === "https://api.tavily.com/search") {',
+      '    log("search");',
+      '    return Response.json({ results: docs.map(({ url, title, content }) => ({ url, title, content: content.slice(0, 40) })) });',
+      '  }',
+      '  if (target === "https://api.tavily.com/extract") {',
+      '    log("read");',
+      '    const urls = JSON.parse(init.body).urls ?? [];',
+      '    return Response.json({ results: docs.filter((doc) => urls.includes(doc.url)).map(({ url, title, content }) => ({ url, title, raw_content: content })) });',
+      '  }',
+      '  if (target === "https://api.typesafe.ai/v1/systemone") {',
+      '    log("judge");',
+      '    const ids = Object.keys(JSON.parse(init.body).questions);',
+      '    return Response.json({ model: "jev-1.13.0", usage: { input_tokens: 1, output_tokens: 1 },',
+      '      answers: Object.fromEntries(ids.map((id) => [id, { type: "noul", noul: /[cf]$/.test(id) ? 0.02 : 0.98 }])) });',
+      '  }',
+      '  log("unexpected"); throw Error("unexpected synthetic transport");',
+      '};',
+    ].join("\n"));
+  });
+
+  after(() => rm(directory, { recursive: true, force: true }));
+
+  /** One compiled-CLI run over the synthetic transport: the exit code, stdout,
+   *  the stderr error envelope (its last line; env credentials print a
+   *  one-time hint first) and every provider stage that was dispatched. */
+  async function dispatch(file) {
+    const home = await mkdtemp(join(directory, "run-"));
+    const log = join(home, "traffic.log");
+    await writeFile(log, "");
+    const env = {
+      PATH: process.env.PATH, HOME: home, TMPDIR: home,
+      SCOUTLINE_CONFIG_DIR: join(home, "config"), SCOUTLINE_CACHE_DIR: join(home, "cache"),
+      SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
+      SCOUTLINE_PROVIDER: "tavily", TAVILY_API_KEY: "test-domain-tavily",
+      SCOUTLINE_JUDGE: "typesafe", TYPESAFE_API_KEY: "test-domain-typesafe", SCOUTLINE_JUDGE_TRANSMIT: "1",
+      TEST_WORKFLOW_TRAFFIC: log,
+    };
+    const result = await execFileP(process.execPath, [
+      "--import", preload, join(REPO_ROOT, "packages/scoutline/bin/scoutline.js"), "investigate", "--workflow", file,
+    ], { env }).then(
+      ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+      (error) => ({ code: error.code, stdout: error.stdout, stderr: error.stderr }),
+    );
+    const calls = (await readFile(log, "utf8")).trim().split("\n").filter(Boolean);
+    assert.ok(!calls.includes("unexpected"), "every request hit the synthetic transport");
+    return { ...result, calls };
+  }
+
+  async function refused(document, message) {
+    await withWorkflowFile(document, async (file) => {
+      const run = await dispatch(file);
+      assert.equal(run.code, 1);
+      assert.deepEqual(run.calls, [], "nothing was searched, read or judged");
+      assert.equal(run.stdout, "", "no workflow result is delivered");
+      const envelope = JSON.parse(run.stderr.trim().split("\n").at(-1));
+      assert.equal(envelope.code, "VALIDATION_ERROR");
+      assert.match(envelope.error, message);
+      assert.match(envelope.help, /"domain": "software-release-license"/);
+      assert.match(envelope.help, /not a general-purpose conflict resolver/);
+    });
+  }
+
+  it("refuses the issue's distance request before any search, read or judge", async () => {
+    await refused(MARATHON_DOCUMENT, /request\.domain is required/);
+  });
+
+  it("refuses an unsupported domain before any search, read or judge", async () => {
+    const { request } = MARATHON_DOCUMENT;
+    await refused({ ...MARATHON_DOCUMENT, request: { ...request, domain: "distance" } }, /request\.domain must be "software-release-license"/);
+  });
+
+  it("runs the documented license example through the same workflow as an honest partial", async () => {
+    const example = JSON.parse(INVESTIGATE_WORKFLOW_HELP.match(/^\s*(\{"schemaVersion":1,"kind":"resolution".*\})$/m)?.[1]);
+    assert.equal(example.request.domain, "software-release-license");
+    const readme = await readFile(join(REPO_ROOT, "packages/scoutline/README.md"), "utf8");
+    assert.deepEqual(JSON.parse(readme.match(/^(\{"schemaVersion":1,"kind":"resolution".*\})$/m)?.[1]), example, "the README shows the same request");
+    await withWorkflowFile(example, async (file) => {
+      const { code, calls, stdout } = await dispatch(file);
+      assert.equal(code, 1);
+      for (const stage of ["search", "read", "judge"]) assert.ok(calls.includes(stage), `${stage} reached the workflow`);
+      const { kind, resolution, cancelled } = JSON.parse(stdout);
+      assert.equal(kind, "conflict-resolution");
+      assert.equal(cancelled, undefined);
+      assert.equal(resolution.status, "unresolved");
+      assert.ok(resolution.gaps.some(({ requirement, reason }) => requirement === "license" && reason === "no_extractor"));
+      assert.deepEqual(resolution.alternatives.map(({ id }) => id), ["notice", "correction"]);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -868,7 +996,10 @@ test("domain preflight rejects before the runtime factory", async () => {
   const runtime = makeWorkflowRuntime([]);
   const rejects = [
     ["monitor", { monitorId: "valid", stateRoot: "/unused", definition: {} }],
-    ["resolution", { schemaVersion: 1, scope: { entity: "ExampleApp", release: "2.4.0" }, alternatives: [] }],
+    // The previous resolution shape (#568): valid apart from its missing domain.
+    ["resolution", { schemaVersion: 1, scope: { entity: "ExampleApp", release: "2.4.0" }, alternatives: [
+      { id: "notice", value: "GPL-3.0", source: { url: URL_GPL }, scope: { entity: "ExampleApp", release: "2.4.0" } }] }],
+    ["resolution", { schemaVersion: 1, domain: "software-release-license", scope: { entity: "ExampleApp", release: "2.4.0" }, alternatives: [] }],
     ["extraction", { manifestText: "x".repeat(16_385),
       admission: { materialClass: "synthetic", claimedUrl: "https://offline.test/note", title: "Release note" } }],
   ];
@@ -1121,7 +1252,7 @@ test("resolution refuses IDs that would collapse to the same redaction marker", 
     runtime: runtime.factory,
     stdin: JSON.stringify({
       schemaVersion: 1, kind: "resolution",
-      request: { schemaVersion: 1, scope, alternatives: [
+      request: { schemaVersion: 1, domain: "software-release-license", scope, alternatives: [
         { id: "first-synthetic-id", scope, value: "GPL-3.0", source: { url: URL_GPL } },
         { id: "second-synthetic-id", scope, value: "MIT", source: { url: URL_CORRECTION }, correctionOf: "first-synthetic-id" },
       ] },

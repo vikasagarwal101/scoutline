@@ -11,8 +11,9 @@ const contract = JSON.stringify({schemaVersion:1, question:'What version?', scop
 const callerStart={schemaVersion:1,operation:'start',requirements:JSON.parse(contract),dataScope:'synthetic',representations:[{format:'text',content:'Version 2.4.'}]};
 const callerDescriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set(['search']),create:()=>{throw Error('must not create');}};
 // Workflow lanes that compose the acquisition runtime (#538): kind, request, delivered kind.
+// Resolution names its license domain explicitly (#568).
 const comparisonRequest={schemaVersion:1,question:'Compare CSV export support across one ExampleApp release.',entities:['2.4.0'],dimensions:{csv_export:{question:'Does ExampleApp Community {entity} for Linux explicitly support CSV export?',criteria:['Same edition, release and platform as the requested scope.']}},frame:{entity:'ExampleApp',edition:'Community',platform:'Linux'}};
-const resolutionRequest={schemaVersion:1,scope:{entity:'ExampleApp',release:'2.4.0'},alternatives:[{id:'gpl',value:'GPL-3.0',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice',title:'gpl page'},scope:{entity:'ExampleApp',release:'2.4.0'}},{id:'mit-correction',value:'MIT',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice-correction',title:'correction page'},scope:{entity:'ExampleApp',release:'2.4.0'},correctionOf:'gpl'},{id:'apache',value:'Apache-2.0',source:{url:'https://releases.example.test/exampleapp/2.3.0/notice',title:'apache page'},scope:{entity:'ExampleApp',release:'2.3.0'}}]};
+const resolutionRequest={schemaVersion:1,domain:'software-release-license',scope:{entity:'ExampleApp',release:'2.4.0'},alternatives:[{id:'gpl',value:'GPL-3.0',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice',title:'gpl page'},scope:{entity:'ExampleApp',release:'2.4.0'}},{id:'mit-correction',value:'MIT',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice-correction',title:'correction page'},scope:{entity:'ExampleApp',release:'2.4.0'},correctionOf:'gpl'},{id:'apache',value:'Apache-2.0',source:{url:'https://releases.example.test/exampleapp/2.3.0/notice',title:'apache page'},scope:{entity:'ExampleApp',release:'2.3.0'}}]};
 const extractionRequest={manifestText:'Version: 2.4.0\nLicense: MIT\n',admission:{materialClass:'synthetic',claimedUrl:'https://offline.test/manifest',title:'Release manifest'}};
 const acquiring=[['comparison',comparisonRequest,'evidence-comparison'],['resolution',resolutionRequest,'conflict-resolution']];
 const envelope=(kind,request)=>JSON.stringify({schemaVersion:1,kind,request});
@@ -241,7 +242,7 @@ test('workflow explicit provider pins retain normal handoffs without setup guida
 test('workflow invalid input retains validation precedence without setup guidance',()=>{
   for (const text of ['{invalid', JSON.stringify({schemaVersion:1,kind:'nope',request:{}}), JSON.stringify({schemaVersion:1,kind:'comparison'}),
     envelope('comparison',{...comparisonRequest,dimensions:{}}), envelope('comparison',{...comparisonRequest,extra:1}),
-    envelope('resolution',{schemaVersion:1,scope:resolutionRequest.scope,alternatives:[]})]) {
+    envelope('resolution',{...resolutionRequest,alternatives:[]})]) {
     withWorkflow(text,file=>{
       const result=run(['investigate','--workflow',file]);
       assert.equal(result.status,1,result.stderr);

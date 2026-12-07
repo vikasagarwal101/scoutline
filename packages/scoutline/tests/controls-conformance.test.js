@@ -3927,6 +3927,174 @@ describe("controls class-guard — investigate (CLI-wired; wire-consumed or reje
   }
 });
 
+// ---------------------------------------------------------------------------
+// Workflow resolution request controls (public request version 2; wire-
+// consumed or validation-rejected, never dropped). Rows run at the main()
+// seam with an injected runtime whose transport and judge record what
+// reached the engine.
+// ---------------------------------------------------------------------------
+
+const RESOLUTION_CLAIMS = [
+  { id: "standard", claim: "The standard distance is exactly 42.195 km." },
+  { id: "rounded", claim: "The standard distance is exactly 42 km." },
+];
+
+async function runResolutionWorkflow(request) {
+  const stdout = [];
+  const stderr = [];
+  const seen = { order: [], judge: [] };
+  const { main } = await import("../dist/index.js");
+  const { hermeticMainDeps } = await import("./helpers/hermetic-main.js");
+  const { createTavilyDescriptor } = await import("../dist/providers/tavily/adapter.js");
+  const doc = { url: "https://fixture.example.test/standard", title: "Marathon standard", content: "The official distance is exactly 42.195 km." };
+  const transport = {
+    fetch: async (url, init) => {
+      if (new URL(String(url)).pathname === "/search") {
+        seen.order.push("search");
+        return Response.json({ results: [{ url: doc.url, title: doc.title, content: doc.content }] });
+      }
+      const target = String(JSON.parse(String(init.body ?? "{}")).urls?.[0] ?? "");
+      seen.order.push(`read:${target}`);
+      return Response.json({ results: target === doc.url ? [{ url: target, title: doc.title, raw_content: doc.content }] : [] });
+    },
+    env: { TAVILY_API_KEY: "conformance-synthetic-key" },
+  };
+  const deps = hermeticMainDeps({
+    invocation: {
+      stdoutIsTTY: false,
+      stdinIsTTY: false,
+      environmentOutputMode: "data",
+      readStdin: async () => JSON.stringify({ schemaVersion: 1, kind: "resolution", request }),
+      writeStdout: (v) => stdout.push(v),
+      writeStderr: (v) => stderr.push(v),
+      runQuietly: async (op) => op(),
+      setExitCode: () => {},
+    },
+    env: { TAVILY_API_KEY: "conformance-synthetic-key", TAVILY_TIMEOUT: "2000" },
+  });
+  deps.requirementsRuntime = () => ({
+    acquisitionOptions: {
+      transports: { tavily: transport },
+      descriptorFactory: (_id, t) => createTavilyDescriptor({ transport: t }),
+      searchDescriptor: createTavilyDescriptor({ transport }),
+      readerDescriptor: createTavilyDescriptor({ transport }),
+      env: { TAVILY_API_KEY: "conformance-synthetic-key" },
+      cache: { get: async () => null, set: async () => {} },
+      sleep: async () => {},
+      random: () => 0,
+      retryPolicy: { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0 },
+    },
+    engineDeps: {
+      judge: async (input) => {
+        seen.judge.push(input);
+        return {
+          documents: input.documents.map((d) => ({
+            evidenceId: d.evidenceId,
+            relevant: d.url === doc.url,
+            supportsClaim: d.url === doc.url && input.fieldId === "standard",
+            refutesClaim: d.url === doc.url && input.fieldId === "rounded",
+          })),
+          attempts: 1,
+        };
+      },
+      extractorRevision: "conformance",
+      now: () => 0,
+    },
+    secrets: [],
+    judgeAdmission: "shared",
+  });
+  const status = await main(["investigate", "--workflow", "-"], deps);
+  const envelopeLine = stderr.find((l) => l.trim().startsWith("{"));
+  return {
+    status,
+    stderr,
+    seen,
+    pack: stdout.length > 0 ? JSON.parse(stdout[0]) : undefined,
+    error: envelopeLine === undefined ? undefined : JSON.parse(envelopeLine),
+  };
+}
+
+const RESOLUTION_CONTROLS = [
+  {
+    control: "scope",
+    note: "caller scope reaches every judgment and the report",
+    request: { scope: { event: "Berlin 2026", unit: "km" } },
+    effect: (run) =>
+      run.seen.judge.length === 2 &&
+      run.seen.judge.every((input) => JSON.stringify(input.scope) === JSON.stringify({ event: "Berlin 2026", unit: "km" })) &&
+      JSON.stringify(run.pack.resolution.scope) === JSON.stringify({ event: "Berlin 2026", unit: "km" }),
+  },
+  {
+    control: "evidence.criteria",
+    note: "caller criteria reach every claim's judgment",
+    request: { evidence: { criteria: ["Prefer primary records."] } },
+    effect: (run) => run.seen.judge.length === 2 && run.seen.judge.every((input) => input.criteria.includes("Prefer primary records.")),
+  },
+  {
+    control: "source",
+    note: "a declared source is read as a lead before any search",
+    request: { alternatives: [{ ...RESOLUTION_CLAIMS[0], source: { url: "https://fixture.example.test/standard", title: "Standard" } }, RESOLUTION_CLAIMS[1]] },
+    effect: (run) => run.seen.order[0] === "read:https://fixture.example.test/standard" && run.seen.order.includes("search"),
+  },
+  {
+    control: "limits",
+    note: "a lower search ceiling reaches the engine",
+    // Exit 1 is the honest partial: one search leaves the contrary round unacquired.
+    exit: 1,
+    request: { limits: { maxSearchAttempts: 1 } },
+    effect: (run) => run.seen.order.filter((stage) => stage === "search").length === 1 && run.pack.resolution.engine.usage.searches === 1,
+  },
+  {
+    control: "domain",
+    note: "legacy license domain on a version 2 request",
+    request: { domain: "software-release-license" },
+    expect: "rejected",
+  },
+  {
+    control: "correctionOf",
+    note: "retired version 1 alternative field",
+    request: { alternatives: [{ ...RESOLUTION_CLAIMS[0], correctionOf: "rounded" }, RESOLUTION_CLAIMS[1]] },
+    expect: "rejected",
+  },
+  {
+    control: "mirrors",
+    note: "retired version 1 alternative field",
+    request: { alternatives: [{ ...RESOLUTION_CLAIMS[0], mirrors: [] }, RESOLUTION_CLAIMS[1]] },
+    expect: "rejected",
+  },
+  {
+    control: "limits",
+    note: "the engine ceiling cannot be raised",
+    request: { limits: { maxSearchAttempts: 8 } },
+    expect: "rejected",
+  },
+];
+
+describe("controls class-guard — workflow resolution request (public request version 2; wire-consumed or rejected, never dropped)", () => {
+  it("INVESTIGATE_WORKFLOW_HELP documents exactly the controls the rows cover", async () => {
+    const help = (await import("../dist/commands/investigate-workflow.js")).INVESTIGATE_WORKFLOW_HELP;
+    for (const control of new Set(RESOLUTION_CONTROLS.map((r) => r.control))) {
+      assert.ok(help.includes(control), `row control "${control}" must be documented in INVESTIGATE_WORKFLOW_HELP`);
+    }
+  });
+
+  for (const row of RESOLUTION_CONTROLS) {
+    it(`${row.expect} | investigate --workflow resolution ${row.control} [${row.note}]`, async () => {
+      const request = { schemaVersion: 2, question: "What is the exact standard marathon distance?", alternatives: RESOLUTION_CLAIMS, ...row.request };
+      const run = await runResolutionWorkflow(request);
+      assert.strictEqual(run.status, row.expect === "rejected" ? 1 : row.exit ?? 0, `stderr=${JSON.stringify(run.error)}`);
+      if (row.expect === "rejected") {
+        const code = typeof run.error?.error === "string" ? run.error?.code : run.error?.error?.code ?? run.error?.code;
+        assert.strictEqual(code, "VALIDATION_ERROR", `${row.control} rejects VALIDATION_ERROR`);
+        assert.deepEqual(run.seen.order, [], `${row.control} is rejected before any dispatch`);
+        return;
+      }
+      assert.strictEqual(run.pack?.kind, "conflict-resolution", `${row.control} delivered a resolution`);
+      assert.ok(row.effect(run), `${row.control} wire-consumed (observable effect on the engine or the report)`);
+    });
+  }
+});
+
 describe("controls class-guard — reject or consume, never silently drop", () => {
   for (const row of ROWS) {
     const variant = row.note ? ` [${JSON.stringify(row.input[row.control])}]` : "";

@@ -426,9 +426,10 @@ requirements-mode, caller-assisted (`start`/`continue`), and workflow
 (`--workflow` comparison/resolution) `investigate` paths report an actionable
 `scoutline init` setup error before provider dispatch. Request/contract
 validation retains precedence, and offline caller operations remain
-credential-free. A `resolution` request must carry
-`"domain": "software-release-license"`: a missing or unsupported domain is a
-`VALIDATION_ERROR` ahead of the setup error and of any provider work.
+credential-free. A `resolution` request must carry request version 2 (a
+`question` with 2 or 3 `claim`s): a version 1 request, with or without the
+license `domain`, is a `VALIDATION_ERROR` with migration help ahead of the
+setup error and of any provider work.
 
 `doctor` lists every provider; unpinned `quota` reports all configured
 providers. These observational commands do not use routing or quota ranking

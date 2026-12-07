@@ -63,7 +63,7 @@ import {
   type CompiledAuditClaimSet,
   type PinnedSnapshot,
 } from "../lib/implementation-audit.js";
-import { resolveConflict } from "../lib/resolve-conflict.js";
+import { resolveConflict, RESOLUTION_MIGRATION_HELP } from "../lib/resolve-conflict.js";
 
 // ---------------------------------------------------------------------------
 // Help
@@ -71,14 +71,6 @@ import { resolveConflict } from "../lib/resolve-conflict.js";
 
 export const WORKFLOW_KINDS = ["comparison", "monitor", "extraction", "audit", "resolution"] as const;
 export type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
-
-/** The only domain the resolution kind supports: competing claims about a
- *  software-release license. The public workflow requires the caller to name
- *  it, so a request about anything else is refused before any runtime work. */
-const RESOLUTION_DOMAIN = "software-release-license";
-
-/** Compatibility and migration guidance carried by the domain rejection. */
-const RESOLUTION_DOMAIN_HELP = `The resolution kind reconciles competing claims about a software-release license only: it asks which license applies to the declared entity and release, and it is not a general-purpose conflict resolver. Add "domain": ${JSON.stringify(RESOLUTION_DOMAIN)} to the request when the alternatives are license claims for one release; a request about anything else is not supported here. Earlier releases accepted a request without a domain and ran the license search anyway. Nothing was searched, read or judged.`;
 
 export const INVESTIGATE_WORKFLOW_HELP = `
 Investigate Workflow Mode - v3 consumer integration (EXPERIMENTAL)
@@ -124,14 +116,24 @@ Kinds (each maps to one reviewed engine-backed consumer):
                request: { repository, revision, localRepositoryPath,
                claims: [{ id, text, proofClass, criteria?, checks: [{ path,
                allOf: [...] }] }] }
-  resolution   Conflicting-evidence resolution of a software-release
-               license under the caller's declared scope and alternatives.
-               This kind is license-specific and is not a general conflict
-               resolver: it asks which license applies to the declared
-               entity and release. request.domain must say so explicitly; a
-               missing or unsupported domain is rejected before any search,
-               read or judge work.
-               request: { schemaVersion, domain, scope, alternatives, limits? }
+  resolution   Evidence-backed selection between 2 or 3 competing claims
+               about one caller-declared question and scope, on any
+               subject. Each claim is assessed in one bounded run as a
+               supported/refuted/disputed classification. A claim is
+               selected only when exactly one claim is supported, every
+               other claim is refuted on retained evidence, and each
+               declared source was read and assessed; anything else is an
+               honest partial (exit 1) that keeps every claim and gap.
+               request: { schemaVersion: 2, question, scope?,
+               alternatives: [{ id, claim, source?: { url, title? } }],
+               evidence?: { criteria? }, limits? }. The rules in
+               evidence.criteria apply to every claim's judgment.
+               Request version 1 (entity/release scope and alternative
+               values, with or without the license domain) is refused with
+               migration help before any search, read or judge; correctionOf
+               and mirrors are retired. Unknown keys are rejected too.
+               The question, each id, claim and source title are non-empty
+               text of at most 512 UTF-8 bytes.
 
 Output: one JSON document per kind (kind-tagged, schemaVersion 1).
 resultSha256 hashes the UTF-8 bytes of JSON.stringify of the delivered
@@ -165,15 +167,14 @@ For semantic judging with the default OpenRouter route, configure its key
 result on stdout or a preflight error on stderr; check both separately.
 
 Resolution example (save as resolve.json):
-  {"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":1,"domain":"software-release-license","scope":{"entity":"ExampleApp","release":"2.4.0"},"alternatives":[{"id":"notice","value":"GPL-3.0","source":{"url":"https://example.org/releases/notice"},"scope":{"entity":"ExampleApp","release":"2.4.0"}},{"id":"correction","value":"MIT","correctionOf":"notice","source":{"url":"https://example.org/releases/correction"},"scope":{"entity":"ExampleApp","release":"2.4.0"}}]}}
+  {"schemaVersion":1,"kind":"resolution","request":{"schemaVersion":2,"question":"What is the exact standard marathon distance?","scope":{"measurement":"standard race distance"},"evidence":{"criteria":["Prefer the reference that defines the standard over rounded summaries."]},"alternatives":[{"id":"standard","claim":"The standard distance is exactly 42.195 km.","source":{"url":"https://example.org/standards/marathon","title":"Marathon standard"}},{"id":"rounded","claim":"The standard distance is exactly 42 km."}]}}
 
   scoutline investigate --provider tavily --workflow resolve.json
 
-  The alternatives are competing license claims for one release, which
-  request.domain declares. Provider and judge setup are the same as for
-  the comparison example. A value is selected only when every material
-  alternative is accounted for; the default runtime has no license
-  extractor, so this example returns an honest partial (exit 1) that
+  Provider and judge setup are the same as for the comparison example.
+  Each claim is judged on the same retained evidence; "source" is an
+  optional lead that is read first and must be assessed before its claim
+  can take part in a selection. Exit 1 returns an honest partial that
   reports the gap instead of a winner.
 
 Examples:
@@ -745,35 +746,24 @@ export async function handleInvestigateWorkflow(
       );
     }
 
-    requireWorkflowKeys(request, ["schemaVersion", "domain", "scope", "alternatives", "limits"]);
-    // The license-only scope is part of the public contract (#568): a generic
-    // alternatives request must not be run as a license investigation. The
-    // discriminator is public-only, so it is stripped before the lane callable.
-    const { domain, ...resolutionInput } = request;
-    if (domain !== RESOLUTION_DOMAIN) {
+    // Resolution request version 2. Version 1 (published, and the unreleased
+    // form with a license domain) is refused with migration help here, before
+    // any runtime composition. The resolver owns the version 2 shape and
+    // compiles the derived engine contract before the factory below runs.
+    if (request.schemaVersion !== 2) {
       throw new ValidationError(
-        domain === undefined
-          ? `workflow resolution request.domain is required and must be ${JSON.stringify(RESOLUTION_DOMAIN)}.`
-          : `workflow resolution request.domain must be ${JSON.stringify(RESOLUTION_DOMAIN)} (the only supported domain).`,
-        RESOLUTION_DOMAIN_HELP,
+        "workflow resolution request.schemaVersion must be the number 2; version 1 requests are refused before any search, read or judge work.",
+        RESOLUTION_MIGRATION_HELP,
       );
     }
-    if (isPlainObject(request.scope)) requireWorkflowKeys(request.scope, ["entity", "release"]);
+    // Caller ids must survive the workflow's redaction basis verbatim.
     const alternativeIds: string[] = [];
     if (Array.isArray(request.alternatives)) {
       for (const alternative of request.alternatives) {
         if (!isPlainObject(alternative)) continue;
-        requireWorkflowKeys(alternative, ["id", "value", "source", "scope", "correctionOf", "mirrors"]);
         if (typeof alternative.id === "string") {
           assertWorkflowId(alternative.id, basis);
           alternativeIds.push(alternative.id);
-        }
-        if (isPlainObject(alternative.source)) requireWorkflowKeys(alternative.source, ["url", "title"]);
-        if (isPlainObject(alternative.scope)) requireWorkflowKeys(alternative.scope, ["entity", "release"]);
-        if (Array.isArray(alternative.mirrors)) {
-          for (const mirror of alternative.mirrors) {
-            if (isPlainObject(mirror)) requireWorkflowKeys(mirror, ["url", "title"]);
-          }
         }
       }
     }
@@ -782,7 +772,7 @@ export async function handleInvestigateWorkflow(
     try {
       // The factory runs after input and contract admission (shared
       // production-basis gate).
-      outcome = await resolveConflict(resolutionInput, async () => {
+      outcome = await resolveConflict(request, async () => {
         requireProductionSearchSetup(deps, host);
         composed = await composeLeanRuntime(deps, host, owned);
         owned.settle();
@@ -802,10 +792,10 @@ export async function handleInvestigateWorkflow(
       basis,
       outcome.cancelled ? 130 : outcome.resolution?.status === "resolved" ? 0 : 1,
     );
-    // Resolution's license value needs an extractor, which the native
-    // acquisition runtime does not supply. Its other fields are classifications.
+    // Every resolution field is a classification, so any claim left
+    // unresolved by a disabled judge earns the notice.
     if (!outcome.cancelled && !owned.interrupted() && composed.judgeTransmissionDisabled &&
-      hasUnresolvedWithoutJudge(outcome.engineResult.requirements, id => id !== "license")) {
+      hasUnresolvedWithoutJudge(outcome.engineResult.requirements)) {
       deps.onJudgeDisabled?.();
     }
     return projected;

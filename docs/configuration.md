@@ -113,7 +113,7 @@ or `unsupported-value` for `status: "missing"`; `conflicting-values`,
 `repeated-identical`, or `unsupported-value` for `status: "ambiguous"`) while
 valid sibling fields preserve `status: "proposed"`. Missing extraction, other
 partial reasons, and enabled-judge failures keep their existing diagnostics.
-Stdout, saved results, and exit statuses stay unchanged.
+The judge-disabled notice leaves stdout, saved results, and exit statuses unchanged.
 
 Blank or invalid higher-priority controls refuse rather than fall back. Enabled
 selection without its own key refuses before dispatch. `TYPESAFE_MODEL`,

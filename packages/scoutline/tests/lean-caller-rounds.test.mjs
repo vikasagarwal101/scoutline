@@ -550,6 +550,77 @@ test("two rounds: a second round of new work spends a fresh search allowance", a
   }
 });
 
+// An oversized lead stays in the checkpoint, so the next round retries it and
+// re-derives the field reason from its own read; a document that then fits resolves.
+test("two rounds: an oversized lead is retried and the reason follows the read", async () => {
+  const root = await freshRoot();
+  const PAGE = "https://example.test/pkg";
+  let content = "package foo version 1.2.3 license MIT".padEnd(16385, ".");
+  const deps = { ...world({ [PAGE]: "x" }).deps(), read: async () => content,
+    judge: async ({ documents }) => ({ documents: documents.map((d) => ({ evidenceId: d.evidenceId, relevant: true, supportsClaim: true, refutesClaim: false })) }) };
+  const contract = { schemaVersion: 1, question: "What version is package foo?",
+    requirements: { version: { question: "Does package foo state a version?", schema: { enum: ["supported", "refuted", "disputed"] }, required: true } } };
+  let first, second, third;
+  try {
+    first = await startCallerRound({ storeRoot: root, requirements: REQUIREMENTS, contract, deps });
+    assert.equal(first.result.requirements.version.reason, "evidence_oversize");
+    const resume = { storeRoot: first.storeRoot, investigationRef: first.investigationRef, deps };
+    second = await continueCallerRound({ ...resume, expectedRevision: first.handoff.revision });
+    assert.equal(second.result.usage.readAttempts, 1, "round 2 retries the oversized lead");
+    assert.equal(second.result.requirements.version.reason, "evidence_oversize");
+    content = "package foo version 1.2.3 license MIT";
+    third = await continueCallerRound({ ...resume, expectedRevision: second.handoff.revision });
+    assert.equal(third.result.data.version, "supported");
+  } finally {
+    try { await third?.handle.release(); }
+    finally { try { await second?.handle.release(); }
+      finally { try { await first?.handle.release(); } finally { await fs.rm(root, { recursive: true, force: true }); } } }
+  }
+});
+
+test("an oversized reread does not hide evidence retained for the same URL", async () => {
+  const root = await freshRoot();
+  const url = "https://example.test/pkg";
+  const question = "What version is package foo?";
+  const originalContent = "Package foo has a README.";
+  let content = originalContent;
+  const deps = {
+    ...world({ [url]: originalContent }).deps(),
+    search: async (query) => query === question ? [{ url }] : [],
+    read: async () => content,
+    judge: async ({ documents }) => ({ documents: documents.map(({ evidenceId }) => ({
+      evidenceId,
+      relevant: false,
+      supportsClaim: false,
+      refutesClaim: false,
+    })) }),
+  };
+  const contract = { schemaVersion: 1, question, requirements: {
+    version: { question: "Does package foo state a version?", required: true,
+      schema: { enum: ["supported", "refuted", "disputed"] } },
+  } };
+  const input = { storeRoot: root, deps, judgeIdentity: "fixture", policyRevision: "1" };
+  try {
+    const first = await startCallerRound({ ...input, contract });
+    assert.equal(first.result.requirements.version.reason, "exhausted");
+    assert.equal(first.result.evidence[0]?.content, originalContent);
+
+    content = originalContent.padEnd(16385, ".");
+    const second = await continueCallerRound({
+      ...input,
+      investigationRef: first.investigationRef,
+      expectedRevision: first.handoff.revision,
+      leads: [{ url }],
+    });
+    assert.ok(second.result.acquisitionLog.some((event) =>
+      event.kind === "evidence-oversize-rejected" && event.detail === url));
+    assert.equal(second.result.evidence[0]?.content, originalContent);
+    assert.equal(second.result.requirements.version.reason, "exhausted");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // helper: continue a round from a prior handoff (uses the public API)
 // ---------------------------------------------------------------------------

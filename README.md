@@ -308,6 +308,11 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics, and stdout keeps its existing format and data.
+An unresolved field can report `evidence_oversize` in place of `exhausted`
+when at least one scoped URL was attempted and every attempted scoped URL
+was rejected for exceeding the per-document byte ceiling. Retained scoped
+evidence, evidence judged relevant, a failed read or search in scope, or no
+attempted scoped URL keeps the existing reason.
 
 Caller URL acquisition screens local hostname forms and non-public IP literals
 before the reader callback; remote Reader Providers retain control of DNS and
@@ -474,6 +479,8 @@ scoutline history clear --all                       # also wipes --save artifact
 ```
 
 `history note` also accepts repeatable evidence pairs (`--url <url> [--title <title>]`) and `--tags a,b` to attach provenance and tags to the explicit entry.
+
+`history recall --as-of <date>` and `history export --since <date>` accept ISO-8601 dates or digit-only epoch milliseconds from `0` through `8640000000000000`. An out-of-range epoch or an invalid calendar day in an ISO-shaped date returns `VALIDATION_ERROR`.
 
 **Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the directory is created 0700 and the files inside 0600, never uploaded), and query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in `scoutline init` (default: enabled, writing `"journal": true`); users who never run init get the enabled default too. Escape hatches: `--no-journal` on any single `search`/`read`/`research`/`science`/`investigate` call (rejected as `UNSUPPORTED_OPTION` everywhere else), or `config set journal false` / the init re-config menu to switch it off entirely. Science journaling follows the same warm/cold rules as web search.
 

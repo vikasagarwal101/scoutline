@@ -15,7 +15,7 @@ chat brief (ignores `--provider`; attaches `brief` after pack assembly).
 - **Sub-query planning precedence**: explicit pipes (`|`, escape literal with `\|`, max 8) > `--context <path>` (local notes file, max 256 KiB; the file stays local, while its derived sub-query strings are sent to search providers) > deterministic templates (deduped, capped at 5).
 - **Cost & Reader selection**: bills `N sub-queries × M arms` searches + up to `K` sources (`--sources`, default 5); per-source Reader retries and cross-provider fallback can bill more than one read per source. `--provider` pins search arms only; per-source reads walk configured `reader`-capable suppliers in registry order and fall back across them by default. `--no-fallback`, `SCOUTLINE_NO_FALLBACK=1`, or `config.fallbackEnabled: false` keeps only the initial Reader (preserving same-provider retries) in both plain and `--verify` modes.
 - **Partial degradation**: unread sources land in `coverage.unread` (`no-reader-supplier`, `reader-failed:<code>`). On fan-out, `coverage.arms` records each arm (`ok` or `dropped` with a closed reason code); a dropped arm is exit `0` while at least one arm succeeds (`coverage.armsUsed` keeps the planned count, so check `coverage.arms`).
-- **Budget & rejected flags**: `--max-chars` trims passages first and late sources last, stamping `compaction: { budget, ref }` (recover full pack via `scoutline history show <ref>`). `--depth`, `--arms`, `--budget-tokens`, and `--context-stdin` fail fast with `VALIDATION_ERROR` by design.
+- **Budget & rejected flags**: `--max-chars` trims passages first and late sources last; once one source or none is left, whole passages take over as far as the budget allows while preserving at least as much quoted text. This applies to plain packs. `--verify` keeps the ladder's trimmed passages. The projection carries `compaction: { budget, ref }` (recover full pack via `scoutline history show <ref>`). `--depth`, `--arms`, `--budget-tokens`, and `--context-stdin` fail fast with `VALIDATION_ERROR` by design.
 
 ## Claim Verification (`investigate --verify`)
 
@@ -41,6 +41,14 @@ question and `--verify`/`--synthesize`/`--context`/`--sources`/`--max-chars`.
 - **Executable supplier subset**: `tavily`, `exa`, `firecrawl`, `linkup`, `spider` (serving both search and reader over an injected transport). Selection keeps standard precedence (`--provider > SCOUTLINE_PROVIDER > routing > quota-ranked > zai` compatibility default, snapshot-sensitive); any resolved supplier outside the subset fails closed without rerouting.
 - **Physical ceiling & quota refresh**: acquisition, judge, and an observing producer share one finite physical-dispatch ceiling (`SCOUTLINE_REQUIREMENTS_MAX_PHYSICAL` may lower it to `1..48`, never raise); an opaque injected producer leaves its count unknown. After returning complete or partial results (even if a trailing `--save` fails), due quota refresh may contact configured quota-capable providers whose snapshot is stale or missing unless `--isolated` is passed ([process isolation](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#process-isolation---isolated)); preflight/error/interrupted runs suppress it.
 - **Redirect boundary**: acquisition refuses redirects on the supplier API hop; remote Readers control content-URL DNS resolution and redirects.
+- **Oversize sources.** An unresolved field can report `evidence_oversize` in place of `exhausted`
+  when at least one scoped URL was attempted and every attempted scoped URL
+  was rejected for exceeding the per-document byte ceiling. Retained scoped
+  evidence, evidence judged relevant, a failed read or search in scope, or no
+  attempted scoped URL keeps the existing reason. Shared queries and URLs with no
+  recorded origin count for every field. Field-specific queries count for
+  their own field. `coverageNotes` lists rejected URLs and sizes. A later
+  caller round can retry a rejected lead and report the new result.
 
 ## Workflow Mode (`investigate --workflow`, EXPERIMENTAL)
 
@@ -56,9 +64,11 @@ question, `--requirements*`, `--caller-request*`, and plain-mode controls.
 | --- | --- |
 | `comparison` | At most three cells total (entities × dimensions); include `{entity}` exactly once per dimension question. See `scoutline investigate --workflow --help` for a runnable request. **Consent-gated** semantic judging (`SCOUTLINE_JUDGE*` / `judge.*`); without consent, deterministic checks only and unresolved cells yield an honest partial (exit `1`). |
 | `monitor` | One explicit monitoring tick against caller-owned `stateRoot`. **Consent-gated** when semantic proof is needed; exits `2` on late-commit rejection. |
-| `extraction` | Structured extraction over retained `Version:`/`License:` release-manifest text (`claimedUrl` is unverified attribution). Candidate judgments route **ONLY** through the authorized runtime judge (**consent-gated**; caller-supplied `judgeTransmission`/`authorizedRuntimeJudge` are rejected). Without consent, returns an honest partial (exit `1`). |
+| `extraction` | Structured extraction over retained `Version:`/`License:` release-manifest text (`claimedUrl` is unverified attribution). Dispatches and counts zero searches (`usage.searches: 0`; physical acquisition remains `0`). Candidate judgments route **ONLY** through the authorized runtime judge (**consent-gated**; caller-supplied `judgeTransmission`/`authorizedRuntimeJudge` are rejected). Without consent, returns an honest partial (exit `1`). |
 | `audit` | Literal implementation claims against one pinned commit of an **existing local repository** via bounded local Git object reads only (no fetch, no hooks, no shell, no provider/judge runtime). Reports incomplete coverage if the read deadline is reached. |
 | `resolution` | Conflicting-evidence resolution of a **software-release license** under declared scope and alternatives — not a general conflict resolver. The request must set `"domain": "software-release-license"`; a missing or unsupported domain is rejected with `VALIDATION_ERROR` before any runtime, search, read or judge work. See `scoutline investigate --workflow --help` for a runnable request. **Consent-gated** semantic runtime. The default runtime has no registered resolution extractor, so it can return partial evidence without selecting a value. |
+
+Each row in `parse.fields[]` describes one bound field. A proposed row contains a candidate value even if a sibling abstains. A missing row reports `absent` or `unsupported-value`. An ambiguous row reports `conflicting-values`, `repeated-identical`, or `unsupported-value`.
 
 - **Integrity digests**: verify `resultSha256` over UTF-8 bytes of `JSON.stringify` of the delivered redacted object with its own `resultSha256` field removed (a `comparison` `engine` object carries its own digest computed the same way).
 - **Exit codes & post-run refresh**: `0` complete, `1` honest partial, `2` monitor late-commit rejection, `130` interrupted (`cancelled: true`, `stopReason: "cancelled"` where earned). Completed workflows with provider acquisition can trigger ordinary due quota refresh outside the attempt ledger.
@@ -84,6 +94,10 @@ Configure judge route, model, API key, and consent via
 
 - On `investigate --requirements` and `investigate --workflow`, **exit 1 is a valid structured partial on stdout**, not an error crash (preflight and validation failures emit error JSON on stderr instead).
 - Common partial causes: judging disabled (missing `SCOUTLINE_JUDGE_TRANSMIT=1` / `transmitConsent: true`), indeterminate judgment (`support_unknown` inside the `[0.1, 0.9]` trial band or `null` classifications), missing extractor (such as default `resolution`), or incomplete coverage/deadline (`audit`).
+- An unresolved classification field reports `judge_budget_exhausted` when
+  the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+  current retained evidence. Specific reasons such as a judge failure,
+  deadline, unresolved dependency, or unmet counterevidence round take precedence.
 - If the CLI prints `semantic judging disabled` on stderr, effective judge transmission was off and an eligible semantic field remained unresolved. The notice does not change structured stdout.
 - **What agents should do**: parse the stdout JSON (`status`, `outcomes` / `cells` / `report` / `resolution`, `evidence`, `usage`, `stopReason`). Use accepted fields and report unresolved/indeterminate reasons to the caller — **do not blindly retry the same command**.
 

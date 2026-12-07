@@ -433,6 +433,8 @@ scoutline history clear                             # clears journal entries onl
 scoutline history clear --all                       # also wipes --save artifacts + masters
 ```
 
+`history recall --as-of <date>` and `history export --since <date>` accept ISO-8601 dates or digit-only epoch milliseconds from `0` through `8640000000000000`. An out-of-range epoch or an invalid calendar day in an ISO-shaped date returns `VALIDATION_ERROR`.
+
 **Privacy**: the journal is local-only (`~/.scoutline/artifacts/` — the
 directory is created 0700 and the files inside 0600, never uploaded), and
 query text passes the configured-secrets redaction seam before it is written. Disclosure is one prompt in
@@ -679,8 +681,11 @@ billable searches + up to K sources (per-source Reader retries and
 fallback attempts may bill more than one read).
 
 Controls: `--sources <n>`, `--max-chars <n>` (passages trim first, late
-sources drop; the full untrimmed pack is saved and recoverable via
-`scoutline history show <ref>`), `--no-cache`, `--no-journal`,
+sources drop; once one source or none is left, whole passages take over as far as
+the budget allows while preserving at least as much quoted text. This
+applies to plain packs. `--verify` keeps the ladder's trimmed passages; the full untrimmed pack is
+saved and recoverable via `scoutline history show <ref>`), `--no-cache`,
+`--no-journal`,
 `--no-fallback`, `--save`, `--isolated`. Sources surfaced but unread land
 in `coverage.unread` with a reason code — never silently dropped. On a fan-out, `coverage.arms`
 records each planned arm in plan order — `ok` with the rows it returned
@@ -725,6 +730,21 @@ When effective judge transmission is off and an eligible semantic field remains
 unresolved for lack of a judge, requirements, caller start/continue, and
 judge-backed workflows emit one stderr notice per run. Other partial reasons
 keep their existing diagnostics. Stdout and saved results stay unchanged.
+
+An unresolved classification field reports `judge_budget_exhausted` when
+the shared `limits.maxJudgeAttempts` cap prevents judgment on its
+current retained evidence. Specific reasons such as a judge failure,
+deadline, unresolved dependency, or unmet counterevidence round take precedence.
+
+An unresolved field can report `evidence_oversize` in place of `exhausted`
+when at least one scoped URL was attempted and every attempted scoped URL
+was rejected for exceeding the per-document byte ceiling. Retained scoped
+evidence, evidence judged relevant, a failed read or search in scope, or no
+attempted scoped URL keeps the existing reason.
+Shared queries and URLs with no recorded origin count for every field.
+Field-specific queries count for their own field. `coverageNotes` lists
+rejected URLs and sizes.
+
 No selected-route/model fallback occurs. See [judge configuration](https://github.com/vikasagarwal101/scoutline/blob/main/docs/configuration.md#investigation-judge).
 Fake-HTTP fixtures do not establish live account access or semantic accuracy.
 Experimental:
@@ -841,9 +861,13 @@ Use at most three cells total (entities × dimensions). Each dimension question 
 
 **Extraction**
 
+Runs over the caller-retained manifest with zero web searches dispatched or counted (`usage.searches: 0`; physical acquisition remains `0`). Candidate judgment remains consent-gated through the authorized runtime judge.
+
 ```json
 {"schemaVersion":1,"kind":"extraction","request":{"manifestText":"Version: 2.4.0\nLicense: MIT\n","admission":{"materialClass":"synthetic","claimedUrl":"https://example.org/releases/2.4.0","title":"Release manifest"}}}
 ```
+
+Each row in `parse.fields[]` describes one bound field. A proposed row contains a candidate value even if a sibling abstains. A missing row reports `absent` or `unsupported-value`. An ambiguous row reports `conflicting-values`, `repeated-identical`, or `unsupported-value`.
 
 **Audit**
 

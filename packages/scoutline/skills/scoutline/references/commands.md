@@ -50,7 +50,7 @@ and ordered merged results; pinned search checks query and ordered results for
 the same capability and effective supplier); when no eligible full entry
 matches, the search writes a full entry instead.
 
-- **Prefer `scoutline history recall "<query>"`** offline before re-running a search (`--as-of <date>` filters historically; bodies are not stored without `--save`).
+- **Prefer `scoutline history recall "<query>"`** offline before re-running a search (`--as-of <date>` filters inclusively `<=` using ISO-8601 or digit-only epoch milliseconds from `0` through `8640000000000000`; bodies are not stored without `--save`).
 - Escape hatches: `--no-journal` for one call, `scoutline config set journal false` globally.
 
 ```bash

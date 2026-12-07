@@ -108,10 +108,16 @@ Kinds (each maps to one reviewed engine-backed consumer):
   extraction   Structured extraction over ONE caller-retained public or
                synthetic release-manifest text (closed document set; the
                claimed URL is attribution, never verified origin).
+               Dispatches and counts zero web searches (physical
+               acquisition remains 0).
                request: { manifestText, admission: { materialClass,
                claimedUrl, title } } — judgment routes ONLY through the
                authorized runtime judge (consent-gated); a request may
-               never carry its own judge.
+               never carry its own judge. When parse.fields[] abstains,
+               missing rows set reason to absent or unsupported-value and
+               ambiguous rows set conflicting-values, repeated-identical,
+               or unsupported-value without proposing a value, while valid
+               sibling fields preserve status "proposed".
   audit        Literal implementation claims against ONE pinned revision
                of an EXISTING local repository (bounded local Git object
                reads; no fetch, no hooks, no shell).

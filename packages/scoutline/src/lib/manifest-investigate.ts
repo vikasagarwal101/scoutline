@@ -22,10 +22,9 @@
  * later mutation of the caller's input object cannot reach the record,
  * the read seam, or the parse report.
  *
- * CLOSED DOCUMENT SET — no fake acquisition. This slice configures NO
- * external search: the search dependency refuses loudly and the engine
- * records search-failed events (a failed search is never coverage, and
- * nothing is faked as a successful one). Contrary coverage for the
+ * CLOSED DOCUMENT SET — the engine skips planned searches because the
+ * manifest is already retained. No search attempts or failures are
+ * recorded. Contrary coverage for the
  * slice's fields closes through the engine's closed-evidence capability
  * (deps.closedEvidence, a private adapter capability declared HERE —
  * never a client-assertable contract key): the retained manifest record
@@ -337,10 +336,7 @@ export function buildManifestDeps(
   }
   const deps = {
     now: input.now ?? (() => 0),
-    // Closed document set: NO external acquisition is configured. The
-    // search dependency REFUSES — the engine logs search-failed and a
-    // failed counterevidence search is not coverage, so nothing is
-    // faked.
+    // Defensive guard: a retained-only manifest must never dispatch a search.
     search: async () => {
       throw Object.assign(new Error("Manifest closed-document-set: no acquisition configured."), {
         code: "MANIFEST_NO_ACQUISITION",
@@ -368,6 +364,7 @@ export function buildManifestDeps(
     // close contrary coverage only while its retained bytes match the
     // admission digest.
     closedEvidence: {
+      skipSearch: true as const,
       sources: [{ url: record.url, sha256: record.url.slice("urn:x-scoutline:manifest:sha256-".length) }],
       fieldSources: Object.fromEntries(
         Object.keys(RELEASE_MANIFEST_FIELD_BINDINGS).map((field) => [field, [record.url]]),

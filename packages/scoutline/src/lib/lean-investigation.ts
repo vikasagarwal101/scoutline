@@ -237,8 +237,8 @@ export interface LeanDispatchOptions {
  * basis ONLY while every source its obligation names is currently
  * retained byte-exact. Nothing else changes: the open-search contrary
  * policy, the frozen query plan and the acceptCandidate/final-context
- * proof machinery are untouched, and no search is faked as successful —
- * acquisition events keep reporting honest refusals.
+ * proof machinery are untouched. Skipped searches contribute neither
+ * acquisition events nor evidence of coverage.
  */
 export interface LeanClosedEvidenceSource {
   readonly url: string;
@@ -247,6 +247,8 @@ export interface LeanClosedEvidenceSource {
 }
 
 export interface LeanClosedEvidence {
+  /** All acquisition inputs are already supplied; never dispatch planned searches. */
+  readonly skipSearch?: true;
   /** Distinct declared sources: identity + digest of the retained bytes. */
   readonly sources: readonly LeanClosedEvidenceSource[];
   /** Per-field required source urls (⊆ sources). A field not named here
@@ -266,6 +268,9 @@ function validateClosedEvidence(
   if (declaration === undefined) return undefined;
   if (!isPlainObject(declaration)) {
     throw new ValidationError("closedEvidence must be an object.");
+  }
+  if (Object.hasOwn(declaration, "skipSearch") && declaration.skipSearch !== true) {
+    throw new ValidationError("closedEvidence.skipSearch must be true when supplied.");
   }
   if (!Array.isArray(declaration.sources) || declaration.sources.length === 0 ||
       declaration.sources.length > LEAN_LIMIT_CEILINGS.maxUniqueReads) {
@@ -1743,6 +1748,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
     };
 
     const nextUnissuedQuery = (index: number): number => {
+      if (closedDeclaration?.skipSearch === true) return plan.length;
       while (index < plan.length && issuedQueries.has(plan[index]!.query)) index += 1;
       return index;
     };
@@ -2232,6 +2238,9 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         const hasUnknownFlag = f.assessmentHistory
           .at(-1)
           ?.some((d) => d.relevant === null || d.supportsClaim === null || d.refutesClaim === null);
+        const missedEnumJudgment = f.req.schema.mode === "classification" && evidence.length > 0 &&
+          f.lastJudgedKey !== evidenceKey() && judgeCalls + candidateJudgeCalls >= limits.maxJudgeAttempts &&
+          (reason === "exhausted" || reason === "limits_reached");
         const finalReason =
           f.stopReason !== null
             ? f.stopReason
@@ -2264,7 +2273,11 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
                             : (hasClearSide || hasUnknownFlag) && reason === "exhausted"
                               ? "uncertain_evidence"
                               : reason;
-        f.terminal = { status: "unresolved", reason: finalReason };
+        // Only replace generic exhaustion/uncertainty. A failure, deadline,
+        // unresolved prerequisite or unmet counter-round retains its own cause.
+        const budgetWasBinding = missedEnumJudgment &&
+          (finalReason === "exhausted" || finalReason === "limits_reached" || finalReason === "uncertain_evidence");
+        f.terminal = { status: "unresolved", reason: budgetWasBinding ? "judge_budget_exhausted" : finalReason };
         terminalizedCount += 1;
       }
       return terminalizedCount;
@@ -3961,6 +3974,29 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         }
         if (!withdrew) break;
       }
+      // Terminal diagnostic only: acquisition, admission and retention are
+      // unchanged. The generic exhaustion label is replaced for a field when
+      // at least one scoped URL was attempted and every attempted scoped URL
+      // was rejected as oversized. The scope includes URLs from the field's
+      // own queries, the shared query, and URLs without recorded origin.
+      // Retained scoped evidence, relevant evidence, or a failed search in
+      // scope keeps the existing reason.
+      const oversizeUrls = new Set(
+        log.filter((event) => event.kind === "evidence-oversize-rejected").map((event) => event.detail),
+      );
+      const owedToField = (query: string, f: FieldState): boolean =>
+        query === compiled.question || plan.some((p) => p.query === query && p.fieldId === f.id);
+      const scopedToField = (url: string, f: FieldState): boolean => {
+        const origins = originsByUrl.get(url);
+        return origins === undefined || origins.size === 0 || [...origins].some((q) => owedToField(q, f));
+      };
+      const oversizeOnly = (f: FieldState): boolean => {
+        const attempts = [...attemptedUrls].filter((url) => scopedToField(url, f));
+        return attempts.length > 0 && attempts.every((url) => oversizeUrls.has(url)) &&
+          !evidence.some((record) => scopedToField(record.url, f)) &&
+          f.relevantEvidenceIds.length === 0 &&
+          !log.some((event) => event.kind === "search-failed" && owedToField(event.detail, f));
+      };
       const rows: Record<string, LeanFieldRow> = {};
       const data: Record<string, string> = {};
       let satisfied = 0;
@@ -4013,7 +4049,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
         } else {
           rows[f.id] = {
             status: "unresolved",
-            reason: terminal.reason,
+            reason: terminal.reason === "exhausted" && oversizeOnly(f) ? "evidence_oversize" : terminal.reason,
             required: f.req.required,
             evidenceIds: [...f.relevantEvidenceIds],
             judgmentCount: f.judgmentCount,

@@ -69,6 +69,7 @@ import {
   type ArmDropReason,
   type EvidenceArm,
   type EvidencePack,
+  type EvidencePassage,
   type EvidenceSource,
 } from "../capabilities/investigation.js";
 import type { FusionMode } from "../lib/config-store.js";
@@ -79,7 +80,7 @@ import type { ConsumptionSink } from "../lib/consumption.js";
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { ScoutlineError, UnsupportedCapabilityError, ValidationError } from "../lib/errors.js";
 import { redactSecrets } from "../lib/redact.js";
-import { applyBudget, type BudgetCompaction, type LadderRule } from "../lib/output-budget.js";
+import { applyBudget, COMPACTION_STAMP_RESERVE, measurePayload, type BudgetCompaction, type LadderRule } from "../lib/output-budget.js";
 import { persistCompaction } from "../lib/output-budget-persistence.js";
 import {
   executeFanoutPlan,
@@ -195,10 +196,12 @@ Options:
                       (positive integer; default 5).
   --max-chars <n>     Fit the pack in ~<n> chars (passages trim first —
                       quotes truncate, charRange adjusts — then late
-                      sources drop; question/subQueries/coverage are
-                      never cut; the full untrimmed pack is saved to the
-                      artifacts store — recover with
-                      "scoutline history show").
+                      sources drop; with one source or none left, whole
+                      passages take over as far as the budget allows
+                      without reducing total quoted text (plain packs only);
+                      question/subQueries/coverage are never cut; the
+                      full untrimmed pack is saved to the artifacts
+                      store — recover with "scoutline history show").
   --verify            Claim-corroboration mode: the positional becomes a
                       STATEMENT; sentence-claims (<= 8, fail-loud) are the
                       sub-query grid verbatim; the pack gains a verify
@@ -611,6 +614,41 @@ async function applyInvestigateOutputBudget(
   if (maxChars === undefined || result.kind !== "data") return result;
   const outcome = applyBudget(result.data, maxChars, INVESTIGATE_LADDER);
   if (outcome.compaction === undefined) return result;
+  let projection = outcome.projection as EvidencePack;
+  // With at most one source left, offer whole passages in rank order — the
+  // top source first, then the sources the ladder dropped — as many as fit.
+  // Take them only when they carry at least as much quote text as the trimmed
+  // projection: a long leading excerpt is evidence too. Otherwise keep the
+  // projection and restore each trimmed passage that fits whole. Verify-mode
+  // pointers address the original passage indices; leave those packs alone.
+  if (!projection.verify && projection.sources.length <= 1) {
+    const fits = (sources: readonly EvidenceSource[]) =>
+      measurePayload({ ...projection, sources }) + COMPACTION_STAMP_RESERVE <= maxChars;
+    const quoteChars = (sources: readonly EvidenceSource[]) =>
+      sources.reduce((n, s) => n + s.passages.reduce((m, p) => m + p.quote.length, 0), 0);
+    let whole: EvidenceSource | undefined;
+    for (const source of result.data.sources) {
+      const passages: EvidencePassage[] = [];
+      for (const passage of source.passages) {
+        if (fits([{ ...source, passages: [...passages, passage] }])) passages.push(passage);
+      }
+      if (passages.length > 0) {
+        whole = { ...source, passages };
+        break;
+      }
+    }
+    const [kept] = projection.sources;
+    if (whole !== undefined && quoteChars([whole]) >= quoteChars(projection.sources)) {
+      projection = { ...projection, sources: [whole] };
+    } else if (kept !== undefined) {
+      const passages = [...kept.passages];
+      for (const [i, passage] of (result.data.sources[0]?.passages ?? []).entries()) {
+        const restored = [...passages.slice(0, i), passage, ...passages.slice(i + 1)];
+        if (passage.quote !== passages[i]?.quote && fits([{ ...kept, passages: restored }])) passages[i] = passage;
+      }
+      projection = { ...projection, sources: [{ ...kept, passages }] };
+    }
+  }
   const redactedEnvelope = redactSecrets(result.data, options.deps.secrets);
   const compaction: BudgetCompaction = await persistCompaction(
     redactedEnvelope,
@@ -633,7 +671,7 @@ async function applyInvestigateOutputBudget(
   return {
     kind: "data",
     data: {
-      ...(outcome.projection as EvidencePack & Record<string, unknown>),
+      ...projection,
       compaction,
     },
   };

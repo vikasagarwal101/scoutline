@@ -1,0 +1,141 @@
+name: Publish Scoutline
+
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a release tag
+        run: |
+          if [[ "$GITHUB_REF" != "refs/tags/$GITHUB_REF_NAME" ||
+                ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Dispatch this workflow on a release tag, such as v0.28.0.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact release commit and CI result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_REF")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event push --commit "$GITHUB_SHA" --limit 2 \
+            --json headSha,headBranch,event,workflowName,status,conclusion)
+          jq -e --arg sha "$GITHUB_SHA" '
+            length == 1 and
+            (.[0] | .headSha == $sha and .headBranch == "main" and
+              .event == "push" and .workflowName == "ci" and
+              .status == "completed" and .conclusion == "success")
+          ' <<< "$runs" > /dev/null || {
+            echo "Expected one successful main CI run for $GITHUB_SHA." >&2
+            exit 1
+          }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Build, test, and pack
+        working-directory: packages/scoutline
+        run: |
+          node --input-type=module - <<'JS'
+          import { readFileSync } from "node:fs";
+          const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
+          if (name !== "scoutline" || `v${version}` !== process.env.GITHUB_REF_NAME) {
+            throw new Error("Package name or version does not match the Scoutline release tag");
+          }
+          JS
+          npm ci
+          npm run test:offline
+          node --test tests/*.test.js
+          mkdir "$RUNNER_TEMP/scoutline-release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/scoutline-release"
+      - name: Read notes from the release commit
+        run: |
+          awk -v heading="## [${GITHUB_REF_NAME#v}]" '
+            index($0, heading " - ") == 1 { in_release = 1; next }
+            in_release && /^## / { exit }
+            in_release { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/scoutline-release/notes.md"
+          grep -q '[[:alnum:][:punct:]]' "$RUNNER_TEMP/scoutline-release/notes.md"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scoutline-release
+          path: ${{ runner.temp }}/scoutline-release
+          if-no-files-found: error
+
+  npm:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.1'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: scoutline-release
+          path: ${{ runner.temp }}/scoutline-release
+      - name: Publish the tested package through npm OIDC
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
+            --jq '.object | select(.type == "commit").sha')
+          test "$tag_sha" = "$GITHUB_SHA"
+          version=${GITHUB_REF_NAME#v}
+          latest=$(npm --userconfig=/dev/null view scoutline dist-tags.latest --prefer-online)
+          if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$version" = "$latest" ||
+                $(printf '%s\n' "$latest" "$version" | sort -V | tail -1) != "$version" ]]; then
+            echo "Release $version must be newer than npm latest ($latest)." >&2
+            exit 1
+          fi
+          npm publish --ignore-scripts "$RUNNER_TEMP/scoutline-release/scoutline-$version.tgz"
+
+  github-release:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: scoutline-release
+          path: ${{ runner.temp }}/scoutline-release
+      - name: Verify registry availability and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for attempt in {1..6}; do
+            if [[ $(npm view "scoutline@$version" version --prefer-online --fetch-retries=0) == "$version" ]]; then
+              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
+                --jq '.object | select(.type == "commit").sha')
+              test "$tag_sha" = "$GITHUB_SHA"
+              gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+                --title "$version" --notes-file "$RUNNER_TEMP/scoutline-release/notes.md"
+              exit 0
+            fi
+            if (( attempt < 6 )); then sleep 10; fi
+          done
+          echo "npm has not served scoutline@$version yet. Re-run the failed job after propagation." >&2
+          exit 1

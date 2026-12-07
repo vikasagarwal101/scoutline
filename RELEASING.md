@@ -1,8 +1,33 @@
 # Releasing Scoutline
 
-This project uses manual releases with Git tags and release notes taken from curated notes or derived from CHANGELOG.md.
+Scoutline releases use Git tags and release notes from CHANGELOG.md. The manual release path also accepts curated notes.
 
-**Preferred:** run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise the local gates without shipping; a dry run stops before the CI wait, which needs the pushed commit). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, meaningful release notes, tag placement, the CI wait on the pushed commit, and registry propagation. The manual checklist remains as the reference for what it does.
+For a manual release, run `scripts/release.sh <X.Y.Z>` (add `--dry-run` to exercise the local gates without shipping; a dry run stops before the CI wait, which needs the pushed commit). It encodes the checklist below with fail-loud gates on the steps that have historically failed silently — `main`-branch/clean-tree/absent-tag preflight, the CHANGELOG retitle, meaningful release notes, tag placement, the CI wait on the pushed commit, and registry propagation. The manual checklist remains as the reference for what it does.
+
+## Trusted publishing with GitHub Actions
+
+One-time setup requires an npm maintainer signed in with 2FA. In the settings for [scoutline on npm](https://www.npmjs.com/package/scoutline), add a GitHub Actions trusted publisher with these values. Enable direct publishing to allow the workflow to run `npm publish`.
+
+| Field | Value |
+| --- | --- |
+| Owner | `vikasagarwal101` |
+| Repository | `scoutline` |
+| Workflow filename | `publish.yml` |
+| Environment | `npm-release` |
+
+In GitHub, configure the `npm-release` environment to allow deployment from release tags (`v*`). The workflow file must be on `main` before creating a tag for this path. See [npm's trusted publishing guide](https://docs.npmjs.com/trusted-publishers/) for the provider settings.
+
+For each release, prepare it from a clean, current `main`:
+
+```bash
+version=0.28.0
+scripts/release.sh "$version" --prepare-only
+gh workflow run publish.yml --ref "v$version" --repo vikasagarwal101/scoutline
+```
+
+Set `version` to the chosen release number. Preparation runs the local gates, pushes the version commit and tag together, and waits for that commit's `main` CI. The workflow runs from the tag so npm provenance identifies the release source. It checks the exact commit and successful CI, tests and packs the package, then publishes the tarball with OIDC. Once npm serves that version, the workflow creates the GitHub release from the tagged changelog. The trusted path takes its notes from CHANGELOG.md and always requires CI.
+
+If a job fails, inspect the run before restarting. When npm has already published the version, use GitHub Actions' **Re-run failed jobs** to retry the GitHub release job. The manual release path remains available for releases that have yet to be prepared.
 
 ## Release notes
 

@@ -935,13 +935,13 @@ test("judge input is pinned to the digest-derived opaque locator, never the clai
 
 const run = (text, judge) => mi.investigateReleaseManifest(FLOW_INPUT(text, judge));
 
-test("flow: closed document set refuses search without recording success", async () => {
-  const judge = offlineJudge();
-  const { result } = await run(EXACT, judge);
-  const failedSearches = result.acquisitionLog.filter((e) => e.kind === "search-failed");
-  assert.ok(failedSearches.length > 0, "search refusal must be recorded, not swallowed");
-  // No successful search events exist at all — nothing was faked.
-  assert.equal(result.acquisitionLog.filter((e) => e.kind === "search").length, 0);
+test("flow: a retained manifest skips web searches with or without judge consent", async () => {
+  for (const judge of [offlineJudge(), null]) {
+    const { result } = await run(EXACT, judge);
+    assert.equal(result.usage.searches, 0);
+    assert.deepEqual(result.acquisitionLog.filter(e => e.kind.startsWith("search")), []);
+    assert.deepEqual(result.data, judge ? { version: "2.4.0", license: "MIT" } : {});
+  }
 });
 
 test("flow: judged-clean manifest ACCEPTS over the closed declared source set", async () => {

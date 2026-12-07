@@ -247,6 +247,8 @@ export interface LeanClosedEvidenceSource {
 }
 
 export interface LeanClosedEvidence {
+  /** All acquisition inputs are already supplied; never dispatch planned searches. */
+  readonly skipSearch?: true;
   /** Distinct declared sources: identity + digest of the retained bytes. */
   readonly sources: readonly LeanClosedEvidenceSource[];
   /** Per-field required source urls (⊆ sources). A field not named here
@@ -1743,6 +1745,7 @@ export async function runLeanInvestigation(input: unknown, deps: LeanDeps): Prom
     };
 
     const nextUnissuedQuery = (index: number): number => {
+      if (closedDeclaration?.skipSearch === true) return plan.length;
       while (index < plan.length && issuedQueries.has(plan[index]!.query)) index += 1;
       return index;
     };

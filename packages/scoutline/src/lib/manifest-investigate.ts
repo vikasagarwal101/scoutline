@@ -337,10 +337,7 @@ export function buildManifestDeps(
   }
   const deps = {
     now: input.now ?? (() => 0),
-    // Closed document set: NO external acquisition is configured. The
-    // search dependency REFUSES — the engine logs search-failed and a
-    // failed counterevidence search is not coverage, so nothing is
-    // faked.
+    // Defensive guard: a retained-only manifest must never dispatch a search.
     search: async () => {
       throw Object.assign(new Error("Manifest closed-document-set: no acquisition configured."), {
         code: "MANIFEST_NO_ACQUISITION",
@@ -368,6 +365,7 @@ export function buildManifestDeps(
     // close contrary coverage only while its retained bytes match the
     // admission digest.
     closedEvidence: {
+      skipSearch: true as const,
       sources: [{ url: record.url, sha256: record.url.slice("urn:x-scoutline:manifest:sha256-".length) }],
       fieldSources: Object.fromEntries(
         Object.keys(RELEASE_MANIFEST_FIELD_BINDINGS).map((field) => [field, [record.url]]),

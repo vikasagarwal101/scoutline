@@ -894,8 +894,11 @@ applied to every claim's judgment, and `limits` may only lower the engine's
 ceilings: it accepts `readBatchSize`, `maxUniqueReads`, `maxSearchAttempts`,
 `maxJudgeAttempts` and `deadlineMs`. One run admits at most 3 fields (one per
 claim), 7 searches, 6 unique reads and one shared judge budget. The
-`question`, each `id`, `claim` and source `title` are
-non-empty text of at most 512 UTF-8 bytes. Each alternative is reported with
+`question`, each `id`, `claim` and source `title` are non-empty text of at
+most 512 UTF-8 bytes. `scope` keys must be non-empty and its values strings;
+each criterion must be a non-empty string. Their length is not capped here:
+the shared engine bounds the assembled judge context, and the CLI caps the
+whole request at 1 MiB. Each alternative is reported with
 its verdict and the evidence IDs that support or refute it; `gaps` name the
 blocked `claim:<id>`, a declared `source:<id>` that is unread, unassessed or
 of unknown relevance, or the single `selection` gap.

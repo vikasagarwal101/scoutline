@@ -29,7 +29,7 @@ Set `version` to the chosen release number. Preparation runs the local gates, pu
 
 Use `--dry-run` by itself to rehearse. `--prepare-only` rejects `--dry-run`, `--skip-ci-wait`, and `--notes-file`. If a [CI lookup](#ci-wait-before-publishing) reaches the 10-run response limit, preparation stops with the tag pushed and publication pending because the results may be truncated.
 
-If a job fails, inspect the run before restarting. Missing (`404`), request-timeout (`408`), rate-limit (`429`), and transient `5xx`/transport responses are retried within the 20-minute window; authorization errors (`401`/`403`) and malformed or unexpected metadata fail fast, and a tag mismatch fails after the visibility wait ends. Once the `npm` job has uploaded the package, **do not** re-run `npm` or re-tag: wait for visibility if needed and use GitHub Actions' **Re-run failed jobs** to retry only `github-release`. The manual release path remains available for releases that have yet to be prepared.
+If a job fails, inspect the run before restarting. Missing (`404`), request-timeout (`408`), rate-limit (`429`), and transient `5xx`/transport responses are retried within the 20-minute window; authorization errors (`401`/`403`/`407`), malformed or unexpected metadata, or other terminal HTTP/transport responses fail fast, and a tag mismatch fails after the visibility wait ends. Once the `npm` job has uploaded the package, **do not** re-run `npm` or re-tag: wait for visibility if needed and use GitHub Actions' **Re-run failed jobs** to retry only `github-release`. The manual release path remains available for releases that have yet to be prepared.
 
 ## Release notes
 

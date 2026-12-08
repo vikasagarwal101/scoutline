@@ -3623,11 +3623,14 @@ async function handleRepo(
         : undefined;
   // save-artifacts T4: one save hook for this run (inert unless main wired
   // a save). args = the provider-influencing allow-list only.
+  // #551: record the depth THIS verb dispatched. search/read accept the
+  // flag but never send it; brief dispatches its own strict parse.
+  const dispatchedDepth = command === "tree" ? depth : command === "brief" ? briefDepth : undefined;
   const repoSaveArgs = {
     ...(deps.provider !== undefined ? { provider: deps.provider } : {}),
     ...(deps.fallbackEnabled ? {} : { "no-fallback": true }),
     ...(noCache ? { "no-cache": true } : {}),
-    ...(depth !== undefined ? { depth } : {}),
+    ...(dispatchedDepth !== undefined ? { depth: dispatchedDepth } : {}),
   };
   const save = createSaveArtifactHook(deps, {
     command: "repo",

@@ -95,7 +95,7 @@ video are unsupported. Reader returns Markdown. See the
 When no search provider is configured and neither `--provider` nor
 `SCOUTLINE_PROVIDER` is set, `search` and the plain, requirements-mode,
 caller-assisted (`start`/`continue`), and workflow (`--workflow`
-comparison/resolution) `investigate` paths report a setup hint before provider
+comparison/monitor/resolution) `investigate` paths report a setup hint before provider
 dispatch. Request and contract validation still runs first. Run `scoutline
 init` or set a provider API key. Under the same conditions, `doctor` shows the
 hint and retains its provider matrix, with or without `--no-tools`.

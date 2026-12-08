@@ -131,7 +131,7 @@ jobs:
             echo "$1 Tag ${GITHUB_REF_NAME:-unknown} at ${GITHUB_SHA:-unknown}. Run: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-unknown}/actions/runs/${GITHUB_RUN_ID:-unknown}. The npm upload already completed; only rerun failed jobs (do not re-run npm publish)." >&2
             exit 1
           }
-          trap 'fail_release "Interrupted while waiting for public npm visibility of scoutline@${version:-unknown}."' HUP INT TERM
+          trap 'fail_release "Interrupted during the GitHub release job."' HUP INT TERM
 
           if [[ "${GITHUB_REF:-}" != "refs/tags/${GITHUB_REF_NAME:-}" ||
                 ! "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||

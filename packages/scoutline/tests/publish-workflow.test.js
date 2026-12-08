@@ -24,6 +24,7 @@ const TEST_TAG = `v${TEST_VERSION}`;
 const TEST_SHA = "141cac5cb699884492cc3ef277bd5d93ca2459a1";
 const OTHER_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const TEST_REPO = "vikasagarwal101/scoutline";
+const TEST_RUN_ID = "48146418046";
 const METADATA_URL = `https://registry.npmjs.org/scoutline/${TEST_VERSION}`;
 const TARBALL_URL = `https://registry.npmjs.org/scoutline/-/scoutline-${TEST_VERSION}.tgz`;
 const INITIAL_EPOCH = 1_796_760_000;
@@ -226,6 +227,7 @@ async function createFixture(curlState, tagSha = TEST_SHA) {
       GITHUB_REF_NAME: TEST_TAG,
       GITHUB_SHA: TEST_SHA,
       GITHUB_REPOSITORY: TEST_REPO,
+      GITHUB_RUN_ID: TEST_RUN_ID,
       WORKFLOW_START_EPOCH: String(INITIAL_EPOCH),
       WORKFLOW_CLOCK_FILE: clockFile,
       WORKFLOW_CALL_LOG: logFile,
@@ -396,7 +398,7 @@ describe("publish.yml github-release npm visibility gate", () => {
       assert.ok(elapsed >= 1185 && elapsed <= 1200, `expected ~20m deadline, got ${elapsed}s`);
       assert.match(res.stderr, /Timed out after \d+s/);
       assert.match(res.stderr, new RegExp(`Tag ${TEST_TAG} at ${TEST_SHA}`));
-      assert.match(res.stderr, new RegExp(`${TEST_REPO}/actions/runs/`));
+      assert.match(res.stderr, new RegExp(`${TEST_REPO}/actions/runs/${TEST_RUN_ID}`));
       assert.match(res.stderr, /upload already completed/i);
       assert.match(res.stderr, /only rerun failed jobs/i);
 

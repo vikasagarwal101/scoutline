@@ -365,7 +365,7 @@ describe("publish.yml github-release npm visibility gate", () => {
     }
   });
 
-  it("handles >50s delayed 404 then metadata before tarball, and proves that delay fails the old 50s window", async () => {
+  it("handles >50s delayed 404 then metadata before tarball, and models the pre-change 50s window failing on that delay", async () => {
     const { script } = await extractGithubReleaseScript();
     const scenario = {
       rules: [
@@ -376,6 +376,8 @@ describe("publish.yml github-release npm visibility gate", () => {
       ],
     };
 
+    // Model the pre-change 6-attempt / 10s-sleep (~50s) loop directly rather than reading git history
+    // so the test stays independent of shallow CI checkouts.
     const oldFx = await createWorkflowFixture(scenario);
     try {
       const oldGateScript = `
@@ -576,6 +578,42 @@ describe("publish.yml github-release npm visibility gate", () => {
       assert.equal(log.filter((e) => e.kind === "cmd" && e.cmd === "npm").length, 0);
     } finally {
       await fx.close();
+    }
+  });
+
+  it("reports upload-completed recovery when gh api or gh release create fails", async () => {
+    const { script } = await extractGithubReleaseScript();
+    const readyScenario = {
+      rules: [
+        { url: METADATA_URL, status: 200, body: validMetadata() },
+        { url: TARBALL_URL, status: 200 },
+      ],
+    };
+
+    const apiFailFx = await createWorkflowFixture(readyScenario, { apiExit: 1 });
+    try {
+      const res = await runCmd("bash", ["-euo", "pipefail", "-c", script], { env: apiFailFx.env, timeout: 15_000 });
+      assert.equal(res.code, 1);
+      assert.match(res.stderr, /Failed to query release tag/);
+      assert.match(res.stderr, /upload already completed/i);
+      const ghCalls = (await apiFailFx.readLog()).filter((e) => e.kind === "cmd" && e.cmd === "gh");
+      assert.equal(ghCalls.length, 1);
+      assert.equal(ghCalls[0].args[0], "api");
+    } finally {
+      await apiFailFx.close();
+    }
+
+    const relFailFx = await createWorkflowFixture(readyScenario, { releaseExit: 1 });
+    try {
+      const res = await runCmd("bash", ["-euo", "pipefail", "-c", script], { env: relFailFx.env, timeout: 15_000 });
+      assert.equal(res.code, 1);
+      assert.match(res.stderr, /Failed to create GitHub release/);
+      assert.match(res.stderr, /upload already completed/i);
+      const ghCalls = (await relFailFx.readLog()).filter((e) => e.kind === "cmd" && e.cmd === "gh");
+      assert.equal(ghCalls.length, 2);
+      assert.equal(ghCalls[1].args[0], "release");
+    } finally {
+      await relFailFx.close();
     }
   });
 

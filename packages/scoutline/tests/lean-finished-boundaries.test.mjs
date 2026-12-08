@@ -78,6 +78,7 @@ test("late Response cancel that never resolves cannot hang the bounded disposal 
   let transportSignal;
   let markEntered;
   let entryTimer;
+  let phaseWatchdogTimer;
   let watchdogTimer;
   const events = [];
   const entered = new Promise((resolve) => {
@@ -142,10 +143,11 @@ test("late Response cancel that never resolves cannot hang the bounded disposal 
       : new Promise((resolve) => {
           transportSignal.addEventListener("abort", () => resolve("aborted"), { once: true });
         });
-    const disposalWatchdog = new Promise((resolve) => {
-      watchdogTimer = setTimeout(() => resolve("watchdog"), 90);
+    const phaseWatchdog = new Promise((resolve) => {
+      phaseWatchdogTimer = setTimeout(() => resolve("phase-watchdog"), 75);
     });
-    const phase = await Promise.race([deadlineFired, settled, disposalWatchdog]);
+    const phase = await Promise.race([deadlineFired, settled, phaseWatchdog]);
+    clearTimeout(phaseWatchdogTimer);
     assert.equal(phase, "aborted", `expected headers deadline abort before settlement: ${JSON.stringify(phase)}`);
 
     // Yield to the Check phase of this tick so catch (headersError) has entered
@@ -154,6 +156,9 @@ test("late Response cancel that never resolves cannot hang the bounded disposal 
     controller.abort();
     deliverLateResponse();
 
+    const disposalWatchdog = new Promise((resolve) => {
+      watchdogTimer = setTimeout(() => resolve("watchdog"), 90);
+    });
     const outcome = await Promise.race([settled, disposalWatchdog]);
     assert.notEqual(outcome, "watchdog", "grace must bound body.cancel too");
     assert.equal(outcome.status, "rejected", "expired/aborted attempt must reject");
@@ -173,6 +178,7 @@ test("late Response cancel that never resolves cannot hang the bounded disposal 
     );
   } finally {
     clearTimeout(entryTimer);
+    clearTimeout(phaseWatchdogTimer);
     clearTimeout(watchdogTimer);
     controller.abort();
     deliverLateResponse();

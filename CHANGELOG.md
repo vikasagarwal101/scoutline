@@ -8,11 +8,11 @@
   while the awaited quota-snapshot read of a caller `start` is pending (after
   the request is admitted, before any record or dispatch), or in `investigate
   --requirements` once the engine stage has begun, now reports
-  `code: "USER_CANCELLED"` with exit 130 and no `statusCode`. Each reported
-  `VALIDATION_ERROR` with `statusCode: 400`. The caller `start` error now says
-  that nothing was dispatched, where it named the requirements run and claimed
-  work was in flight; its help is unchanged. The requirements error and help
-  are unchanged, so they still say that work was in flight and the remote
+  `code: "USER_CANCELLED"` with exit 130 and no `statusCode`. Previously, each
+  reported `VALIDATION_ERROR` with `statusCode: 400`. The caller `start` error
+  now says that nothing was dispatched, where it named the requirements run and
+  claimed work was in flight; its help is unchanged. The requirements error and
+  help are unchanged, so they still say that work was in flight and the remote
   completion state is unknown. Stdout stays empty and each interrupt
   registration is released once. Unchanged: an interrupt during an input read,
   a real input error, a fault the run raises itself (a malformed

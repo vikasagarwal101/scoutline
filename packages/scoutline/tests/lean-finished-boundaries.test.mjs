@@ -92,6 +92,11 @@ test("late Response cancel that never resolves cannot hang the bounded disposal 
       },
     }),
   );
+  // Mirror single-flight body cancellation so both unconditional disposal and
+  // bounded disposal observe the same never-settling cancel() promise.
+  const cancelBody = lateResponse.body.cancel.bind(lateResponse.body);
+  let cancellation;
+  lateResponse.body.cancel = () => (cancellation ??= cancelBody());
   const deliverLateResponse = () => {
     if (release !== undefined && !released) {
       released = true;

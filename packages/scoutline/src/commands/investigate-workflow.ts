@@ -149,9 +149,9 @@ Completed workflows that dispatched provider acquisition can trigger the
 normal due quota refresh, outside the workflow attempt ledger.
 
 With no configured search provider and neither --provider nor
-SCOUTLINE_PROVIDER set, comparison and resolution report the
-scoutline init setup hint after request validation and before any
-provider work.
+SCOUTLINE_PROVIDER set, comparison, monitor, and resolution report the
+scoutline init setup hint after request validation (and monitor
+preparation) and before any provider work.
 
 Comparison example (save as compare.json):
   {"schemaVersion":1,"kind":"comparison","request":{"schemaVersion":1,"question":"Which planet is largest?","entities":["Jupiter","Mars"],"dimensions":{"largest":{"question":"Is {entity} the largest planet in the Solar System?"}}}}
@@ -509,6 +509,7 @@ export async function handleInvestigateWorkflow(
         const prepared = await prepareFactMonitorTick(stateRoot, monitorId, definition, tickOptions);
         for (const field of prepared.compiled.fields) assertWorkflowId(field.id, basis);
         owned.settle();
+        requireProductionSearchSetup(deps, host);
         const runtime = composed = await composeLeanRuntime(deps, host, owned);
         owned.settle();
         for (const field of prepared.compiled.fields) assertWorkflowId(field.id, basis);

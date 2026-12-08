@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Monitor workflow first-run setup hint (#549):** A valid, unpinned `investigate --workflow` request with `kind: "monitor"` and no configured search provider now fails with `CONFIGURATION_ERROR` (exit 3) and the `scoutline init` setup guidance after request validation and monitor preparation, before runtime composition, network dispatch, or any tick commit. Malformed requests, explicit `--provider` / `SCOUTLINE_PROVIDER` pins, injected runtimes, cancellation precedence, existing committed monitor state, and other workflow kinds are unchanged.
+
 ## [0.27.0] - 2026-12-08
 
 ### Changed

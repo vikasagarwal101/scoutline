@@ -15,8 +15,17 @@ const callerDescriptor={id:'zai',isConfigured:()=>false,capabilities:()=>new Set
 const comparisonRequest={schemaVersion:1,question:'Compare CSV export support across one ExampleApp release.',entities:['2.4.0'],dimensions:{csv_export:{question:'Does ExampleApp Community {entity} for Linux explicitly support CSV export?',criteria:['Same edition, release and platform as the requested scope.']}},frame:{entity:'ExampleApp',edition:'Community',platform:'Linux'}};
 const resolutionRequest={schemaVersion:2,question:'Which license applies to ExampleApp 2.4.0?',scope:{project:'ExampleApp',version:'2.4.0'},alternatives:[{id:'mit',claim:'ExampleApp 2.4.0 is licensed under MIT.'},{id:'gpl',claim:'ExampleApp 2.4.0 is licensed under GPL-3.0.',source:{url:'https://releases.example.test/exampleapp/2.4.0/notice',title:'notice page'}}]};
 const extractionRequest={manifestText:'Version: 2.4.0\nLicense: MIT\n',admission:{materialClass:'synthetic',claimedUrl:'https://offline.test/manifest',title:'Release manifest'}};
+const monitorDefinition={schemaVersion:1,question:'Monitor CSV export support.',scope:{entity:'ExampleApp',release:'2.4.0'},requirements:{csv:{question:'Does ExampleApp 2.4.0 support CSV export?',schema:{enum:['supported','refuted']},required:true}}};
 const acquiring=[['comparison',comparisonRequest,'evidence-comparison'],['resolution',resolutionRequest,'conflict-resolution']];
 const envelope=(kind,request)=>JSON.stringify({schemaVersion:1,kind,request});
+function withMonitorState(run) {
+  const stateRoot=mkdtempSync(join(tmpdir(),'scoutline-monitor-first-run-'));
+  try { return run(stateRoot); }
+  finally { rmSync(stateRoot,{recursive:true,force:true}); }
+}
+function monitorEnvelope(stateRoot, overrides = {}) {
+  return envelope('monitor',{monitorId:'csv-monitor',stateRoot,definition:monitorDefinition,...overrides});
+}
 function withWorkflow(text, run) {
   const dir=mkdtempSync(join(tmpdir(),'scoutline-workflow-first-run-'));
   try { const file=join(dir,'workflow.json'); writeFileSync(file,text); return run(file); }
@@ -345,6 +354,151 @@ test('all four lanes share one production-basis gate with the same carve-outs',a
     await assert.rejects(handleInvestigateRequirements({source},{now:()=>0}), error=>error.code==='VALIDATION_ERROR');
     assert.equal(existsSync(storeRoot),false,'no caller record created');
   } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('workflow monitor without credentials emits one setup error without committing or touching state',()=>{
+  withMonitorState(stateRoot=>{
+    withWorkflow(monitorEnvelope(stateRoot),file=>{
+      assertFirstRun(run(['investigate','--workflow',file]));
+      assert.deepEqual(readdirSync(stateRoot),[],'fresh monitor state stays empty');
+    });
+    // Seed a committed tick via an explicit pin, then verify keyless unpinned failure preserves it byte-for-byte.
+    withWorkflow(monitorEnvelope(stateRoot),file=>{
+      assertHandoff(run(['investigate','--workflow',file,'--provider','tavily']),'fact-monitor-tick');
+      const before=recordSnapshot(stateRoot);
+      assert.ok(before.some(entry=>entry.relative.endsWith('current.json')));
+      assertFirstRun(run(['investigate','--workflow',file]));
+      assert.deepEqual(recordSnapshot(stateRoot),before,'committed monitor files stay unchanged');
+    });
+  });
+});
+
+test('workflow monitor configured synthetic tick commits without setup guidance',()=>{
+  withMonitorState(stateRoot=>{
+    const root=mkdtempSync(join(tmpdir(),'scoutline-monitor-synth-'));
+    try {
+      for (const dir of ['home','tmp','cache','config','artifacts']) mkdirSync(join(root,dir));
+      const preload=join(root,'synthetic-transport.cjs');
+      const url='https://offline.test/exampleapp-2.4.0';
+      const content='ExampleApp 2.4.0 explicitly supports CSV export.';
+      writeFileSync(preload,[
+        'const net=require("node:net");',
+        'const block=()=>{throw new Error("unexpected network");};',
+        'const connect=net.Socket.prototype.connect;',
+        'net.Socket.prototype.connect=function(...args){const t=args[0],o=Array.isArray(t)?t[0]:t; if(typeof o==="string"||(o&&typeof o==="object"&&typeof o.path==="string"))return connect.apply(this,args); return block();};',
+        `const doc=${JSON.stringify({url,title:'ExampleApp 2.4.0',content})};`,
+        'global.fetch=async(raw,init)=>{',
+        '  const target=String(raw);',
+        '  if(target==="https://api.tavily.com/search") return Response.json({results:[{url:doc.url,title:doc.title,content:doc.content}]});',
+        '  if(target==="https://api.tavily.com/extract") return Response.json({results:[{url:doc.url,title:doc.title,raw_content:doc.content}]});',
+        '  if(target==="https://api.typesafe.ai/v1/systemone"){',
+        '    const ids=Object.keys(JSON.parse(init.body).questions);',
+        '    return Response.json({model:"jev-1.13.0",usage:{input_tokens:1,output_tokens:1},answers:Object.fromEntries(ids.map(id=>[id,{type:"noul",noul:/[cf]$/.test(id)?0.02:0.98}]))});',
+        '  }',
+        '  throw new Error(`unexpected fetch: ${target}`);',
+        '};',
+      ].join('\n'));
+      withWorkflow(monitorEnvelope(stateRoot),file=>{
+        const result=spawnSync(process.execPath,[bin,'investigate','--workflow',file],{
+          encoding:'utf8',
+          env:{
+            PATH:process.env.PATH,HOME:join(root,'home'),TMPDIR:join(root,'tmp'),
+            SCOUTLINE_CONFIG_DIR:join(root,'config'),SCOUTLINE_CACHE_DIR:join(root,'cache'),
+            SCOUTLINE_ARTIFACTS_DIR:join(root,'artifacts'),
+            NODE_OPTIONS:`--require=${preload}`,NO_COLOR:'1',
+            TAVILY_API_KEY:'synthetic-tavily',SCOUTLINE_JUDGE:'typesafe',TYPESAFE_API_KEY:'synthetic-typesafe',SCOUTLINE_JUDGE_TRANSMIT:'1',
+          },
+        });
+        assert.equal(result.status,0,result.stderr);
+        const tick=JSON.parse(result.stdout);
+        assert.equal(tick.kind,'fact-monitor-tick');
+        assert.equal(tick.report.committed,true);
+        assert.equal(tick.report.seq,1);
+        assert.equal(tick.report.fields.csv.status,'satisfied');
+        assert.equal(tick.report.fields.csv.value,'supported');
+        assert.equal(existsSync(tick.report.paths.current),true);
+        assert.equal(existsSync(tick.report.paths.tickRecord),true);
+        assert.doesNotMatch(result.stderr,/No provider credentials configured|CONFIGURATION_ERROR/);
+      });
+    } finally { rmSync(root,{recursive:true,force:true}); }
+  });
+});
+
+test('workflow monitor preserves explicit pins, malformed precedence, setup carve-outs, and cancellation precedence',async()=>{
+  // Explicit pins (--provider and SCOUTLINE_PROVIDER) bypass first-run setup.
+  withMonitorState(stateRoot=>{
+    for (const env of [{},{SCOUTLINE_PROVIDER:'tavily'}]) {
+      withWorkflow(monitorEnvelope(stateRoot),file=>assertHandoff(run(['investigate','--workflow',file,...(env.SCOUTLINE_PROVIDER?[]:['--provider','tavily'])],env),'fact-monitor-tick'));
+    }
+    for (const env of [{},{SCOUTLINE_PROVIDER:'zai'}]) {
+      withWorkflow(monitorEnvelope(stateRoot),file=>{
+        const result=run(['investigate','--workflow',file,...(env.SCOUTLINE_PROVIDER?[]:['--provider','zai'])],env);
+        assert.equal(result.status,1,result.stderr);
+        assert.equal(JSON.parse(result.stderr).code,'VALIDATION_ERROR');
+        assert.doesNotMatch(result.stderr,/scoutline init/);
+      });
+    }
+  });
+  // Malformed monitor contracts and missing/corrupt state keep VALIDATION_ERROR precedence.
+  withMonitorState(stateRoot=>{
+    const corruptDir=join(stateRoot,'corrupt-monitor');
+    mkdirSync(corruptDir,{recursive:true});
+    writeFileSync(join(corruptDir,'current.json'),'{corrupt');
+    const invalidDocs=[
+      monitorEnvelope(stateRoot,{extra:1}),
+      monitorEnvelope(stateRoot,{monitorId:'../bad'}),
+      monitorEnvelope(join(stateRoot,'missing-root')),
+      monitorEnvelope(stateRoot,{definition:{}}),
+      envelope('monitor',{monitorId:'corrupt-monitor',stateRoot,definition:monitorDefinition}),
+    ];
+    for (const text of invalidDocs) {
+      withWorkflow(text,file=>{
+        const result=run(['investigate','--workflow',file]);
+        assert.equal(result.status,1,result.stderr);
+        assert.equal(JSON.parse(result.stderr).code,'VALIDATION_ERROR',result.stderr);
+        assert.doesNotMatch(result.stderr,/scoutline init/);
+      });
+    }
+  });
+  // Shared gate carve-outs and cancellation precedence on a keyless monitor handler call.
+  const { handleInvestigateWorkflow }=await import('../dist/commands/investigate-workflow.js');
+  const asyncStateRoot=mkdtempSync(join(tmpdir(),'scoutline-monitor-first-run-'));
+  try {
+    const text=monitorEnvelope(asyncStateRoot);
+    const workflow=(deps,host)=>handleInvestigateWorkflow({source:{kind:'stdin'}},{now:()=>0,readStdin:async()=>text,...deps},host);
+    const keyless={providerDescriptors:[callerDescriptor],env:{},secrets:[]};
+    let snapshots=0;
+    await assert.rejects(workflow({},{...keyless,readQuotaSnapshot:()=>{snapshots+=1;}}),assertSetupError);
+    assert.equal(snapshots,0,'the production runtime is never composed');
+    assert.deepEqual(readdirSync(asyncStateRoot),[],'no monitor files created');
+    for (const [label,deps,host] of [
+      ['injected runtime',{requirementsRuntime:()=>{throw new Error('injected runtime');}},keyless],
+      ['explicit provider pin',{},{...keyless,provider:'tavily'}],
+      ['unknown environment',{},{providerDescriptors:[callerDescriptor],secrets:[]}],
+    ]) {
+      const reached=new Error(`monitor: ${label} reached composition`);
+      await assert.rejects(workflow(deps,{...host,readQuotaSnapshot:()=>{throw reached;}}),error=>error===reached,`monitor: ${label}`);
+    }
+    // An interrupt during monitor preparation takes precedence over setup on a keyless host.
+    let interrupt;
+    await assert.rejects(
+      workflow({
+        now:()=>{interrupt();return 0;},
+        registerUserInterrupt:onInterrupt=>{interrupt=onInterrupt;return()=>{};},
+      },keyless),
+      error=>error.exitCode===130,
+    );
+    // An interrupt when current.json exists settles exit 130 via FactMonitorCancelledError before setup.
+    withWorkflow(text,file=>{
+      assertHandoff(run(['investigate','--workflow',file,'--provider','tavily']),'fact-monitor-tick');
+    });
+    const cancelledExisting=await workflow({
+      now:()=>{interrupt();return 0;},
+      registerUserInterrupt:onInterrupt=>{interrupt=onInterrupt;return()=>{};},
+    },keyless);
+    assert.equal(cancelledExisting.exitCode,130);
+    assert.equal(cancelledExisting.data.cancelled,true);
+  } finally { rmSync(asyncStateRoot,{recursive:true,force:true}); }
 });
 function assertSetupError(error) {
   assert.equal(error.code,'CONFIGURATION_ERROR');

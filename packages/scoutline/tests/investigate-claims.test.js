@@ -524,6 +524,8 @@ describe("matchClaimsToEvidence: anchored evidence vs lexical hints (#566)", () 
       ["The reading is --5 degrees.", "The reading is −−5 degrees.", "anchored"],
       ["The value is .5 units.", "The value is 5 units.", "hint"],
       ["The value is .5 units.", "The value is .5 units.", "anchored"],
+      ["Route 5 is closed.", "Route T5 is closed.", "hint"],
+      ["The 5 km run.", "The 5km run.", "hint"],
     ]) {
       const [verdict, negationCues, evidence] = gradeOf(claim, passage);
       assert.deepEqual(evidence, [{ sourceIndex: 0, passageIndex: 0, match }], `${claim} / ${passage}`);

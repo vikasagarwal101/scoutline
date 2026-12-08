@@ -140,10 +140,11 @@ describe("publish.yml github-release npm visibility gate", () => {
       assert.deepEqual(curls.map((c) => `${c.m} ${c.url}`), [`GET ${META_URL}`, `HEAD ${TGZ_URL}`]);
       for (const c of curls) {
         assert.ok(c.headers.includes("Cache-Control: no-cache") && c.headers.includes("Pragma: no-cache"));
-        assert.ok(c.args.includes("=https") && c.args.includes("--tlsv1.2"));
+        assert.ok(c.args.includes("--proto") && c.args.includes("=https") && c.args.includes("--tlsv1.2"));
       }
       assert.equal(log.filter((e) => e.k === "sleep" || e.k === "npm").length, 0);
       assert.deepEqual(log.filter((e) => e.k === "gh").map((g) => g.args[0]), ["api", "release"]);
+      assert.ok(log.findLastIndex((e) => e.k === "curl") < log.findIndex((e) => e.k === "gh"));
     } finally {
       await fx.close();
     }
@@ -174,7 +175,9 @@ describe("publish.yml github-release npm visibility gate", () => {
       assert.equal(await delayedFx.elapsed(), 75);
       const log = await delayedFx.readLog();
       assert.equal(log.filter((e) => e.k === "sleep").length, 5);
-      assert.equal(log.filter((e) => e.k === "gh").length, 2);
+      const ghCalls = log.filter((e) => e.k === "gh");
+      assert.deepEqual(ghCalls.map((g) => g.args[0]), ["api", "release"]);
+      assert.equal(ghCalls[0].t, EPOCH0 + 75);
       assert.equal(log.filter((e) => e.k === "npm").length, 0);
     } finally {
       await delayedFx.close();
@@ -208,6 +211,7 @@ describe("publish.yml github-release npm visibility gate", () => {
       assert.equal(res.code, 1);
       const elapsed = await fx.elapsed();
       assert.ok(elapsed >= 1185 && elapsed <= 1200, `expected ~20m bound, got ${elapsed}s`);
+      assert.match(res.stderr, /Timed out after \d+s/);
       assert.match(res.stderr, new RegExp(`Tag ${TAG} at ${SHA}.*${REPO}/actions/runs/${RUN_ID}`));
       assert.match(res.stderr, /upload already completed.*only rerun failed jobs/i);
       const log = await fx.readLog();
@@ -251,7 +255,7 @@ describe("publish.yml github-release npm visibility gate", () => {
     try {
       const res = await runCmd("bash", ["-euo", "pipefail", "-c", script], { env: fx.env, timeout: 15_000 });
       assert.equal(res.code, 1);
-      assert.match(res.stderr, /does not match/);
+      assert.match(res.stderr, new RegExp(`SHA 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' does not match '${SHA}'`));
       assert.match(res.stderr, /upload already completed/i);
       const log = await fx.readLog();
       assert.deepEqual(log.filter((e) => e.k === "gh").map((g) => g.args[0]), ["api"]);

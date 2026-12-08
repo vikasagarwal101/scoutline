@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Post-input investigation interrupts (#550):** A user interrupt that lands
+  while the awaited quota-snapshot read of a caller `start` is pending (after
+  the request is admitted, before any record or dispatch), or in `investigate
+  --requirements` once the engine stage has begun, now reports
+  `code: "USER_CANCELLED"` with exit 130 and no `statusCode`. Each reported
+  `VALIDATION_ERROR` with `statusCode: 400`. The caller `start` error now says
+  that nothing was dispatched, where it named the requirements run and claimed
+  work was in flight; its help is unchanged. The requirements error and help
+  are unchanged, so they still say that work was in flight and the remote
+  completion state is unknown. Stdout stays empty and each interrupt
+  registration is released once. Unchanged: an interrupt during an input read,
+  a real input error, a fault the run raises itself (a malformed
+  physical-attempt measurement stays `VALIDATION_ERROR`, exit 1), a caller
+  `continue` at the same quota-snapshot read, the caller pre-dispatch
+  cancellation with its ownership-release and retained-reference diagnostics,
+  the comparison's delivered partial result at 130, and the monitor and
+  resolution workflows.
+
 ## [0.27.0] - 2026-12-08
 
 ### Changed

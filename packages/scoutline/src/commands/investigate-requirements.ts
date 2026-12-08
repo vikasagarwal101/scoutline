@@ -778,6 +778,26 @@ export async function raceWithInterrupt<T>(work: Promise<T>, owned: OwnedInterru
   }
 }
 
+/**
+ * Typed settlement for an interrupt that lands once composition is complete,
+ * at the engine-stage checkpoint of `--requirements` (#550), where acquisition
+ * dispatches may have been entered. It is the shared cancellation contract
+ * (`USER_CANCELLED`, exit 130, no HTTP status) where the legacy `settle()`
+ * threw `ValidationError`/400; the error and help stay the owned
+ * interruption's, so they keep saying that work was in flight and the remote
+ * completion state is unknown. Call it only after the run's own faults have
+ * surfaced: a measurement error outranks the interrupt.
+ */
+function settleEngineInterrupt(owned: OwnedInterruption): void {
+  if (!owned.interrupted()) return;
+  throw Object.assign(
+    new CancellationError(
+      "requirements investigation interrupted by user (SIGINT): in-flight work was cancelled; remote completion state is unknown.",
+    ),
+    { help: "The run was cancelled before all planned evidence was gathered; re-run to complete." },
+  );
+}
+
 export function hasUnresolvedWithoutJudge(
   rows: LeanResult["requirements"],
   canJudge: (id: string) => boolean = () => true,
@@ -793,8 +813,8 @@ export function hasUnresolvedWithoutJudge(
  * quota-snapshot read, the only raced stage of `composeLeanRuntime`, where
  * nothing is composed or dispatched yet. A lane that supplies it settles the
  * shared cancellation contract there; every other stage, the listener and
- * release lifecycle, and callers that omit it (the caller lane, direct
- * callers) are unchanged — the owned view itself is handed to composition.
+ * release lifecycle, and callers that omit it (direct callers, and a caller
+ * `continue`) are unchanged — the owned view itself is handed to composition.
  */
 export async function withRequirementsRuntime<T>(input: unknown, deps: InvestigateRequirementsDeps, host: RuntimeContextHost,
   execute: (input: unknown, unified: LeanUnifiedDeps, observation: () => CallerPhysicalSnapshot, judgeDescriptor?: JudgeDescriptor, readProvenance?: () => readonly (LeanReadProvenance & { servedAt: number })[]) => Promise<{ result: LeanResult; value: T }>, signal?: AbortSignal,
@@ -864,7 +884,7 @@ export async function handleInvestigateRequirements(
     // raced stage of composition): the input is accepted and nothing is
     // composed or dispatched yet, so an interrupt there is the shared
     // cancellation contract (#520). The view covers composition ONLY; the
-    // engine-stage checkpoint below keeps the owned settlement.
+    // engine-stage checkpoint below settles the typed engine interrupt.
     const result = await runWithRuntime(input, deps, runHost, {
       ...owned,
       settle: () => {
@@ -875,7 +895,7 @@ export async function handleInvestigateRequirements(
         }
       },
     });
-    owned.settle();
+    settleEngineInterrupt(owned);
     // Same merged set the dispatcher hands invokeCommand (findings 2/3):
     // the envelope is projected against that one merged list.
     const projected = projectResult(result.result, result.secrets, runHost, result.physical, result.provenance);

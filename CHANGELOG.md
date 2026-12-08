@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-09
+
 ### Fixed
 
 - **Post-input investigation interrupts (#550):** A user interrupt that lands

@@ -381,6 +381,39 @@ describe("decodeInvestigationPack — verify block (additive, schemaVersion 1)",
     }
   });
 
+  it("pointer match grade (#566): present round-trips, absent stays absent, unknown fails closed", () => {
+    const graded = { ...buildValidPack(), verify: buildValidVerifyBlock() };
+    graded.verify.claims[0].evidence[0].match = "hint";
+    graded.verify.claims[1].evidence[0].match = "anchored";
+    assert.deepEqual(decodeInvestigationPack(graded).verify, graded.verify);
+    // A pack saved before the grade existed decodes unchanged — the decoder
+    // never invents one for historical evidence.
+    const historical = decodeInvestigationPack({ ...buildValidPack(), verify: buildValidVerifyBlock() });
+    assert.deepEqual(historical.verify, buildValidVerifyBlock());
+    assert.ok(historical.verify.claims.every((c) => c.evidence.every((p) => !("match" in p))));
+    for (const bogus of ["strong", "ANCHORED", "", null, 1, true]) {
+      const bad = { ...buildValidPack(), verify: buildValidVerifyBlock() };
+      bad.verify.claims[0].evidence[0].match = bogus;
+      assert.equal(
+        decodeInvestigationPack(bad),
+        null,
+        `match=${JSON.stringify(bogus)} must fail closed`,
+      );
+    }
+  });
+
+  it("unresolved verdict with HINT pointers decodes (a claim that found only weak evidence)", () => {
+    const pack = { ...buildValidPack(), verify: buildValidVerifyBlock() };
+    pack.verify.claims[0].verdict = "unresolved";
+    pack.verify.claims[0].negationCues = 0;
+    pack.verify.claims[0].evidence[0].match = "hint";
+    const decoded = decodeInvestigationPack(pack);
+    assert.notEqual(decoded, null);
+    assert.deepEqual(decoded.verify.claims[0].evidence, [
+      { sourceIndex: 0, passageIndex: 0, match: "hint" },
+    ]);
+  });
+
   it("empty claims array is valid (a statement that split to nothing)", () => {
     const pack = { ...buildValidPack() };
     pack.verify = { statement: "…", claims: [] };

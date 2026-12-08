@@ -194,17 +194,19 @@ describe("investigate --verify: fixture e2e (3 claims × 1 arm)", () => {
     assert.strictEqual(pack.question, STATEMENT);
     // One sub-query per claim, VERBATIM — statement not prepended.
     assert.deepEqual(pack.subQueries, [CLAIM_A, CLAIM_B, CLAIM_C]);
-    // Hand-computed verify block (fixture header).
+    // Hand-computed verify block (fixture header). Both passages anchor
+    // their claim, so both pointers carry the anchored grade (#566).
     assert.deepEqual(pack.verify, {
       statement: STATEMENT,
       claims: [
-        { text: CLAIM_A, verdict: "corroborated", negationCues: 0, evidence: [{ sourceIndex: 0, passageIndex: 0 }] },
-        { text: CLAIM_B, verdict: "contradicted", negationCues: 1, evidence: [{ sourceIndex: 1, passageIndex: 0 }] },
+        { text: CLAIM_A, verdict: "corroborated", negationCues: 0, evidence: [{ sourceIndex: 0, passageIndex: 0, match: "anchored" }] },
+        { text: CLAIM_B, verdict: "contradicted", negationCues: 1, evidence: [{ sourceIndex: 1, passageIndex: 0, match: "anchored" }] },
         { text: CLAIM_C, verdict: "unresolved", negationCues: 0, evidence: [] },
       ],
     });
-    // The verify-bearing pack still decodes (the T2 branch round-trip).
-    assert.notEqual(decodeInvestigationPack(pack), null);
+    // The verify-bearing pack still decodes (the T2 branch round-trip) —
+    // grades included.
+    assert.deepEqual(decodeInvestigationPack(pack), pack);
     // Cost notice in the CLAIM form (PRD-3): N claims × M arms.
     assert.ok(
       notices.includes(
@@ -541,6 +543,23 @@ describe("investigate --verify: budget ladder extension", () => {
     }
   });
 
+  it("#566: a pointer keeps its match grade through the source-drop scrub, and the projection decodes", async () => {
+    const { applyBudget, measurePayload } = await import("../dist/lib/output-budget.js");
+    const pack = verifyPackFixture();
+    pack.verify.claims[0].evidence[0].match = "anchored";
+    pack.verify.claims[1].evidence[0].match = "anchored";
+    // The budget where s2 (claim B's only evidence) drops: claim A's pointer
+    // survives the scrub WITH its grade, and the compacted pack still decodes.
+    const oneSource = measurePayload({ ...pack, sources: pack.sources.slice(0, 1) });
+    const { projection } = applyBudget(pack, oneSource + 100, INVESTIGATE_LADDER);
+    assert.equal(projection.sources.length, 1);
+    assert.deepEqual(projection.verify.claims[0].evidence, [
+      { sourceIndex: 0, passageIndex: 0, match: "anchored" },
+    ]);
+    assert.deepEqual(projection.verify.claims[1].evidence, []);
+    assert.deepEqual(decodeInvestigationPack(projection), projection);
+  });
+
   it("M1: question-mode A/B — pointer scrubbing changes nothing when no verify block rides the pack", async () => {
     const { applyBudget, measurePayload } = await import("../dist/lib/output-budget.js");
     const { verify: _verify, ...questionPack } = verifyPackFixture();
@@ -576,7 +595,7 @@ describe("investigate --verify: budget ladder extension", () => {
       // Not vacuous: one trimmed passage survives, and a pointer still addresses it.
       assert.equal(compact.sources.length, 1);
       assert.ok(compact.sources[0].passages[0].quote.length < full.sources[0].passages[0].quote.length);
-      assert.deepEqual(compact.verify.claims[0].evidence, [{ sourceIndex: 0, passageIndex: 0 }]);
+      assert.deepEqual(compact.verify.claims[0].evidence, [{ sourceIndex: 0, passageIndex: 0, match: "anchored" }]);
     });
   });
 });

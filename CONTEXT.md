@@ -76,6 +76,10 @@ _Avoid_: auto-summarize, brief generation
 The self-contained deliverable of an Investigation: question, sub-queries, sources (each with url, finalUrl, title, fetchedAt, provider, `contentSha256` over normalized content, and extracted passages), and a coverage block. Hashes cover provider-normalized content, never raw bytes — byte-exact hashing belongs to Evidentiary Fetch.
 _Avoid_: report, brief (a brief is synthesized prose; the pack is evidence)
 
+**Match grade**:
+The `match` value on every `investigate --verify` evidence pointer. `anchored`: the passage carries the claim's opening term and capitalized names, every numeric literal of the claim as a whole literal, and most of the claim's other terms (copulas never count) — only anchored passages decide a verdict. `hint`: any lesser term overlap, a citable lead that never does. Both verdicts stay lexical hints, never entailment.
+_Avoid_: confidence score, entailment, semantic match
+
 **Direct command**:
 A command that communicates directly with a target origin or public index
 without an AI provider, provider fallback, or LLM/markdown synthesis

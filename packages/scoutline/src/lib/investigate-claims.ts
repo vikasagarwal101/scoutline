@@ -14,12 +14,17 @@
  *
  * matchClaimsToEvidence: zero-model, deterministic. Per claim —
  * terms = normalizeTerms over the claim's stopword-filtered tokens
- * (reused from lib/investigate-extract.ts, imports only); a passage
- * matches when any term appears whole-word case-folded in
- * passage.quote; the negation-cue scan runs over MATCHING passages
- * only; evidence pointers land in first-encounter order (source
- * order, then passage order); negationCues counts cue-bearing
- * matching passages.
+ * (reused from lib/investigate-extract.ts, imports only); every passage
+ * containing ≥ 1 term whole-word case-folded becomes an evidence
+ * pointer in first-encounter order (source order, then passage order),
+ * graded `anchored` or `hint` (#566). An ANCHORED passage carries the
+ * claim's anchor terms — its opening term and every capitalized name —
+ * every numeric literal of the claim as a whole literal, AND a strict
+ * majority of its non-copula terms; only anchored passages are scanned
+ * for negation cues and decide the verdict, a hint is a citable lead.
+ * Generic word overlap, a wrong subject or a wrong number therefore
+ * cannot yield corroborated or contradicted on its own, and
+ * negationCues counts cue-bearing ANCHORED passages.
  *
  * Byte-stable: no clocks, no randomness, no locale-dependent casing
  * beyond toLowerCase.
@@ -27,7 +32,7 @@
 
 import { STOPWORDS, tokenizeTerms } from "./context-file.js";
 import { compileWholeWordPattern, normalizeTerms, splitWindows } from "./investigate-extract.js";
-import type { EvidenceSource } from "../capabilities/investigation.js";
+import type { EvidenceMatch, EvidenceSource } from "../capabilities/investigation.js";
 
 // ---------------------------------------------------------------------------
 // Claim splitting (extract-grammar terminators)
@@ -76,11 +81,10 @@ export function splitClaims(statement: string): string[] {
  * variants spell out; a missing-absence family covers "without",
  * "lacks", "untrue", "false", "absent", "rarely", "seldom").
  *
- * DISCLOSED as hint-grade: `contradicted` means "a term-matching
- * passage carries a negation cue", NOT semantic contradiction —
- * semantic judgment stays with the calling agent (agent-synthesis
- * contract); the per-claim cue count exists for exactly that
- * re-judgment.
+ * DISCLOSED as hint-grade: `contradicted` means "an ANCHORED passage
+ * carries a negation cue", NOT semantic contradiction — semantic
+ * judgment stays with the calling agent (agent-synthesis contract);
+ * the per-claim cue count exists for exactly that re-judgment.
  */
 export const NEGATION_CUES: readonly string[] = Object.freeze([
   "not",
@@ -129,13 +133,14 @@ export type ClaimVerdict = "corroborated" | "contradicted" | "unresolved";
 export interface ClaimEvidencePointer {
   readonly sourceIndex: number;
   readonly passageIndex: number;
+  readonly match: EvidenceMatch;
 }
 
 /** One claim row: text, verdict, cue count, evidence pointers. */
 export interface ClaimRow {
   readonly text: string;
   readonly verdict: ClaimVerdict;
-  /** Number of cue-bearing MATCHING passages (agent re-judgment input). */
+  /** Number of cue-bearing ANCHORED passages (agent re-judgment input). */
   readonly negationCues: number;
   readonly evidence: readonly ClaimEvidencePointer[];
 }
@@ -163,13 +168,79 @@ export function claimTerms(claim: string): string[] {
   return normalizeTerms(tokens);
 }
 
+// ---------------------------------------------------------------------------
+// Anchors (#566): what a passage must carry to be more than a hint
+// ---------------------------------------------------------------------------
+
+/**
+ * Complete numeric literals as written — a contiguous unary sign and a
+ * leading-dot decimal included ("42", "42.195", "3,000", "-5", ".5"); the
+ * Unicode minus sign (U+2212) normalizes to "-". Terms keep the
+ * tokenizer's digit fragments for hint matching, but a quantity anchors
+ * by its WHOLE literal on both sides: "42" never rides "42.195", "42.195"
+ * never rides "142.195", and neither "-5" nor ".5" is "5". (Once every
+ * claim literal is in the passage, its digit terms hit too — numerals
+ * need no coverage rule.)
+ */
+const NUMERIC_LITERAL = /[+\-−]?(?:\d+(?:[.,]\d+)*|\.\d+)/g;
+const numeralsIn = (text: string): string[] =>
+  (text.match(NUMERIC_LITERAL) ?? []).map((numeral) => numeral.replace("−", "-"));
+
+/**
+ * Copulas never count toward qualifier coverage: "Mars is cold" shares
+ * "is" with "Mars is habitable", and that is not evidence.
+ */
+const COPULAS: ReadonlySet<string> = new Set([
+  "am",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+]);
+
+/**
+ * True when the claim capitalizes the term after its first character —
+ * the proper-noun heuristic. An opening word is capitalized in every
+ * sentence, so it proves nothing there; it anchors anyway as the
+ * claim's opening term.
+ */
+function isName(claim: string, term: string): boolean {
+  const pattern = new RegExp(compileWholeWordPattern(term).source, "giu");
+  return [...claim.slice(1).matchAll(pattern)].some((m) => m[0] !== m[0].toLowerCase());
+}
+
+/**
+ * The patterns a passage must ALL contain to anchor the claim (#566):
+ * the opening term (its subject) and every capitalized name. Numerals
+ * anchor separately, by whole literal.
+ *
+ * ponytail: lexical, not grammatical. Ceilings, all deliberate: a
+ * function word the shared stopword list lacks ("In 1969, ...") becomes
+ * the opening anchor, and a re-inflected subject ("reactor" for
+ * "reactors") stays a hint. A verify-local function-word list, light
+ * stemming, or a judge pass is the upgrade path if a consumer needs one
+ * — until then, both verdicts are hints.
+ */
+function anchorPatterns(claim: string, terms: readonly string[]): RegExp[] {
+  return terms
+    .filter((term, index) => index === 0 || isName(claim, term))
+    .map(compileWholeWordPattern);
+}
+
 /**
  * Match claims to evidence: per claim, every (source, passage) whose
  * quote contains ≥ 1 claim term whole-word case-folded becomes an
- * evidence pointer in first-encounter order; the cue scan runs over
- * matching passages only; the verdict follows PRD-5 (corroborated =
- * matches + 0 cues; contradicted = ≥ 1 cue-bearing match; unresolved
- * = no matches).
+ * evidence pointer in first-encounter order, graded `anchored` or
+ * `hint`. ANCHORED means the passage carries every anchor term, every
+ * numeric literal of the claim as a whole literal, AND a strict
+ * majority of the claim's non-copula terms; any lesser overlap is a
+ * hint. The cue scan and the verdict consider ANCHORED passages only:
+ * corroborated = ≥ 1 anchored, 0 cues; contradicted = ≥ 1 cue-bearing
+ * anchored passage; unresolved = no anchored passage (hint pointers are
+ * kept, cited, never judged).
  */
 export function matchClaimsToEvidence({ statement, claims, sources }: MatchClaimsArgs): VerifyBlock {
   const passages = sources.flatMap((source, sourceIndex) =>
@@ -181,17 +252,30 @@ export function matchClaimsToEvidence({ statement, claims, sources }: MatchClaim
     })),
   );
   const rows: ClaimRow[] = claims.map((text) => {
-    const patterns = claimTerms(text).map(compileWholeWordPattern);
+    const terms = claimTerms(text);
+    const patterns = terms.map(compileWholeWordPattern);
+    const anchors = anchorPatterns(text, terms);
+    const content = terms.filter((term) => !COPULAS.has(term)).map(compileWholeWordPattern);
+    const numerals = numeralsIn(text);
     const evidence: ClaimEvidencePointer[] = [];
+    let anchored = 0;
     let cueBearers = 0;
     for (const { quote, normalizedQuote, sourceIndex, passageIndex } of passages) {
       if (!patterns.some((pattern) => pattern.test(normalizedQuote))) continue;
-      evidence.push({ sourceIndex, passageIndex });
+      const quoteNumerals = numeralsIn(quote);
+      const contentHits = content.filter((pattern) => pattern.test(normalizedQuote)).length;
+      const isAnchored =
+        anchors.every((pattern) => pattern.test(normalizedQuote)) &&
+        numerals.every((numeral) => quoteNumerals.includes(numeral)) &&
+        (content.length === 0 || contentHits * 2 > content.length);
+      evidence.push({ sourceIndex, passageIndex, match: isAnchored ? "anchored" : "hint" });
+      if (!isAnchored) continue; // a hint's cue never decides the verdict
+      anchored += 1;
       const cueText = quote.toLowerCase().normalize("NFC");
       if (CUE_PATTERNS.some((pattern) => pattern.test(cueText))) cueBearers += 1;
     }
     const verdict: ClaimVerdict =
-      evidence.length === 0 ? "unresolved" : cueBearers > 0 ? "contradicted" : "corroborated";
+      anchored === 0 ? "unresolved" : cueBearers > 0 ? "contradicted" : "corroborated";
     return { text, verdict, negationCues: cueBearers, evidence };
   });
   return { statement, claims: rows };

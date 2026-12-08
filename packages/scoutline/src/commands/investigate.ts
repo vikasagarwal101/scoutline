@@ -176,15 +176,23 @@ Verify mode (--verify, ADR-0013 follow-up):
   The statement splits into sentence-claims (the extract grammar's
   terminators; '|' is literal text); each claim is searched VERBATIM
   (no per-claim controls); deterministic term matching links claims to
-  the extracted passages. Verdicts per claim:
-    corroborated   >= 1 matching passage, 0 negation cues
-    contradicted   >= 1 matching passage carrying a negation cue
-    unresolved     no matching passages
-  HINT-GRADE DISCLOSURE: 'contradicted' is a negation-cue heuristic
-  (fixed, versioned cue list) — NOT semantic contradiction. Semantic
-  judgment stays with the calling agent; the per-claim negationCues
-  count exists for exactly that re-judgment. Claim text and verdicts
-  are never cut by --max-chars (evidence pointers drop last, whole).
+  the extracted passages. Every evidence pointer carries a match grade:
+    anchored   the passage contains the claim's anchor terms (its
+               opening term and every capitalized name), every numeric
+               literal of the claim as a whole literal, AND most of the
+               claim's other terms (copulas never count)
+    hint       any lesser term overlap — a citable lead, never a verdict
+  Verdicts per claim:
+    corroborated   >= 1 anchored passage, 0 negation cues
+    contradicted   >= 1 anchored passage carrying a negation cue
+    unresolved     no anchored passage (hint pointers may remain)
+  HINT-GRADE DISCLOSURE: both verdicts are LEXICAL hints, not
+  entailment — 'contradicted' only means an anchored passage carries a
+  negation cue (fixed, versioned cue list). Semantic judgment stays
+  with the calling agent; the per-claim negationCues count (anchored
+  passages only) exists for exactly that re-judgment. Claim text and
+  verdicts are never cut by --max-chars (evidence pointers drop last,
+  whole).
 
 Options:
   --provider <ids>    Comma-list, \`all\`, or a single id (fan-out tiers
@@ -205,9 +213,9 @@ Options:
   --verify            Claim-corroboration mode: the positional becomes a
                       STATEMENT; sentence-claims (<= 8, fail-loud) are the
                       sub-query grid verbatim; the pack gains a verify
-                      block (per claim: verdict + evidence pointers +
-                      negation-cue count). Cannot combine with --context
-                      (verify owns planning).
+                      block (per claim: verdict + evidence pointers graded
+                      anchored or hint + negation-cue count). Cannot
+                      combine with --context (verify owns planning).
   --synthesize        Attach an ADDITIVE \`brief\` (Z.AI chat) to the pack.
                       Absent by default. Z.AI-only: it ignores --provider
                       (a stderr notice fires when another provider is

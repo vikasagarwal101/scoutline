@@ -27,8 +27,14 @@
  *     terms {roadmap, reviews, matter, greatly} → matches S1.p0
  *     ("Roadmap reviews matter; unrelated prose follows here.") and
  *     S1.p1 ("Nobody ever disputed the old roadmap.") in
- *     first-encounter order; S1.p1 carries the "disputed" cue
- *     (dispute(s/d)) — contradicted, 1 cue, evidence [{1,0},{1,1}].
+ *     first-encounter order. S1.p0 carries the opening term AND most
+ *     of the claim (3/4) — anchored; S1.p1 shares "roadmap" only — a
+ *     HINT, so its "disputed" cue (dispute(s/d)) no longer decides
+ *     anything (#566): corroborated, 0 cues, evidence
+ *     [{1,0,anchored},{1,1,hint}].
+ *
+ * Every pointer carries a match grade (#566): `anchored` passages
+ * decide the verdict, `hint` pointers are cited leads only.
  *
  * Cue-scan confinement pin: S1.p1 is cue-bearing but NON-matching for
  * claim A — if the cue scan wrongly ran over all passages, A would
@@ -82,7 +88,7 @@ it("matches canonical claim terms independently of extraction", () => {
   ]) {
     const result = matchClaimsToEvidence({ statement: claim, claims: [claim], sources: [mkSource(0, [quote])] });
     assert.equal(result.claims[0].verdict, expected ? "corroborated" : "unresolved", `${claim} / ${quote}`);
-    assert.deepEqual(result.claims[0].evidence, expected ? [{ sourceIndex: 0, passageIndex: 0 }] : []);
+    assert.deepEqual(result.claims[0].evidence, expected ? [{ sourceIndex: 0, passageIndex: 0, match: "anchored" }] : []);
   }
 });
 
@@ -231,18 +237,18 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
     );
   });
 
-  it("claim A: corroborated, 0 cues, evidence [{sourceIndex:0, passageIndex:0}]", () => {
+  it("claim A: corroborated, 0 cues, evidence [{sourceIndex:0, passageIndex:0,anchored}]", () => {
     const claimA = runMatcher().claims[0];
     assert.strictEqual(claimA.verdict, "corroborated");
     assert.strictEqual(claimA.negationCues, 0);
-    assert.deepEqual(claimA.evidence, [{ sourceIndex: 0, passageIndex: 0 }]);
+    assert.deepEqual(claimA.evidence, [{ sourceIndex: 0, passageIndex: 0, match: "anchored" }]);
   });
 
   it("claim B: contradicted via the whole-word cue 'never', 1 cue-bearing match", () => {
     const claimB = runMatcher().claims[1];
     assert.strictEqual(claimB.verdict, "contradicted");
     assert.strictEqual(claimB.negationCues, 1);
-    assert.deepEqual(claimB.evidence, [{ sourceIndex: 0, passageIndex: 1 }]);
+    assert.deepEqual(claimB.evidence, [{ sourceIndex: 0, passageIndex: 1, match: "anchored" }]);
   });
 
   it("claim C: unresolved — zero matching passages, empty evidence", () => {
@@ -252,15 +258,18 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
     assert.deepEqual(claimC.evidence, []);
   });
 
-  it("claim D: multi-pointer evidence in first-encounter order; cue flips it contradicted", () => {
+  it("claim D: multi-pointer evidence in first-encounter order; a HINT's cue cannot flip the verdict (#566)", () => {
     const claimD = runMatcher().claims[3];
-    assert.strictEqual(claimD.verdict, "contradicted");
-    assert.strictEqual(claimD.negationCues, 1);
+    // S1.p0 anchors the claim (opening term + 3/4 terms, no cue);
+    // S1.p1 shares "roadmap" only — kept as a hint, its "disputed" cue
+    // scanned by nobody. Before #566 this row read contradicted.
+    assert.strictEqual(claimD.verdict, "corroborated");
+    assert.strictEqual(claimD.negationCues, 0);
     // Scan order: S1.p0 first, then S1.p1 — a reversed or sorted pointer
     // list REDs here (the pointer-reorder mutation pin).
     assert.deepEqual(claimD.evidence, [
-      { sourceIndex: 1, passageIndex: 0 },
-      { sourceIndex: 1, passageIndex: 1 },
+      { sourceIndex: 1, passageIndex: 0, match: "anchored" },
+      { sourceIndex: 1, passageIndex: 1, match: "hint" },
     ]);
   });
 
@@ -272,7 +281,7 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
     assert.strictEqual(claimA.verdict, "corroborated");
   });
 
-  it("negationCues counts cue-bearing MATCHING passages, not distinct cues", () => {
+  it("negationCues counts cue-bearing ANCHORED passages, not distinct cues or hints", () => {
     // One passage carrying two cues ("never" + "disputed") counts ONE.
     const sources = [
       mkSource(0, [
@@ -285,13 +294,13 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
       claims: ["Beta turbines never finish work."],
       sources,
     });
-    // Both passages match (beta/turbines/finish/work terms); both carry
-    // cues ("never"/"disputed" in p0; "instead"? no — p1 carries none).
+    // p0 anchors the claim (all 5 terms) and carries the cues; p1 shares
+    // two terms only — a hint that adds a pointer but never a cue count.
     assert.strictEqual(block.claims[0].negationCues, 1);
     assert.strictEqual(block.claims[0].verdict, "contradicted");
     assert.deepEqual(block.claims[0].evidence, [
-      { sourceIndex: 0, passageIndex: 0 },
-      { sourceIndex: 0, passageIndex: 1 },
+      { sourceIndex: 0, passageIndex: 0, match: "anchored" },
+      { sourceIndex: 0, passageIndex: 1, match: "hint" },
     ]);
   });
 
@@ -305,7 +314,7 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
     });
     const claim = block.claims[0];
     // Only the whole-word, case-folded passage matches.
-    assert.deepEqual(claim.evidence, [{ sourceIndex: 0, passageIndex: 1 }]);
+    assert.deepEqual(claim.evidence, [{ sourceIndex: 0, passageIndex: 1, match: "anchored" }]);
     assert.strictEqual(claim.verdict, "corroborated");
   });
 
@@ -331,8 +340,11 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
   });
 
   it("multi-word cue forms match their literal spellings (fix-round m1: fails/failed to, refutes)", () => {
+    // One ANCHORED, cue-bearing passage per claim — #566: only an anchored
+    // passage's cue may decide a verdict (the weak originals moved to the
+    // "cue on a weak match" table below).
     const sources = [
-      mkSource(0, ["The reactor failed to start. This study refutes that claim about studies."]),
+      mkSource(0, ["Reactors failed to start reliably.", "This refutes that studies hold up."]),
     ];
     const block = matchClaimsToEvidence({
       statement: "Reactors start reliably. Studies hold up.",
@@ -348,8 +360,8 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
       mkSource(0, ["Replication review notes. The study fails to replicate the earlier findings."]),
     ];
     const block = matchClaimsToEvidence({
-      statement: "Studies replicate findings.",
-      claims: ["Studies replicate findings."],
+      statement: "The study replicates the earlier findings.",
+      claims: ["The study replicates the earlier findings."],
       sources,
     });
     assert.strictEqual(block.claims[0].verdict, "contradicted");
@@ -358,7 +370,7 @@ describe("matchClaimsToEvidence (hand-computed fixture)", () => {
 
   it("m1: 'without' fires as a whole-word cue", () => {
     const sources = [
-      mkSource(0, ["Coverage review text. The schema ships without validation guards entirely."]),
+      mkSource(0, ["Coverage review text. The schemas ship without validation guards entirely."]),
     ];
     const block = matchClaimsToEvidence({
       statement: "Schemas carry validation guards.",
@@ -420,8 +432,8 @@ describe("matchClaimsToEvidence (Unicode/CJK, issue #271)", () => {
     assert.strictEqual(row.verdict, "corroborated");
     assert.strictEqual(row.negationCues, 0);
     assert.deepEqual(row.evidence, [
-      { sourceIndex: 0, passageIndex: 0 },
-      { sourceIndex: 0, passageIndex: 1 },
+      { sourceIndex: 0, passageIndex: 0, match: "anchored" },
+      { sourceIndex: 0, passageIndex: 1, match: "anchored" },
     ]);
   });
 
@@ -456,4 +468,84 @@ describe("matchClaimsToEvidence (Unicode/CJK, issue #271)", () => {
     });
     assert.deepEqual(first, second);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #566 — anchored evidence vs lexical hints. The dispatcher-level
+// proof lives in tests/investigate-verify-anchoring.test.js; these rows pin
+// the matcher's boundaries the dispatcher cannot reach.
+// ---------------------------------------------------------------------------
+
+/** `[verdict, negationCues, evidence]` of the single claim over one passage. */
+function gradeOf(claim, passage) {
+  const { claims } = matchClaimsToEvidence({
+    statement: claim,
+    claims: [claim],
+    sources: [mkSource(0, [passage])],
+  });
+  const { verdict, negationCues, evidence } = claims[0];
+  return [verdict, negationCues, evidence];
+}
+
+describe("matchClaimsToEvidence: a cue on a weak match stays a hint (#566)", () => {
+  // Before #566 any term overlap + a cue read `contradicted`.
+  for (const [claim, passage] of [
+    ["Roadmap reviews matter greatly.", "Nobody ever disputed the old roadmap."],
+    ["Reactors start reliably.", "The reactor failed to start."],
+    ["Studies replicate findings.", "The study fails to replicate the earlier findings."],
+    ["Schemas carry validation guards.", "The schema ships without validation guards entirely."],
+    ["Studies hold up.", "This study refutes that claim about studies."],
+  ]) {
+    it(`"${claim}" / "${passage}"`, () => {
+      assert.deepEqual(gradeOf(claim, passage), [
+        "unresolved",
+        0,
+        [{ sourceIndex: 0, passageIndex: 0, match: "hint" }],
+      ]);
+    });
+  }
+});
+
+describe("matchClaimsToEvidence: anchoring boundaries (#566)", () => {
+  // [claim, passage, grade] — anchored needs every anchor term (the opening
+  // term and each capitalized name), every numeric literal of the claim as a
+  // whole literal, AND a strict majority of the non-copula terms.
+  for (const [claim, passage, match] of [
+    // Anchor term absent although most terms hit (generic tokens only).
+    ["Mars is the largest planet.", "Jupiter is the largest planet.", "hint"],
+    // A name after the first word is an anchor too (reversed wording).
+    ["The largest planet is Mars.", "The largest planet is Jupiter.", "hint"],
+    // The numeral is present but the opening term is not.
+    ["Jupiter has 79 moons.", "Saturn has 79 moons.", "hint"],
+    ["Jupiter has 79 moons.", "Jupiter has 79 moons.", "anchored"],
+    // Majority: 2 of 3 non-copula terms anchors, 1 of 3 does not.
+    ["Mars is the largest planet.", "Mars is the second planet.", "anchored"],
+    ["Mars is the largest planet.", "Mars is dusty.", "hint"],
+    // A copula is not a qualifier: subject + "is" is not coverage.
+    ["Mars is habitable.", "Mars is cold.", "hint"],
+    ["Mars is habitable.", "Mars is habitable.", "anchored"],
+    // A numeral matches as a whole literal only — never across its dot.
+    ["A marathon is 142.195 kilometres.", "A marathon is 42.195 kilometres.", "hint"],
+    ["A marathon is exactly 42 kilometres.", "A marathon is exactly 42.195 kilometres.", "hint"],
+    ["A marathon is exactly 42.195 kilometres.", "A marathon is exactly 42.195 kilometres.", "anchored"],
+    // Every claim numeral anchors, a standalone one included: "195" is not
+    // dropped for sharing digits with "42.195".
+    ["Model 195 weighs exactly 42.195 kilograms.", "Model 196 weighs exactly 42.195 kilograms.", "hint"],
+    ["Model 195 weighs exactly 42.195 kilograms.", "Model 195 weighs exactly 42.195 kilograms.", "anchored"],
+    // A contiguous unary sign belongs to the literal — in both directions.
+    ["The reading is -5 degrees.", "The reading is 5 degrees.", "hint"],
+    ["The reading is 5 degrees.", "The reading is -5 degrees.", "hint"],
+    ["The reading is -5 degrees.", "The reading is −5 degrees.", "anchored"],
+    ["The reading is -5 degrees.", "The reading is -5 degrees.", "anchored"],
+    // So does a leading dot: ".5" is not "5".
+    ["The value is .5 units.", "The value is 5 units.", "hint"],
+    ["The value is .5 units.", "The value is .5 units.", "anchored"],
+  ]) {
+    it(`"${claim}" / "${passage}" → ${match}`, () => {
+      const [verdict, negationCues, evidence] = gradeOf(claim, passage);
+      assert.deepEqual(evidence, [{ sourceIndex: 0, passageIndex: 0, match }]);
+      assert.strictEqual(verdict, match === "anchored" ? "corroborated" : "unresolved");
+      assert.strictEqual(negationCues, 0);
+    });
+  }
 });

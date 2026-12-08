@@ -150,7 +150,15 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
     }
     const retained=await readCallerRecord(storeRoot,data.investigationRef,data.revision);
     return {result:retained.payload.result,value:{data,retained}};
-  });
+    // (#550) covers caller start only; continue keeps the owned settlement.
+  }, undefined, req.operation === "start" ? (owned) => {
+    // Pre-record composition: the awaited quota-snapshot read precedes every
+    // record and dispatch, so an interrupt there is the shared cancellation
+    // contract, not the owned settlement's VALIDATION_ERROR/400.
+    if (!owned.interrupted()) return;
+    throw Object.assign(new CancellationError("Caller operation interrupted by user (SIGINT) before anything was dispatched."),
+      {help:"The run was cancelled before all planned evidence was gathered; re-run to complete."});
+  } : undefined);
   const { data: handoff, retained } = runtime.value;
   const data = runtime.interrupted ? projectCallerInterruption(handoff, req.maxChars??16384, secrets) : handoff;
   const cancelled = runtime.interrupted || data.stopReason === "cancelled";

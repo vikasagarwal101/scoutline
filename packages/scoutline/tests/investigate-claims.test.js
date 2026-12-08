@@ -525,7 +525,10 @@ describe("matchClaimsToEvidence: anchored evidence vs lexical hints (#566)", () 
       ["The value is .5 units.", "The value is 5 units.", "hint"],
       ["The value is .5 units.", "The value is .5 units.", "anchored"],
       ["Route 5 is closed.", "Route T5 is closed.", "hint"],
-      ["The 5 km run.", "The 5km run.", "hint"],
+      ["The route covers 5 km daily.", "The route covers 5km daily.", "hint"],
+      ["The mass is 3 kg.", "The mass is 3.5kg.", "hint"],
+      ["The event date is 2024-06-01.", "The event date is 2024-07-01.", "hint"],
+      ["The event date is 2024-06-01.", "The event date is 2024-06-01.", "anchored"],
     ]) {
       const [verdict, negationCues, evidence] = gradeOf(claim, passage);
       assert.deepEqual(evidence, [{ sourceIndex: 0, passageIndex: 0, match }], `${claim} / ${passage}`);

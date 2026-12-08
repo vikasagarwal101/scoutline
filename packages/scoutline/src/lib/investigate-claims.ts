@@ -176,17 +176,20 @@ export function claimTerms(claim: string): string[] {
  * Complete numeric literals as written — a contiguous unary-sign run and a
  * leading-dot decimal included ("42", "42.195", "3,000", "-5", "+5",
  * "--5", ".5"); every Unicode minus sign (U+2212) normalizes to "-".
- * Embedded digits inside alphanumeric tokens ("T5", "5km", "COVID-19")
- * are excluded via Unicode letter/number/mark boundaries. Terms keep the
- * tokenizer's digit fragments for hint matching, but a quantity anchors
- * by its WHOLE literal on both sides: "42" never rides "42.195",
- * "42.195" never rides "142.195", "--5" never rides "-5", "5" never rides
- * "T5" or "5km", and neither "-5", "+5", nor ".5" is "5". (Once every
- * claim literal is in the passage, its digit terms hit too — numerals
- * need no coverage rule.)
+ * Embedded digits inside alphanumeric tokens ("T5", "5km", "COVID-19",
+ * "3.5kg") are excluded via Unicode letter/number/mark boundaries and a
+ * `[.,]\d` lookahead guard against backtracking into decimals; separator
+ * signs after a digit ("2024-06-01", "10-20") still yield each numeric
+ * component. Terms keep the tokenizer's digit fragments for hint
+ * matching, but a quantity anchors by its WHOLE literal on both sides:
+ * "42" never rides "42.195", "42.195" never rides "142.195", "--5" never
+ * rides "-5", "5" never rides "T5" or "5km", "3" never rides "3.5kg",
+ * "2024-06-01" never rides "2024-07-01", and neither "-5", "+5", nor
+ * ".5" is "5". (Once every claim literal is in the passage, its digit
+ * terms hit too — numerals need no coverage rule.)
  */
 const NUMERIC_LITERAL =
-  /(?<![\p{L}\p{N}\p{M}_+\-−.])[+\-−]*(?:\d+(?:[.,]\d+)*|\.\d+)(?![\p{L}\p{N}\p{M}_])/gu;
+  /(?:(?<![\p{L}\p{N}\p{M}_+\-−.])[+\-−]*|(?<=\p{N}[+\-−]))(?:\d+(?:[.,]\d+)*|\.\d+)(?![\p{L}\p{N}\p{M}_]|[.,]\d)/gu;
 const numeralsIn = (text: string): string[] =>
   (text.match(NUMERIC_LITERAL) ?? []).map((numeral) => numeral.replaceAll("−", "-"));
 

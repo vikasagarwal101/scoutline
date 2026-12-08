@@ -72,31 +72,118 @@ test("ignored headers aborted before remaining deadline settle promptly and repo
 
 test("late Response cancel that never resolves cannot hang the bounded disposal grace", async () => {
   let release;
-  const deps = createLeanAcquisitionDeps(options(() => new Promise((r) => (release = r))));
-  const controller = new AbortController();
-  const pending = deps.search("q", { signal: controller.signal, timeoutMs: 5 });
-  setTimeout(() => controller.abort(), 1);
-  setTimeout(
-    () =>
-      release(
-        new Response(
-          new ReadableStream({
-            cancel() {
-              return new Promise(() => {});
-            },
-          }),
-        ),
-      ),
-    9,
+  let released = false;
+  let lateArrived = false;
+  let cancelEntered = false;
+  let transportSignal;
+  let markEntered;
+  let entryTimer;
+  let phaseWatchdogTimer;
+  let watchdogTimer;
+  const events = [];
+  const entered = new Promise((resolve) => {
+    markEntered = () => resolve("entered");
+  });
+  const lateResponse = new Response(
+    new ReadableStream({
+      cancel() {
+        cancelEntered = true;
+        events.push("cancelEntered");
+        return new Promise(() => {});
+      },
+    }),
   );
-  const r = await Promise.race([
-    pending.then(
-      () => "success",
-      () => "rejected",
-    ),
-    new Promise((r) => setTimeout(() => r("watchdog"), 75)),
-  ]);
-  assert.equal(r, "rejected", "grace must bound body.cancel too");
+  // Mirror single-flight body cancellation so both unconditional disposal and
+  // bounded disposal observe the same never-settling cancel() promise.
+  const cancelBody = lateResponse.body.cancel.bind(lateResponse.body);
+  let cancellation;
+  lateResponse.body.cancel = () => (cancellation ??= cancelBody());
+  const deliverLateResponse = () => {
+    if (release !== undefined && !released) {
+      released = true;
+      release(lateResponse);
+    }
+  };
+  const deps = createLeanAcquisitionDeps(
+    options((_input, init) => {
+      transportSignal = init.signal;
+      markEntered();
+      return new Promise((r) => {
+        release = r;
+      }).then((response) => {
+        lateArrived = true;
+        events.push("lateArrived");
+        return response;
+      });
+    }),
+  );
+  const controller = new AbortController();
+  const pending = deps.search("q", { signal: controller.signal, timeoutMs: 15 });
+  const settled = pending.then(
+    () => ({ status: "success" }),
+    (error) => {
+      events.push("publicSettled");
+      return { status: "rejected", code: error?.code, help: error?.help };
+    },
+  );
+  const entryGuard = new Promise((resolve) => {
+    entryTimer = setTimeout(() => resolve("entry-timeout"), 100);
+  });
+  try {
+    const boundary = await Promise.race([entered, settled, entryGuard]);
+    assert.equal(
+      boundary,
+      "entered",
+      `transport must be entered before abort and late response delivery: ${JSON.stringify(boundary)}`,
+    );
+    clearTimeout(entryTimer);
+
+    const deadlineFired = transportSignal.aborted
+      ? Promise.resolve("aborted")
+      : new Promise((resolve) => {
+          transportSignal.addEventListener("abort", () => resolve("aborted"), { once: true });
+        });
+    const phaseWatchdog = new Promise((resolve) => {
+      phaseWatchdogTimer = setTimeout(() => resolve("phase-watchdog"), 75);
+    });
+    const phase = await Promise.race([deadlineFired, settled, phaseWatchdog]);
+    clearTimeout(phaseWatchdogTimer);
+    assert.equal(phase, "aborted", `expected headers deadline abort before settlement: ${JSON.stringify(phase)}`);
+
+    // Yield to the Check phase of this tick so catch (headersError) has entered
+    // disposePendingBounded before the caller abort and late Response arrive.
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    deliverLateResponse();
+
+    const disposalWatchdog = new Promise((resolve) => {
+      watchdogTimer = setTimeout(() => resolve("watchdog"), 90);
+    });
+    const outcome = await Promise.race([settled, disposalWatchdog]);
+    assert.notEqual(outcome, "watchdog", "grace must bound body.cancel too");
+    assert.equal(outcome.status, "rejected", "expired/aborted attempt must reject");
+    assert.equal(outcome.code, "TIMEOUT_ERROR", "bounded disposal must surface TIMEOUT_ERROR");
+    assert.match(
+      String(outcome.help),
+      /TAVILY_TIMEOUT/,
+      "must settle from bounded headers disposal, not outer executor-cleanup fallback",
+    );
+    assert.equal(deps.physicalLedger.perAttempt[0]?.outcome, "unknown");
+    assert.equal(lateArrived, true, "late Response must arrive during disposal grace");
+    assert.equal(cancelEntered, true, "never-settling body.cancel() must be entered during disposal grace");
+    assert.deepEqual(
+      events,
+      ["lateArrived", "cancelEntered", "publicSettled"],
+      "late Response arrival and stuck body.cancel() must be observed before public rejection",
+    );
+  } finally {
+    clearTimeout(entryTimer);
+    clearTimeout(phaseWatchdogTimer);
+    clearTimeout(watchdogTimer);
+    controller.abort();
+    deliverLateResponse();
+    await Promise.race([settled, new Promise((resolve) => setImmediate(resolve))]);
+  }
 });
 
 test("overlapping no-factory bridge calls cannot run A with B signal or cross-dispatch after B abort", async () => {

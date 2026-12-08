@@ -5,9 +5,11 @@
  * and missing positional value messages for Vision and repo exploration.
  * P1-03 adds the import-safety subprocess test and in-process main tests.
  */
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import * as path from "node:path";
 import { runProcess } from "./helpers/run-process.js";
@@ -40,7 +42,7 @@ function spawnImportCheck(modulePath) {
     proc.stdout.on("data", (c) => (stdout += c));
     proc.stderr.on("data", (c) => (stderr += c));
     proc.on("error", reject);
-    proc.on("close", (code) => resolve({ stdout, stderr, code: code ?? 0 }));
+    proc.on("close", (code, signal) => resolve({ stdout, stderr, code, signal }));
   });
 }
 
@@ -62,6 +64,62 @@ describe("import safety: dist/index.js must not execute on import", () => {
     );
     assert.strictEqual(result.code, 0);
   });
+});
+
+describe("spawnImportCheck child outcomes (#553)", () => {
+  let fixtureDir;
+  const writeFixture = (name, source) => {
+    const filePath = path.join(fixtureDir, name);
+    fs.writeFileSync(filePath, source);
+    return filePath;
+  };
+  before(() => {
+    fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-bin-import-"));
+  });
+  after(() => {
+    if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
+  });
+
+  it("preserves exit 0, signal null, and captured output for a clean import", async () => {
+    const fixture = writeFixture(
+      "exit-zero.mjs",
+      'process.stdout.write("fixture stdout\\n");\nexport const ok = true;\n',
+    );
+    const result = await spawnImportCheck(fixture);
+    assert.strictEqual(result.code, 0);
+    assert.strictEqual(result.signal, null);
+    assert.strictEqual(result.stdout, "fixture stdout\n");
+    assert.ok(result.stderr.includes("IMPORT_RESOLVED"));
+  });
+
+  it("preserves ordinary nonzero exit code and output", async () => {
+    const fixture = writeFixture(
+      "exit-nonzero.mjs",
+      'process.stdout.write("nonzero stdout\\n");\nprocess.stderr.write("nonzero stderr\\n");\nprocess.exit(7);\n',
+    );
+    const result = await spawnImportCheck(fixture);
+    assert.strictEqual(result.code, 7);
+    assert.strictEqual(result.signal, null);
+    assert.strictEqual(result.stdout, "nonzero stdout\n");
+    assert.strictEqual(result.stderr, "nonzero stderr\n");
+  });
+
+  it(
+    "preserves signal termination and does not report exit 0",
+    { skip: process.platform === "win32" ? "requires POSIX signal handling" : false },
+    async () => {
+      const fixture = writeFixture(
+        "signal.mjs",
+        'process.stdout.write("signal stdout\\n");\nprocess.stderr.write("signal stderr\\n");\nprocess.kill(process.pid, "SIGTERM");\n',
+      );
+      const result = await spawnImportCheck(fixture);
+      assert.notStrictEqual(result.code, 0);
+      assert.strictEqual(result.code, null);
+      assert.strictEqual(result.signal, "SIGTERM");
+      assert.strictEqual(result.stdout, "signal stdout\n");
+      assert.strictEqual(result.stderr, "signal stderr\n");
+    },
+  );
 });
 
 describe("help and version: stdout-only", () => {

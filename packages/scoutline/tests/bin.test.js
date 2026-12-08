@@ -5,7 +5,7 @@
  * and missing positional value messages for Vision and repo exploration.
  * P1-03 adds the import-safety subprocess test and in-process main tests.
  */
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -67,13 +67,18 @@ describe("import safety: dist/index.js must not execute on import", () => {
 });
 
 describe("spawnImportCheck child outcomes (#553)", () => {
-  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-bin-import-"));
+  let fixtureDir;
   const writeFixture = (name, source) => {
     const filePath = path.join(fixtureDir, name);
     fs.writeFileSync(filePath, source);
     return filePath;
   };
-  after(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+  before(() => {
+    fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-bin-import-"));
+  });
+  after(() => {
+    if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
+  });
 
   it("preserves exit 0, signal null, and captured output for a clean import", async () => {
     const fixture = writeFixture(

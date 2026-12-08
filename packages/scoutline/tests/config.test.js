@@ -10,7 +10,7 @@
  * spawn a child that imports dist/lib/config.js so each case runs with an
  * isolated environment.
  */
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -313,13 +313,17 @@ describe("missing credential through the CLI", () => {
 });
 
 describe("runConfig child outcomes (#553)", () => {
-  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-config-runner-"));
-  const emptyConfigDir = path.join(fixtureDir, "empty-config");
-  fs.mkdirSync(emptyConfigDir, { recursive: true });
-  const preloadPath = path.join(fixtureDir, "preload.mjs");
-  fs.writeFileSync(
-    preloadPath,
-    `const outcome = process.env.RUN_CONFIG_TEST_OUTCOME;
+  let fixtureDir;
+  let emptyConfigDir;
+  let preloadUrl;
+  before(() => {
+    fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "scoutline-config-runner-"));
+    emptyConfigDir = path.join(fixtureDir, "empty-config");
+    fs.mkdirSync(emptyConfigDir, { recursive: true });
+    const preloadPath = path.join(fixtureDir, "preload.mjs");
+    fs.writeFileSync(
+      preloadPath,
+      `const outcome = process.env.RUN_CONFIG_TEST_OUTCOME;
 process.stdout.write("synthetic stdout\\n");
 process.stderr.write("synthetic stderr\\n");
 if (outcome === "hang") {
@@ -328,9 +332,12 @@ if (outcome === "hang") {
 if (outcome === "signal") process.kill(process.pid, "SIGTERM");
 if (outcome === "exit-code") process.exit(7);
 `,
-  );
-  const preloadUrl = pathToFileURL(preloadPath).href;
-  after(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+    );
+    preloadUrl = pathToFileURL(preloadPath).href;
+  });
+  after(() => {
+    if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
+  });
 
   it("preserves exit 0, signal null, and captured output", async () => {
     const r = await runConfig({

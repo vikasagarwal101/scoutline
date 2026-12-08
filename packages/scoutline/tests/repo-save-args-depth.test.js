@@ -96,3 +96,11 @@ for (const command of ["tree", "brief"]) {
     });
   }
 }
+
+// Brief's own validator accepts `Number()` spellings such as `2e0`, which
+// the shared parse reads as NaN: only this row tells the two apart.
+test("repo brief --save with a depth only its own validator accepts: records the dispatched value", async (t) => {
+  const child = await run(t, ["--isolated", "repo", "brief", "fixture/project", "--depth", "2e0"]);
+  assert.deepEqual(directories(child.calls), ["", "docs"]);
+  assert.deepEqual(child.savedArgs, [{ depth: 2 }]);
+});

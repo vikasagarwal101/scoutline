@@ -173,18 +173,19 @@ export function claimTerms(claim: string): string[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Complete numeric literals as written — a contiguous unary sign and a
- * leading-dot decimal included ("42", "42.195", "3,000", "-5", ".5"); the
- * Unicode minus sign (U+2212) normalizes to "-". Terms keep the
- * tokenizer's digit fragments for hint matching, but a quantity anchors
- * by its WHOLE literal on both sides: "42" never rides "42.195", "42.195"
- * never rides "142.195", and neither "-5" nor ".5" is "5". (Once every
- * claim literal is in the passage, its digit terms hit too — numerals
- * need no coverage rule.)
+ * Complete numeric literals as written — a contiguous unary-sign run and a
+ * leading-dot decimal included ("42", "42.195", "3,000", "-5", "+5",
+ * "--5", ".5"); every Unicode minus sign (U+2212) normalizes to "-".
+ * Terms keep the tokenizer's digit fragments for hint matching, but a
+ * quantity anchors by its WHOLE literal on both sides: "42" never rides
+ * "42.195", "42.195" never rides "142.195", "--5" never rides "-5", and
+ * neither "-5", "+5", nor ".5" is "5". (Once every claim literal is in
+ * the passage, its digit terms hit too — numerals need no coverage
+ * rule.)
  */
-const NUMERIC_LITERAL = /[+\-−]?(?:\d+(?:[.,]\d+)*|\.\d+)/g;
+const NUMERIC_LITERAL = /[+\-−]*(?:\d+(?:[.,]\d+)*|\.\d+)/g;
 const numeralsIn = (text: string): string[] =>
-  (text.match(NUMERIC_LITERAL) ?? []).map((numeral) => numeral.replace("−", "-"));
+  (text.match(NUMERIC_LITERAL) ?? []).map((numeral) => numeral.replaceAll("−", "-"));
 
 /**
  * Copulas never count toward qualifier coverage: "Mars is cold" shares

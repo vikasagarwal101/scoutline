@@ -179,8 +179,8 @@ Verify mode (--verify, ADR-0013 follow-up):
   the extracted passages. Every evidence pointer carries a match grade:
     anchored   the passage contains the claim's anchor terms (its
                opening term and every capitalized name), every numeric
-               literal of the claim as a whole literal, AND most of the
-               claim's other terms (copulas never count)
+               literal of the claim as a whole literal, AND a strict
+               majority of the claim's non-copula terms
     hint       any lesser term overlap — a citable lead, never a verdict
   Verdicts per claim:
     corroborated   >= 1 anchored passage, 0 negation cues

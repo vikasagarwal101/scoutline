@@ -703,16 +703,18 @@ synthesis failure is the run's terminal error, never a degraded pack).
 (≤ 8, fail-loud) are searched verbatim and matched to the extracted
 passages; the pack gains an additive `verify` block — per claim, a
 verdict (`corroborated` / `contradicted` / `unresolved`), graded
-evidence pointers, and a negation-cue count. Pointers are graded
-`anchored` (the passage carries the claim's opening term and
-capitalized names, every numeric literal of the claim as a whole
-literal, and most of the claim's other terms — copulas never count) or
-`hint` (any lesser term overlap: a citable lead that never decides a
-verdict). Only anchored passages decide a verdict, so a claim whose
-evidence is all hints is `unresolved` with the hints kept; generic word
-overlap, a wrong subject, or a wrong number cannot corroborate or
-contradict. Both verdicts are lexical hints, not entailment —
-`contradicted` only means an anchored passage carries a negation cue
+evidence pointers, and a negation-cue count. Pointers emitted by
+`investigate --verify` are graded `anchored` (the passage carries the
+claim's opening term and capitalized names, every numeric literal of
+the claim as a whole literal, and a strict majority of the claim's
+non-copula terms) or `hint` (any lesser term overlap: a citable lead
+that never decides a verdict; legacy packs may omit `match`). Only
+anchored passages decide a verdict, so a claim whose evidence is all
+hints is `unresolved` with the hints kept; generic word overlap, a
+wrong opening term or capitalized name, or a wrong number cannot
+corroborate or contradict (a lowercase non-opening term is only weighed
+by the majority rule). Both verdicts are lexical hints, not entailment
+— `contradicted` only means an anchored passage carries a negation cue
 (fixed, versioned list). `--context` + `--verify` is a mode-conflict
 VALIDATION_ERROR.
 

@@ -391,7 +391,7 @@ describe("decodeInvestigationPack — verify block (additive, schemaVersion 1)",
     const historical = decodeInvestigationPack({ ...buildValidPack(), verify: buildValidVerifyBlock() });
     assert.deepEqual(historical.verify, buildValidVerifyBlock());
     assert.ok(historical.verify.claims.every((c) => c.evidence.every((p) => !("match" in p))));
-    for (const bogus of ["strong", "ANCHORED", "", null, 1, true]) {
+    for (const bogus of ["strong", "ANCHORED", "", null, undefined, 1, true]) {
       const bad = { ...buildValidPack(), verify: buildValidVerifyBlock() };
       bad.verify.claims[0].evidence[0].match = bogus;
       assert.equal(

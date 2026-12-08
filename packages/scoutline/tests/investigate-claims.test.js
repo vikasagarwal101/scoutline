@@ -537,6 +537,12 @@ describe("matchClaimsToEvidence: anchoring boundaries (#566)", () => {
     ["The reading is 5 degrees.", "The reading is -5 degrees.", "hint"],
     ["The reading is -5 degrees.", "The reading is −5 degrees.", "anchored"],
     ["The reading is -5 degrees.", "The reading is -5 degrees.", "anchored"],
+    ["The reading is +5 degrees.", "The reading is 5 degrees.", "hint"],
+    ["The reading is 5 degrees.", "The reading is +5 degrees.", "hint"],
+    ["The reading is +5 degrees.", "The reading is +5 degrees.", "anchored"],
+    ["The reading is --5 degrees.", "The reading is -5 degrees.", "hint"],
+    ["The reading is -5 degrees.", "The reading is --5 degrees.", "hint"],
+    ["The reading is --5 degrees.", "The reading is −−5 degrees.", "anchored"],
     // So does a leading dot: ".5" is not "5".
     ["The value is .5 units.", "The value is 5 units.", "hint"],
     ["The value is .5 units.", "The value is .5 units.", "anchored"],

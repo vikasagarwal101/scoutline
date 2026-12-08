@@ -447,14 +447,16 @@ function decodeVerifyBlock(
       }
       // #566: the grade is additive — kept when present, absent on packs
       // saved before it existed (never invented here), closed to its two
-      // values.
-      if (pointer.match !== undefined && !EVIDENCE_MATCHES.includes(pointer.match as string)) {
+      // values. Check own-property presence so explicit `match: undefined`
+      // fails closed instead of reading as a legacy omission.
+      const hasMatch = Object.prototype.hasOwnProperty.call(pointer, "match");
+      if (hasMatch && !EVIDENCE_MATCHES.includes(pointer.match as string)) {
         return undefined;
       }
       evidence.push({
         sourceIndex: pointer.sourceIndex,
         passageIndex: pointer.passageIndex,
-        ...(pointer.match !== undefined ? { match: pointer.match as EvidenceMatch } : {}),
+        ...(hasMatch ? { match: pointer.match as EvidenceMatch } : {}),
       });
     }
     claims.push({

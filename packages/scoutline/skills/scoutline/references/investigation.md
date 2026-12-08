@@ -24,13 +24,15 @@ is literal text; a 9th fails with `VALIDATION_ERROR`). Mutually exclusive with
 `--context`. Each claim is searched verbatim and matched deterministically to
 extracted passages (`verdict`: `corroborated`, `contradicted`, or `unresolved`).
 
-**Match grades**: every evidence pointer is `anchored` or `hint`. `anchored`
-means the passage carries the claim's opening term and capitalized names, every
-numeric literal of the claim as a whole literal, and most of the claim's other
-terms (copulas never count); `hint` is any lesser term overlap. Only anchored
-passages decide a verdict — a claim with hint pointers alone is `unresolved`,
-with the hints kept as citable leads. Generic word overlap, a wrong subject, or
-a wrong number cannot corroborate or contradict.
+**Match grades**: every evidence pointer emitted by `investigate --verify` is
+`anchored` or `hint` (legacy packs saved before this change may omit `match`).
+`anchored` means the passage carries the claim's opening term and capitalized
+names, every numeric literal of the claim as a whole literal, and a strict
+majority of the claim's non-copula terms; `hint` is any lesser term overlap.
+Only anchored passages decide a verdict — a claim with hint pointers alone is
+`unresolved`, with the hints kept as citable leads. Generic word overlap, a wrong
+opening term or capitalized name, or a wrong number cannot corroborate or
+contradict (a lowercase non-opening term is only weighed by the majority rule).
 
 **Hint-grade disclosure**: both verdicts are lexical hints, not entailment.
 `contradicted` only means an anchored passage carries a fixed-list negation cue;

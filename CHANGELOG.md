@@ -9,8 +9,8 @@
   anchored to it; shared vocabulary alone no longer decides a verdict. Each
   evidence pointer carries a `match` grade: `anchored` (the passage contains
   the claim's opening term and capitalized names, every numeric literal of the
-  claim as a whole literal, and a strict majority of the claim's other terms —
-  copulas never count) or `hint` (any lesser term overlap). A claim with hint
+  claim as a whole literal, and a strict majority of the claim's non-copula
+  terms) or `hint` (any lesser term overlap). A claim with hint
   pointers alone is `unresolved` and keeps the hints. Previously one passage
   stating that Jupiter is the largest planet corroborated both "Jupiter is the
   largest planet." and "Mars is the largest planet.", and a passage stating

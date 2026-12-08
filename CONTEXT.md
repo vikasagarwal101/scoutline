@@ -77,7 +77,7 @@ The self-contained deliverable of an Investigation: question, sub-queries, sourc
 _Avoid_: report, brief (a brief is synthesized prose; the pack is evidence)
 
 **Match grade**:
-The `match` value on every `investigate --verify` evidence pointer. `anchored`: the passage carries the claim's opening term and capitalized names, every numeric literal of the claim as a whole literal, and most of the claim's other terms (copulas never count) — only anchored passages decide a verdict. `hint`: any lesser term overlap, a citable lead that never does. Both verdicts stay lexical hints, never entailment.
+The `match` value on every `investigate --verify` evidence pointer emitted under #566 (legacy packs may omit `match`). `anchored`: the passage carries the claim's opening term and capitalized names, every numeric literal of the claim as a whole literal, and a strict majority of the claim's non-copula terms — only anchored passages decide a verdict. `hint`: any lesser term overlap, a citable lead that never does. Both verdicts stay lexical hints, never entailment.
 _Avoid_: confidence score, entailment, semantic match
 
 **Direct command**:

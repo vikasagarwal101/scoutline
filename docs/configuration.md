@@ -423,7 +423,7 @@ any Provider invocation.
 
 With no configured search provider and neither pin, `search` and the plain,
 requirements-mode, caller-assisted (`start`/`continue`), and workflow
-(`--workflow` comparison/resolution) `investigate` paths report an actionable
+(`--workflow` comparison/monitor/resolution) `investigate` paths report an actionable
 `scoutline init` setup error before provider dispatch. Request/contract
 validation retains precedence, and offline caller operations remain
 credential-free. A `resolution` request must carry request version 2 (a

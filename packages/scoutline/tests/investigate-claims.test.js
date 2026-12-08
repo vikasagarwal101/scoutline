@@ -471,87 +471,64 @@ describe("matchClaimsToEvidence (Unicode/CJK, issue #271)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Issue #566 — anchored evidence vs lexical hints. The dispatcher-level
-// proof lives in tests/investigate-verify-anchoring.test.js; these rows pin
-// the matcher's boundaries the dispatcher cannot reach.
+// Issue #566 — anchored evidence vs lexical hints.
 // ---------------------------------------------------------------------------
 
-/** `[verdict, negationCues, evidence]` of the single claim over one passage. */
 function gradeOf(claim, passage) {
   const { claims } = matchClaimsToEvidence({
     statement: claim,
     claims: [claim],
     sources: [mkSource(0, [passage])],
   });
-  const { verdict, negationCues, evidence } = claims[0];
-  return [verdict, negationCues, evidence];
+  return [claims[0].verdict, claims[0].negationCues, claims[0].evidence];
 }
 
-describe("matchClaimsToEvidence: a cue on a weak match stays a hint (#566)", () => {
-  // Before #566 any term overlap + a cue read `contradicted`.
-  for (const [claim, passage] of [
-    ["Roadmap reviews matter greatly.", "Nobody ever disputed the old roadmap."],
-    ["Reactors start reliably.", "The reactor failed to start."],
-    ["Studies replicate findings.", "The study fails to replicate the earlier findings."],
-    ["Schemas carry validation guards.", "The schema ships without validation guards entirely."],
-    ["Studies hold up.", "This study refutes that claim about studies."],
-  ]) {
-    it(`"${claim}" / "${passage}"`, () => {
-      assert.deepEqual(gradeOf(claim, passage), [
-        "unresolved",
-        0,
-        [{ sourceIndex: 0, passageIndex: 0, match: "hint" }],
-      ]);
-    });
-  }
-});
+describe("matchClaimsToEvidence: anchored evidence vs lexical hints (#566)", () => {
+  it("a cue on a weak match stays a hint (never contradicted)", () => {
+    for (const [claim, passage] of [
+      ["Roadmap reviews matter greatly.", "Nobody ever disputed the old roadmap."],
+      ["Reactors start reliably.", "The reactor failed to start."],
+      ["Studies replicate findings.", "The study fails to replicate the earlier findings."],
+      ["Schemas carry validation guards.", "The schema ships without validation guards entirely."],
+      ["Studies hold up.", "This study refutes that claim about studies."],
+    ]) {
+      assert.deepEqual(
+        gradeOf(claim, passage),
+        ["unresolved", 0, [{ sourceIndex: 0, passageIndex: 0, match: "hint" }]],
+        `${claim} / ${passage}`,
+      );
+    }
+  });
 
-describe("matchClaimsToEvidence: anchoring boundaries (#566)", () => {
-  // [claim, passage, grade] — anchored needs every anchor term (the opening
-  // term and each capitalized name), every numeric literal of the claim as a
-  // whole literal, AND a strict majority of the non-copula terms.
-  for (const [claim, passage, match] of [
-    // Anchor term absent although most terms hit (generic tokens only).
-    ["Mars is the largest planet.", "Jupiter is the largest planet.", "hint"],
-    // A name after the first word is an anchor too (reversed wording).
-    ["The largest planet is Mars.", "The largest planet is Jupiter.", "hint"],
-    // The numeral is present but the opening term is not.
-    ["Jupiter has 79 moons.", "Saturn has 79 moons.", "hint"],
-    ["Jupiter has 79 moons.", "Jupiter has 79 moons.", "anchored"],
-    // Majority: 2 of 3 non-copula terms anchors, 1 of 3 does not.
-    ["Mars is the largest planet.", "Mars is the second planet.", "anchored"],
-    ["Mars is the largest planet.", "Mars is dusty.", "hint"],
-    // A copula is not a qualifier: subject + "is" is not coverage.
-    ["Mars is habitable.", "Mars is cold.", "hint"],
-    ["Mars is habitable.", "Mars is habitable.", "anchored"],
-    // A numeral matches as a whole literal only — never across its dot.
-    ["A marathon is 142.195 kilometres.", "A marathon is 42.195 kilometres.", "hint"],
-    ["A marathon is exactly 42 kilometres.", "A marathon is exactly 42.195 kilometres.", "hint"],
-    ["A marathon is exactly 42.195 kilometres.", "A marathon is exactly 42.195 kilometres.", "anchored"],
-    // Every claim numeral anchors, a standalone one included: "195" is not
-    // dropped for sharing digits with "42.195".
-    ["Model 195 weighs exactly 42.195 kilograms.", "Model 196 weighs exactly 42.195 kilograms.", "hint"],
-    ["Model 195 weighs exactly 42.195 kilograms.", "Model 195 weighs exactly 42.195 kilograms.", "anchored"],
-    // A contiguous unary sign belongs to the literal — in both directions.
-    ["The reading is -5 degrees.", "The reading is 5 degrees.", "hint"],
-    ["The reading is 5 degrees.", "The reading is -5 degrees.", "hint"],
-    ["The reading is -5 degrees.", "The reading is −5 degrees.", "anchored"],
-    ["The reading is -5 degrees.", "The reading is -5 degrees.", "anchored"],
-    ["The reading is +5 degrees.", "The reading is 5 degrees.", "hint"],
-    ["The reading is 5 degrees.", "The reading is +5 degrees.", "hint"],
-    ["The reading is +5 degrees.", "The reading is +5 degrees.", "anchored"],
-    ["The reading is --5 degrees.", "The reading is -5 degrees.", "hint"],
-    ["The reading is -5 degrees.", "The reading is --5 degrees.", "hint"],
-    ["The reading is --5 degrees.", "The reading is −−5 degrees.", "anchored"],
-    // So does a leading dot: ".5" is not "5".
-    ["The value is .5 units.", "The value is 5 units.", "hint"],
-    ["The value is .5 units.", "The value is .5 units.", "anchored"],
-  ]) {
-    it(`"${claim}" / "${passage}" → ${match}`, () => {
+  it("enforces anchor terms, strict non-copula majority, and whole numeric literals", () => {
+    for (const [claim, passage, match] of [
+      ["Mars is the largest planet.", "Jupiter is the largest planet.", "hint"],
+      ["The largest planet is Mars.", "The largest planet is Jupiter.", "hint"],
+      ["Jupiter has 79 moons.", "Saturn has 79 moons.", "hint"],
+      ["Jupiter has 79 moons.", "Jupiter has 79 moons.", "anchored"],
+      ["Mars is the largest planet.", "Mars is the second planet.", "anchored"],
+      ["Mars is the largest planet.", "Mars is dusty.", "hint"],
+      ["Mars is habitable.", "Mars is cold.", "hint"],
+      ["Mars is habitable.", "Mars is habitable.", "anchored"],
+      ["A marathon is 142.195 kilometres.", "A marathon is 42.195 kilometres.", "hint"],
+      ["A marathon is exactly 42 kilometres.", "A marathon is exactly 42.195 kilometres.", "hint"],
+      ["A marathon is exactly 42.195 kilometres.", "A marathon is exactly 42.195 kilometres.", "anchored"],
+      ["Model 195 weighs exactly 42.195 kilograms.", "Model 196 weighs exactly 42.195 kilograms.", "hint"],
+      ["Model 195 weighs exactly 42.195 kilograms.", "Model 195 weighs exactly 42.195 kilograms.", "anchored"],
+      ["The reading is -5 degrees.", "The reading is 5 degrees.", "hint"],
+      ["The reading is 5 degrees.", "The reading is -5 degrees.", "hint"],
+      ["The reading is -5 degrees.", "The reading is −5 degrees.", "anchored"],
+      ["The reading is +5 degrees.", "The reading is 5 degrees.", "hint"],
+      ["The reading is +5 degrees.", "The reading is +5 degrees.", "anchored"],
+      ["The reading is --5 degrees.", "The reading is -5 degrees.", "hint"],
+      ["The reading is --5 degrees.", "The reading is −−5 degrees.", "anchored"],
+      ["The value is .5 units.", "The value is 5 units.", "hint"],
+      ["The value is .5 units.", "The value is .5 units.", "anchored"],
+    ]) {
       const [verdict, negationCues, evidence] = gradeOf(claim, passage);
-      assert.deepEqual(evidence, [{ sourceIndex: 0, passageIndex: 0, match }]);
+      assert.deepEqual(evidence, [{ sourceIndex: 0, passageIndex: 0, match }], `${claim} / ${passage}`);
       assert.strictEqual(verdict, match === "anchored" ? "corroborated" : "unresolved");
       assert.strictEqual(negationCues, 0);
-    });
-  }
+    }
+  });
 });

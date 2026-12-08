@@ -22,24 +22,34 @@ globalThis.fetch = async () => {
 };
 `);
 let sequence = 0;
-async function run(args, strict = false) {
+async function run(args, strict = false, { entry = bin, timeout = 30000 } = {}) {
   const home = join(scratch, String(sequence++));
   const config = join(home, "config");
   const traffic = join(home, "traffic");
   await mkdir(config, { recursive: true });
   await writeFile(traffic, "");
-  const result = await promisify(execFile)(process.execPath, ["--import", preload, bin, ...args], {
+  let succeeded = true;
+  const result = await promisify(execFile)(process.execPath, ["--import", preload, entry, ...args], {
     env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, SCOUTLINE_CONFIG_DIR: config,
       SCOUTLINE_CACHE_DIR: join(home, "cache"), SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
       BRAVE_SEARCH_API_KEY: "synthetic-brave", TRAFFIC: traffic,
       ...(strict ? { SCOUTLINE_STRICT_FLAGS: "1" } : {}) },
-    timeout: 30000,
-  }).catch((error) => error);
+    timeout,
+  }).catch((error) => {
+    succeeded = false;
+    return error;
+  });
   const state = await stat(join(config, "state.json")).then(() => "present", (error) => {
     if (error.code === "ENOENT") return "absent";
     throw error;
   });
-  return { ...result, code: result.code ?? 0, calls: await readFile(traffic, "utf8"), state };
+  return {
+    ...result,
+    code: succeeded ? 0 : (result.code ?? null),
+    signal: succeeded ? null : (result.signal ?? null),
+    calls: await readFile(traffic, "utf8"),
+    state,
+  };
 }
 
 for (const flag of ["--output-format", "-O"]) {
@@ -87,3 +97,60 @@ for (const format of [["--output-format", "pretty"], ["--output-format=pretty"],
     assert.equal(result.state, "absent");
   });
 }
+
+const runnerFixture = join(scratch, "runner-fixture.mjs");
+await writeFile(runnerFixture, `
+const outcome = process.argv[2];
+process.stdout.write("fixture stdout\\n");
+process.stderr.write("fixture stderr\\n");
+if (outcome === "hang") {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+}
+if (outcome === "signal") process.kill(process.pid, "SIGTERM");
+process.exit(outcome === "exit-code" ? 7 : 0);
+`);
+
+test("run preserves exit 0, signal null, output, and local state", async () => {
+  const result = await run(["exit-zero"], false, { entry: runnerFixture });
+  assert.equal(result.code, 0);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "fixture stdout\n");
+  assert.equal(result.stderr, "fixture stderr\n");
+  assert.equal(result.calls, "");
+  assert.equal(result.state, "absent");
+});
+
+test("run preserves ordinary nonzero exit code and output", async () => {
+  const result = await run(["exit-code"], false, { entry: runnerFixture });
+  assert.equal(result.code, 7);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "fixture stdout\n");
+  assert.equal(result.stderr, "fixture stderr\n");
+  assert.equal(result.calls, "");
+  assert.equal(result.state, "absent");
+});
+
+test(
+  "run preserves signal termination and does not report exit 0",
+  { skip: process.platform === "win32" ? "requires POSIX signal handling" : false },
+  async () => {
+    const result = await run(["signal"], false, { entry: runnerFixture });
+    assert.notEqual(result.code, 0);
+    assert.equal(result.code, null);
+    assert.equal(result.signal, "SIGTERM");
+    assert.equal(result.stdout, "fixture stdout\n");
+    assert.equal(result.stderr, "fixture stderr\n");
+    assert.equal(result.calls, "");
+    assert.equal(result.state, "absent");
+  },
+);
+
+test("run preserves timeout signal and killed status", async () => {
+  const result = await run(["hang"], false, { entry: runnerFixture, timeout: 200 });
+  assert.notEqual(result.code, 0);
+  assert.equal(result.code, null);
+  assert.equal(result.killed, true);
+  assert.ok(result.signal);
+  assert.equal(result.calls, "");
+  assert.equal(result.state, "absent");
+});

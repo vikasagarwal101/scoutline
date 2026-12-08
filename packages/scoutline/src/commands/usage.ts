@@ -29,7 +29,7 @@ import type { UsageCounters, UsageLedger } from "../lib/usage-ledger.js";
 import { isCanonicalUsageDayKey, usageDayKey } from "../lib/usage-ledger.js";
 
 /** One D8 envelope's unit note — also rendered as the table's caption. */
-export const USAGE_UNIT_NOTE =
+const USAGE_UNIT_NOTE =
   "counts are billable call attempts; providers do not report credit costs";
 
 /** Default reporting window in days (DESIGN D8). */

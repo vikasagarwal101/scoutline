@@ -61,7 +61,7 @@ const MINIMAX_IMAGE_FORMAT_HELP =
  * timeout — already validated synchronously by `resolveImageSource`
  * via `fs.statSync`, so a slow disk read is not a real risk here.
  */
-export const MINIMAX_IMAGE_FETCH_TIMEOUT_MS = 30000;
+const MINIMAX_IMAGE_FETCH_TIMEOUT_MS = 30000;
 
 /**
  * Local-file extension → MIME mapping for `convertToDataUri` (critique
@@ -71,7 +71,7 @@ export const MINIMAX_IMAGE_FETCH_TIMEOUT_MS = 30000;
  * `resolveImageSource`, so a missing entry is not expected at this
  * layer (we still fall back to `image/jpeg` defensively, matching SDK).
  */
-export const MINIMAX_IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+const MINIMAX_IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",

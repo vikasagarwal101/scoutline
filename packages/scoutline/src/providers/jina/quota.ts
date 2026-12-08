@@ -47,7 +47,7 @@ import { fetchJinaRateLimit, type JinaTransportDeps } from "./client.js";
  * quota or credits consumed. Surfaced to stderr by the provider-neutral
  * quota command, mirroring Brave's caveat.
  */
-export const JINA_QUOTA_CAVEAT =
+const JINA_QUOTA_CAVEAT =
   "Jina quota reflects a per-minute rate-limit window (remaining RPM/TPM), not total account quota or credits consumed.";
 
 /**
@@ -83,7 +83,7 @@ function jinaQuotaParseError(): ScoutlineError {
  * absent — Jina's headers are the only quota signal, so there is
  * nothing else to report.
  */
-export function normalizeJinaQuota(
+function normalizeJinaQuota(
   headers: { readonly remainingRequests: number | null; readonly remainingTokens: number | null },
 ): ProviderQuotaSuccess {
   const categories: QuotaCategory[] = [];

@@ -188,7 +188,7 @@ export function parseWatchArgs(args: readonly string[]): {
   return parseWatchTokens(normalizeEqualsFormFlags(args));
 }
 
-export function parseWatchTokens(tokens: readonly string[]): {
+function parseWatchTokens(tokens: readonly string[]): {
   readonly subcommand?: string;
   readonly positional: readonly string[];
   readonly flags: Record<string, string | boolean>;

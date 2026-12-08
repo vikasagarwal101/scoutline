@@ -63,7 +63,7 @@ function readFiniteNumber(value: unknown): number | undefined {
  * that parses (a zone-less form is anchored to UTC) and is omitted
  * otherwise.
  */
-export function normalizeSearchApiQuota(raw: unknown): ProviderQuotaSuccess {
+function normalizeSearchApiQuota(raw: unknown): ProviderQuotaSuccess {
   if (!isPlainObject(raw)) {
     throw new ApiError("SearchApi.io quota returned a malformed response", 500);
   }

@@ -12,7 +12,7 @@
 
 export type ExtractMode = "code" | "links" | "tables" | "headings";
 
-export const EXTRACT_MODES: ExtractMode[] = ["code", "links", "tables", "headings"];
+const EXTRACT_MODES: ExtractMode[] = ["code", "links", "tables", "headings"];
 
 export function isExtractMode(v: string): v is ExtractMode {
   return (EXTRACT_MODES as string[]).includes(v);

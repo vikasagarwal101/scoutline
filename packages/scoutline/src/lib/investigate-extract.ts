@@ -49,7 +49,7 @@ export function normalizeTerms(terms: string[]): string[] {
  * terminators: they separate clauses inside a sentence, not sentences.
  * Exported: investigate-claims.ts's splitClaims shares this grammar.
  */
-export const IDEOGRAPHIC_TERMINATORS = new Set(["。", "！", "？"]);
+const IDEOGRAPHIC_TERMINATORS = new Set(["。", "！", "？"]);
 
 /** A window is [start, end) with the terminator char owned by the window. */
 export interface Window {

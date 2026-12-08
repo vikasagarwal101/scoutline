@@ -424,7 +424,7 @@ function attachDormant(snapshot: ProviderQuotaSnapshot, entries: Record<string, 
   return Object.keys(entries).length ? { ...active, dormantAccounting: entries } : active;
 }
 
-export function applyWriteConsumption(
+function applyWriteConsumption(
   prior: ProviderQuotaSnapshot | undefined, adjustment: ConsumptionAdjustment, at: number, credentialFingerprint?: string,
 ): ProviderQuotaSnapshot {
   const fingerprint = validCredentialFingerprint(credentialFingerprint) ? credentialFingerprint : undefined;
@@ -444,7 +444,7 @@ export function applyWriteConsumption(
   return attachDormant({ ...updated, ...(cadence > 0 ? { lastProviderObservedAt: cadence } : {}) }, entries);
 }
 
-export function applyWriteObserved(
+function applyWriteObserved(
   prior: ProviderQuotaSnapshot | undefined, snapshot: ProviderQuotaSnapshot,
   startedAt: number = snapshot.observedAt, token?: QuotaObservationToken,
 ): ProviderQuotaSnapshot {

@@ -311,7 +311,7 @@ function parsePubmedArticle(block: string): ScienceWork {
 }
 
 /** Parse a PubmedArticleSet XML document into normalized works. */
-export function parsePubmedArticleSet(xml: string): readonly ScienceWork[] {
+function parsePubmedArticleSet(xml: string): readonly ScienceWork[] {
   return pubmedArticleBlocks(xml).map(parsePubmedArticle);
 }
 

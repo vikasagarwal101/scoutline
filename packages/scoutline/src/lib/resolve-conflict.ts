@@ -198,7 +198,7 @@ const CALLER_LIMIT_KEYS: ReadonlySet<string> = new Set([
  *  normalizes) — the normalized form is intentional, so equivalent fetch
  *  targets collapse; anything finer-grained would let unverified
  *  near-matches collapse origins. */
-export function canonicalFetchIdentity(url: string): string {
+function canonicalFetchIdentity(url: string): string {
   const u = new URL(url);
   const port = u.port === "" || (u.protocol === "https:" && u.port === "443") || (u.protocol === "http:" && u.port === "80") ? "" : `:${u.port}`;
   return `${u.protocol}//${u.hostname.toLowerCase()}${port}${u.pathname}${u.search}`;

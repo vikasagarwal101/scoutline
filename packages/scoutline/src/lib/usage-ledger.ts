@@ -44,7 +44,7 @@ import type { ConsumptionEvent, ConsumptionSink } from "./consumption.js";
 export const USAGE_LEDGER_VERSION = 1 as const;
 
 /** Ledger file name — a config-root sibling of `config.json` (DESIGN D1). */
-export const USAGE_LEDGER_FILENAME = "usage.json";
+const USAGE_LEDGER_FILENAME = "usage.json";
 
 /** Default retention window in days (DESIGN D5: constant, no config surface in v1). */
 export const DEFAULT_USAGE_RETENTION_DAYS = 90;

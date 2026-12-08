@@ -598,7 +598,7 @@ export type MasterExists = (requestId: string) => Promise<boolean | string | und
  * — derived from entry fields, not append order, so the same set
  * renders byte-identically regardless of append sequence.
  */
-export async function buildHistoryExportReport(
+async function buildHistoryExportReport(
   log: ArtifactsLog,
   options: {
     readonly since?: number;

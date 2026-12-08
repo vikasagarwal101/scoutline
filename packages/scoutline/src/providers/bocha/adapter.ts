@@ -145,7 +145,7 @@ function normalizeSearchResults(response: BochaSearchResponse): SearchSource[] {
     });
 }
 
-export class BochaAdapter implements ProviderAdapter {
+class BochaAdapter implements ProviderAdapter {
   readonly id: ProviderId = BOCHA_PROVIDER_ID;
   readonly search: SearchCapability;
   readonly diagnostics: DiagnosticsCapability;

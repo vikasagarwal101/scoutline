@@ -69,7 +69,7 @@ function resolveUsageRecord(raw: unknown): Record<string, unknown> | undefined {
  * the plan allotment and `used` is clamped ≥ 0. Throws `ApiError` 500 when
  * `remainingCredits`/`planCredits` are absent or invalid.
  */
-export function normalizeFirecrawlQuota(raw: unknown): ProviderQuotaSuccess {
+function normalizeFirecrawlQuota(raw: unknown): ProviderQuotaSuccess {
   const record = resolveUsageRecord(raw);
   if (record === undefined) {
     throw new ApiError("Firecrawl quota returned a malformed response", 500);

@@ -1,8 +1,7 @@
 /**
  * Z.AI Monitor API client — Provider-local transport (DESIGN.md §13, P4-02).
  *
- * This Module owns the Z.AI monitor endpoint fetch mechanics moved here
- * from `lib/monitor-client.ts`. It performs direct HTTP against
+ * This Module owns the Z.AI monitor endpoint fetch mechanics and performs direct HTTP against
  * `https://api.z.ai` (overridable via `ZAI_MONITOR_BASE_URL`) with an
  * auth quirk: try the raw key first, and on 401 retry the same request
  * with a `Bearer` prefix. Every transport dependency (fetch, timer,

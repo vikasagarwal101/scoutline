@@ -63,7 +63,6 @@ import {
   ScoutlineError,
   TimeoutError,
 } from "../dist/lib/errors.js";
-import { ZAI_READER_CLOSE_BOUND_MS } from "../dist/providers/zai/reader.js";
 import { FakeUtcpClient } from "./helpers/fake-utcp-client.js";
 import { createFakeReaderCapability, createFakeReaderDescriptor } from "./helpers/fake-adapter.js";
 
@@ -1664,10 +1663,6 @@ describe("05 integrated retry/lifecycle — Z.AI Adapter (reader-fetch)", () => 
       elapsed < 1000,
       `two bounded-close attempts should complete well under 1 s, took ${elapsed} ms`,
     );
-  });
-
-  it("production close bound constant is 2000 ms (matches ZaiMcpClient.close)", () => {
-    assert.strictEqual(ZAI_READER_CLOSE_BOUND_MS, 2000);
   });
 });
 

@@ -13,6 +13,7 @@ import {
   SETTLEMENT_RESERVE_BYTES,
 } from "../dist/lib/retained-record-store.js";
 import { atomicReplaceFile } from "../dist/lib/config-store.js";
+import { lstatTreeBytes as treeBytes } from "./helpers/retained-record-fixture.mjs";
 
 globalThis.fetch = () => { throw new Error("HTTP refused"); };
 const REQUIREMENTS = { schemaVersion: 1, fields: { a: { definition: "synthetic", required: true } } };
@@ -615,16 +616,6 @@ for (const [label, detail] of [["ASCII", "a".repeat(2048)], ["escaping", "\0".re
       await handle.release();
     }
   });
-}
-
-async function treeBytes(dir) {
-  let bytes = 0;
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) bytes += await treeBytes(file);
-    else if (entry.isFile()) bytes += (await fs.lstat(file)).size;
-  }
-  return bytes;
 }
 
 for (const { settled, dimension } of [{ settled: false, dimension: "rows" }, { settled: true, dimension: "rows" }, { settled: true, dimension: "bytes" }]) {

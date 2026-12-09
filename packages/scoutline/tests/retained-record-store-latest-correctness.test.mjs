@@ -14,13 +14,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import {
   openStore,
   SETTLEMENT_RESERVE_BYTES,
 } from "../dist/lib/retained-record-store.js";
+import { ownedTempRoots, statTreeBytes as size } from "./helpers/retained-record-fixture.mjs";
 
 globalThis.fetch = () => {
   throw new Error("HTTP refused");
@@ -29,39 +29,7 @@ globalThis.fetch = () => {
 const REQUIREMENTS = { schemaVersion: 1, fields: { a: { definition: "synthetic", required: true } } };
 const SUMMARY = { status: "partial", measured: { searches: 0, reads: 0, judgments: 0 }, uncertainty: null };
 
-// Every root this run creates is registered and removed in test.after —
-// only current-run owned roots are touched, never pre-existing temp dirs.
-const ownedRoots = new Set();
-function tempRoot() {
-  return fs.mkdtemp(path.join(os.tmpdir(), "rrs-latest-")).then((p) => {
-    ownedRoots.add(p);
-    return p;
-  });
-}
-test.after(async () => {
-  const failures = [];
-  for (const root of [...ownedRoots]) {
-    try {
-      await fs.rm(root, { recursive: true, force: true });
-      ownedRoots.delete(root);
-    } catch (e) {
-      failures.push(`${root}: ${e.message}`);
-    }
-  }
-  if (failures.length > 0) {
-    assert.fail(`temp-root cleanup failed: ${failures.join("; ")}`);
-  }
-});
-
-async function size(d) {
-  let n = 0;
-  for (const e of await fs.readdir(d, { withFileTypes: true })) {
-    const f = path.join(d, e.name);
-    if (e.isDirectory()) n += await size(f);
-    else if (e.isFile()) n += (await fs.stat(f)).size;
-  }
-  return n;
-}
+const tempRoot = ownedTempRoots(test, "rrs-latest-");
 
 const renameWrite = async (f, b) => {
   await fs.writeFile(f + ".temp", b);

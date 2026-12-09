@@ -4,10 +4,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
+import { ownedTempRoots, statTreeBytes as size } from "./helpers/retained-record-fixture.mjs";
 
 const dist = path.join(import.meta.dirname, "..", "dist", "lib", "retained-record-store.js");
 const m = await import(`file://${dist}`);
@@ -21,40 +21,7 @@ const REQUIREMENTS = {
   fields: { answer: { definition: "synthetic", required: true } },
 };
 
-// Every root this run creates is registered and removed in test.after —
-// only current-run owned roots are touched, never pre-existing temp dirs.
-const ownedRoots = new Set();
-function tempRoot() {
-  return fs.mkdtemp(path.join(os.tmpdir(), "rrs-corr-")).then((p) => {
-    ownedRoots.add(p);
-    return p;
-  });
-}
-
-async function size(d) {
-  let n = 0;
-  for (const e of await fs.readdir(d, { withFileTypes: true })) {
-    const f = path.join(d, e.name);
-    if (e.isDirectory()) n += await size(f);
-    else if (e.isFile()) n += (await fs.stat(f)).size;
-  }
-  return n;
-}
-
-test.after(async () => {
-  const failures = [];
-  for (const root of [...ownedRoots]) {
-    try {
-      await fs.rm(root, { recursive: true, force: true });
-      ownedRoots.delete(root);
-    } catch (e) {
-      failures.push(`${root}: ${e.message}`);
-    }
-  }
-  if (failures.length > 0) {
-    assert.fail(`temp-root cleanup failed: ${failures.join("; ")}`);
-  }
-});
+const tempRoot = ownedTempRoots(test, "rrs-corr-");
 
 const created = async (root) => {
   const store = openStore({ root });

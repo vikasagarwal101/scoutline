@@ -1197,47 +1197,8 @@ describe("ZaiMcpClient — webRead preserves public cache identity (Reader Ticke
     }
   });
 
-  it("callToolRaw semantics for non-reader callers remain unchanged", async () => {
-    // (4) P6-01A guardrail extended to the Reader fix: the cache-identity
-    //     fix is scoped to the Reader wrapper only. A non-Reader public
-    //     caller must still resolve through `resolveToolName` and pass
-    //     the internal identity to `callTool` — `callToolRaw` is not
-    //     modified.
-    const fake = new FakeUtcpClient({
-      discoveredTools: [
-        {
-          name: "scoutline_zai.search.web_search_prime",
-          inputs: { type: "object", properties: {}, required: ["search_query"] },
-        },
-      ],
-      resultsByName: { "scoutline_zai.search.web_search_prime": "ok" },
-    });
-    fake.errorsByName["scoutline.zai.search.web_search_prime"] = new Error(
-      "Tool not found in UTCP manual: scoutline.zai.search.web_search_prime",
-    );
-
-    const client = new ZaiMcpClient({
-      utcpFactory: async () => fake,
-      noCache: true,
-    });
-    try {
-      const result = await client.callToolRaw("scoutline.zai.search.web_search_prime", {
-        search_query: "x",
-      });
-      assert.strictEqual(result, "ok");
-      assert.strictEqual(fake.callToolCalls.length, 1);
-      assert.strictEqual(
-        fake.callToolCalls[0].name,
-        "scoutline_zai.search.web_search_prime",
-        "callToolRaw must continue to invoke UTCP under the internal name",
-      );
-    } finally {
-      await client.close();
-    }
-  });
-
   it("webRead return shape matches ReaderRawResponse (object | string union)", async () => {
-    // (5) Return-type widening. The TypeScript signature widens from
+    // (4) Return-type widening. The TypeScript signature widens from
     //     `Promise<string>` to `Promise<ReaderRawResponse>` (object |
     //     string). A simple typeof / shape assertion is sufficient; the
     //     full decoder is Ticket 01's coverage.

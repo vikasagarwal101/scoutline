@@ -27,51 +27,74 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the exact release commit and CI result
+        id: ci
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse "$GITHUB_REF")" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
             --branch main --event push --commit "$GITHUB_SHA" --limit 2 \
-            --json headSha,headBranch,event,workflowName,status,conclusion)
-          jq -e --arg sha "$GITHUB_SHA" '
-            length == 1 and
-            (.[0] | .headSha == $sha and .headBranch == "main" and
-              .event == "push" and .workflowName == "ci" and
-              .status == "completed" and .conclusion == "success")
-          ' <<< "$runs" > /dev/null || {
-            echo "Expected one successful main CI run for $GITHUB_SHA." >&2
-            exit 1
-          }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+            --json databaseId,attempt,headSha,headBranch,event,workflowName,status,conclusion)
+          selected=$(jq -er --arg sha "$GITHUB_SHA" '
+            def positive_integer: type == "number" and . > 0 and floor == .;
+            if type != "array" then
+              error("Invalid release CI lookup for \($sha): expected a CI run list.")
+            elif length == 0 then
+              error("No main CI push run found for \($sha). Wait for GitHub to register the run.")
+            elif length > 1 then
+              error("Multiple main CI push runs found for \($sha). Inspect the CI runs for that commit.")
+            else .[0]
+            end
+            | if type != "object" then
+                error("CI lookup returned invalid run metadata for \($sha).")
+              elif .headSha != $sha or .headBranch != "main" or .event != "push" or .workflowName != "ci" then
+                error("CI run does not match the release commit \($sha) and main push workflow.")
+              elif ((.databaseId | positive_integer) and (.attempt | positive_integer)
+                and (.status | type == "string") and (.conclusion | type == "string")) | not then
+                error("CI lookup returned invalid run metadata for \($sha).")
+              elif .status != "completed" then
+                error("Main CI run \(.databaseId) for \($sha) is still \(.status | @json). Wait for it to succeed.")
+              elif .conclusion != "success" then
+                error("Main CI run \(.databaseId) for \($sha) concluded \(.conclusion | @json). Inspect the run before retrying.")
+              else [.databaseId, .attempt] | @tsv
+              end
+          ' <<< "$runs") || exit 1
+          read -r run_id attempt <<< "$selected"
+          printf 'run-id=%s\nrun-attempt=%s\n' "$run_id" "$attempt" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          node-version: '24.22.1'
-          package-manager-cache: false
-      - name: Build, test, and pack
-        working-directory: packages/scoutline
+          name: scoutline-release-${{ github.sha }}-${{ steps.ci.outputs.run-attempt }}
+          path: ${{ runner.temp }}/scoutline-release
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.ci.outputs.run-id }}
+      - name: Verify the CI release artifact
+        env:
+          CI_RUN_ID: ${{ steps.ci.outputs.run-id }}
+          CI_RUN_ATTEMPT: ${{ steps.ci.outputs.run-attempt }}
         run: |
-          node --input-type=module - <<'JS'
-          import { readFileSync } from "node:fs";
-          const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
-          if (name !== "scoutline" || `v${version}` !== process.env.GITHUB_REF_NAME) {
-            throw new Error("Package name or version does not match the Scoutline release tag");
-          }
-          JS
-          npm ci
-          npm run test:offline
-          node --test tests/*.test.js
-          mkdir "$RUNNER_TEMP/scoutline-release"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/scoutline-release"
-      - name: Read notes from the release commit
-        run: |
-          awk -v heading="## [${GITHUB_REF_NAME#v}]" '
-            index($0, heading " - ") == 1 { in_release = 1; next }
-            in_release && /^## / { exit }
-            in_release { print }
-          ' CHANGELOG.md > "$RUNNER_TEMP/scoutline-release/notes.md"
-          grep -q '[[:alnum:][:punct:]]' "$RUNNER_TEMP/scoutline-release/notes.md"
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          release_dir="$RUNNER_TEMP/scoutline-release"
+          tarball="$release_dir/scoutline-$version.tgz"
+          notes="$release_dir/notes.md"
+          tarball_hash=$(sha256sum "$tarball" | cut -d ' ' -f1)
+          notes_hash=$(sha256sum "$notes" | cut -d ' ' -f1)
+          jq -e --arg v "$version" --arg sha "$GITHUB_SHA" --arg run "$CI_RUN_ID" --arg attempt "$CI_RUN_ATTEMPT" \
+            --arg tarball "$tarball_hash" --arg notes "$notes_hash" '
+            type == "object" and .schemaVersion == 1 and .name == "scoutline"
+            and .version == $v and .commit == $sha and .runId == $run and .runAttempt == $attempt
+            and .tarballSha256 == $tarball and .notesSha256 == $notes
+          ' "$release_dir/manifest.json" >/dev/null
+          tar -xOzf "$tarball" package/package.json |
+            jq -e --arg v "$version" '
+              .name == "scoutline" and .version == $v and .bin.scoutline == "bin/scoutline.js"
+            ' >/dev/null
+          tar -tzf "$tarball" package/bin/scoutline.js package/dist/index.js >/dev/null
+          grep -q '[[:alnum:][:punct:]]' "$notes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: scoutline-release

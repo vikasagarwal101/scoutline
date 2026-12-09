@@ -2218,6 +2218,9 @@ describe("CI wait before publishing (#482)", () => {
       assert.equal(res.code, 0, res.stderr);
       assert.ok(calls.some((call) => call.args.includes("--atomic")));
       assert.deepEqual(calls.filter(isCiQuery).map((call) => call.args), [CI_QUERY_ARGS]);
+      assert.deepEqual(calls.filter(({ cmd }) => cmd === "fnm").map(({ args }) => args), [
+        ["exec", "--using", "24", "npm", "version", "0.25.0", "--no-git-tag-version"],
+      ], "prepare-only leaves both test suites to release CI");
       assert.ok(!calls.some(isRelease) && !calls.some(isPublish));
       assert.match(res.stdout, /gh workflow run publish.yml --ref v0.25.0/);
     } finally {

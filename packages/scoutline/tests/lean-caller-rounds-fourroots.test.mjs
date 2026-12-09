@@ -157,7 +157,7 @@ test("R4: post-paid root-bound refusal settles measured attempts with explicit u
   try {
     let last;
     let refusal = null;
-    const leads = (i) => Array.from({ length: 8 }, (_, k) => ({ url: `https://example.test/unread-${i}-${k}`, title: `lead ${i}-${k}` }));
+    const leads = (i) => Array.from({ length: 32 }, (_, k) => ({ url: `https://example.test/unread-${i}-${k}`, title: `lead ${i}-${k} ${"x".repeat(2500)}` }));
     try {
       for (let i = 0; i < 40; i += 1) {
         before = { ...counts };
@@ -170,7 +170,7 @@ test("R4: post-paid root-bound refusal settles measured attempts with explicit u
       refusal = e;
     }
     assert.ok(refusal !== null, "expected a publication refusal before 40 rounds");
-    assert.match(String(refusal?.message ?? ""), /exceeds|bound|16 ??384|Body exceeds/i, String(refusal?.message));
+    assert.equal(refusal.message, "Body exceeds 16384 bytes (UTF-8).");
     assert.ok(last !== undefined, "no successful round before the refusal");
     const store = last.store;
     const insp = await store.inspect(last.investigationRef);

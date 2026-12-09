@@ -39,6 +39,7 @@ import { promisify } from "node:util";
 
 import { openStore } from "../dist/lib/retained-record-store.js";
 import { atomicReplaceFile } from "../dist/lib/config-store.js";
+import { lstatTreeBytes as treeSize, receiptName, validateSealedReceipt } from "./helpers/retained-record-fixture.mjs";
 
 globalThis.fetch = () => {
   throw new Error("HTTP refused");
@@ -52,40 +53,6 @@ const SUMMARY = (uncertainty = null) => ({
   uncertainty,
 });
 
-// Read-only check of the approved fixed frame, independent of the private parser.
-// A pending 8192-byte file (or its hash-derived name) is never ACK authority.
-function validateSealedReceipt(bytes, marker) {
-  assert.equal(bytes.length, 8192, "receipt allocation changed");
-  const paddedJson = (slot) => {
-    const end = slot.indexOf(0);
-    assert.ok(end > 0, "receipt is not sealed JSON");
-    assert.ok(slot.subarray(end).every((byte) => byte === 0), "nonzero frame padding");
-    return JSON.parse(slot.subarray(0, end).toString("utf8"));
-  };
-  assert.deepEqual(paddedJson(bytes.subarray(0, 2048)), {
-    schemaVersion: 1, kind: "ack-recovery", roundId: marker.roundId,
-    priorOwner: marker.ownerId, revisionBase: marker.revisionBase, reserveBytes: 8192,
-  }, "receipt header must match the exact interrupted tuple");
-  const seal = paddedJson(bytes.subarray(6144, 6272));
-  assert.deepEqual(Object.keys(seal).sort(), ["bytes", "digest"]);
-  assert.ok(Number.isInteger(seal.bytes) && seal.bytes > 0 && seal.bytes <= 4096);
-  const payload = bytes.subarray(2048, 2048 + seal.bytes);
-  assert.equal(crypto.createHash("sha256").update(payload).digest("hex"), seal.digest, "receipt seal checksum");
-  const receipt = JSON.parse(payload.toString("utf8"));
-  assert.deepEqual(Object.keys(receipt).sort(), ["at", "kind", "priorOwner", "publicationState", "remoteWork", "revisionBase", "roundId", "schemaVersion", "work"]);
-  assert.deepEqual({ ...receipt, at: 0 }, {
-    schemaVersion: 2, kind: "acknowledge-interrupted", publicationState: "unpublished",
-    work: { schemaVersion: 1, measured: null, status: null, settledAt: null, unavailableReason: "unsettled" }, roundId: marker.roundId,
-    priorOwner: marker.ownerId, revisionBase: marker.revisionBase, at: 0, remoteWork: "unknown",
-  }, "receipt payload must match the exact interrupted tuple");
-  assert.ok(Number.isFinite(receipt.at) && receipt.at >= 0);
-}
-
-function receiptName(marker) {
-  const tuple = JSON.stringify([marker.roundId, marker.ownerId, marker.revisionBase]);
-  return `ack-${crypto.createHash("sha256").update(tuple).digest("hex")}.record`;
-}
-
 const ownedRoots = new Set();
 function tempRoot() {
   return fs.mkdtemp(path.join(os.tmpdir(), "rrs-ready-")).then((root) => {
@@ -98,16 +65,6 @@ test.after(async () => {
     fs.rm(root, { recursive: true, force: true })));
   assert.deepEqual(results.filter((r) => r.status === "rejected"), [], "owned root cleanup failed");
 });
-
-async function treeSize(dir) {
-  let total = 0;
-  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) total += await treeSize(p);
-    else if (e.isFile()) total += (await fs.lstat(p)).size;
-  }
-  return total;
-}
 
 /**
  * Deterministic admission witness (T13): wraps node:net server creation so

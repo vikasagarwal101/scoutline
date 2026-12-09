@@ -14,17 +14,16 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 // Mutable alias of the builtin exports object — the ESM namespace above is
 // frozen; patching the default export + syncBuiltinESMExports() is what the
 // compiled dist modules observe (deterministic growth stimulus below).
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { openStore } from "../dist/lib/retained-record-store.js";
+import { ownedTempRoots, receiptName, validateSealedReceipt } from "./helpers/retained-record-fixture.mjs";
 
 globalThis.fetch = () => {
   throw new Error("HTTP refused");
@@ -33,63 +32,7 @@ globalThis.fetch = () => {
 const REQUIREMENTS = { schemaVersion: 1, fields: { a: { definition: "synthetic", required: true } } };
 const SUMMARY = { status: "partial", measured: { searches: 0, reads: 0, judgments: 0 }, uncertainty: null };
 
-// Every root this run creates is registered and removed in test.after —
-// only current-run owned roots are touched, never pre-existing temp dirs.
-const ownedRoots = new Set();
-function tempRoot() {
-  return fs.mkdtemp(path.join(os.tmpdir(), "rrs-opus-")).then((p) => {
-    ownedRoots.add(p);
-    return p;
-  });
-}
-test.after(async () => {
-  const failures = [];
-  for (const root of [...ownedRoots]) {
-    try {
-      await fs.rm(root, { recursive: true, force: true });
-      ownedRoots.delete(root);
-    } catch (e) {
-      failures.push(`${root}: ${e.message}`);
-    }
-  }
-  if (failures.length > 0) {
-    assert.fail(`temp-root cleanup failed: ${failures.join("; ")}`);
-  }
-});
-
-// Read-only check of the approved fixed frame, independent of the private parser.
-// A pending 8192-byte file (or its hash-derived name) is never ACK authority.
-function validateSealedReceipt(bytes, marker) {
-  assert.equal(bytes.length, 8192, "receipt allocation changed");
-  const paddedJson = (slot) => {
-    const end = slot.indexOf(0);
-    assert.ok(end > 0, "receipt is not sealed JSON");
-    assert.ok(slot.subarray(end).every((byte) => byte === 0), "nonzero frame padding");
-    return JSON.parse(slot.subarray(0, end).toString("utf8"));
-  };
-  assert.deepEqual(paddedJson(bytes.subarray(0, 2048)), {
-    schemaVersion: 1, kind: "ack-recovery", roundId: marker.roundId,
-    priorOwner: marker.ownerId, revisionBase: marker.revisionBase, reserveBytes: 8192,
-  }, "receipt header must match the exact interrupted tuple");
-  const seal = paddedJson(bytes.subarray(6144, 6272));
-  assert.deepEqual(Object.keys(seal).sort(), ["bytes", "digest"]);
-  assert.ok(Number.isInteger(seal.bytes) && seal.bytes > 0 && seal.bytes <= 4096);
-  const payload = bytes.subarray(2048, 2048 + seal.bytes);
-  assert.equal(crypto.createHash("sha256").update(payload).digest("hex"), seal.digest, "receipt seal checksum");
-  const receipt = JSON.parse(payload.toString("utf8"));
-  assert.deepEqual(Object.keys(receipt).sort(), ["at", "kind", "priorOwner", "publicationState", "remoteWork", "revisionBase", "roundId", "schemaVersion", "work"]);
-  assert.deepEqual({ ...receipt, at: 0 }, {
-    schemaVersion: 2, kind: "acknowledge-interrupted", publicationState: "unpublished",
-    work: { schemaVersion: 1, measured: null, status: null, settledAt: null, unavailableReason: "unsettled" }, roundId: marker.roundId,
-    priorOwner: marker.ownerId, revisionBase: marker.revisionBase, at: 0, remoteWork: "unknown",
-  }, "receipt payload must match the exact interrupted tuple");
-  assert.ok(Number.isFinite(receipt.at) && receipt.at >= 0);
-}
-
-function receiptName(marker) {
-  const tuple = JSON.stringify([marker.roundId, marker.ownerId, marker.revisionBase]);
-  return `ack-${crypto.createHash("sha256").update(tuple).digest("hex")}.record`;
-}
+const tempRoot = ownedTempRoots(test, "rrs-opus-");
 
 async function setup(caps) {
   const root = await tempRoot();

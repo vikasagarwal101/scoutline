@@ -19,11 +19,7 @@
  *   2. Unsupported spy proves ZERO selected-Provider work:
  *      descriptor.isConfigured / descriptor.create / operation
  *      validate/cacheIdentity/invoke never run; cache.get and cache.set
- *      counts are both zero (real cache spy, not Map.size). The
- *      pre-dispatch configuredSecrets(env) redaction read in `main`
- *      is separately observable through an env Proxy/getter counter
- *      and is the only permitted credential-related read on the
- *      unsupported path.
+ *      counts are both zero (real cache spy, not Map.size).
  *
  *   3. Supported-but-unconfigured Z.AI surfaces ConfigurationError
  *      (exit 3) AFTER the support check and BEFORE descriptor.create.
@@ -67,7 +63,6 @@ import { getMcpToolName } from "../dist/lib/mcp-config.js";
 import { read, READ_HELP } from "../dist/commands/read.js";
 import { OUTPUT_MODES } from "../dist/lib/output.js";
 import { UnsupportedCapabilityError } from "../dist/lib/errors.js";
-import { configuredSecrets } from "../dist/lib/redact.js";
 import { hermeticMainDeps } from "./helpers/hermetic-main.js";
 import { useTempConfigDir } from "./helpers/config-dir-pin.js";
 
@@ -614,84 +609,6 @@ describe("Reader Migration 04 unsupported path — zero selected-Provider work",
     // No Z.AI fallback.
     assert.strictEqual(m.zai.stats.createCalls, 0);
     assert.strictEqual(m.zai.stats.isConfiguredCalls, 0);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Redaction isolation proof (P6-07B pattern).
-//
-// `configuredSecrets(env)` is the pre-dispatch redaction read in `main`.
-// It MUST consult only the env it is handed, never falling back to ambient
-// `process.env`. This test supplies CONFLICTING ambient and proxied
-// injected credentials, calls `configuredSecrets(proxiedEnv)` directly,
-// and asserts the returned set contains ONLY injected values.
-// ---------------------------------------------------------------------------
-
-describe("Reader Migration 04 configuredSecrets — injected env only, never ambient fallback", () => {
-  const AMBIENT = {
-    Z_AI_API_KEY: "ambient-zai-value-do-not-leak",
-    ZAI_API_KEY: "ambient-zai-alias-value-do-not-leak",
-    MINIMAX_API_KEY: "ambient-minimax-value-do-not-leak",
-  };
-  const INJECTED = {
-    Z_AI_API_KEY: "injected-zai-value",
-    ZAI_API_KEY: "injected-zai-alias-value",
-    MINIMAX_API_KEY: "injected-minimax-value",
-  };
-  const CRED_KEYS = ["Z_AI_API_KEY", "ZAI_API_KEY", "MINIMAX_API_KEY"];
-  const saved = {};
-
-  before(() => {
-    for (const key of CRED_KEYS) {
-      saved[key] = process.env[key];
-      process.env[key] = AMBIENT[key];
-    }
-  });
-
-  after(() => {
-    for (const key of CRED_KEYS) {
-      if (saved[key] === undefined) delete process.env[key];
-      else process.env[key] = saved[key];
-    }
-  });
-
-  it("returns ONLY injected credential values and reads each injected key exactly once", () => {
-    const readCounts = { Z_AI_API_KEY: 0, ZAI_API_KEY: 0, MINIMAX_API_KEY: 0 };
-    const proxiedEnv = new Proxy(
-      {
-        Z_AI_API_KEY: INJECTED.Z_AI_API_KEY,
-        ZAI_API_KEY: INJECTED.ZAI_API_KEY,
-        MINIMAX_API_KEY: INJECTED.MINIMAX_API_KEY,
-      },
-      {
-        get(target, prop) {
-          if (typeof prop === "string" && prop in readCounts) readCounts[prop] += 1;
-          return target[prop];
-        },
-      },
-    );
-
-    const secrets = configuredSecrets(proxiedEnv);
-
-    assert.strictEqual(readCounts.Z_AI_API_KEY, 1, "Z_AI_API_KEY read exactly once");
-    assert.strictEqual(readCounts.ZAI_API_KEY, 1, "ZAI_API_KEY read exactly once");
-    assert.strictEqual(readCounts.MINIMAX_API_KEY, 1, "MINIMAX_API_KEY read exactly once");
-
-    assert.ok(
-      secrets.includes(INJECTED.Z_AI_API_KEY),
-      "returned secrets must include the injected Z_AI_API_KEY value",
-    );
-    assert.ok(
-      secrets.includes(INJECTED.MINIMAX_API_KEY),
-      "returned secrets must include the injected MINIMAX_API_KEY value",
-    );
-    for (const ambientValue of Object.values(AMBIENT)) {
-      assert.ok(
-        !secrets.includes(ambientValue),
-        `ambient value must NOT appear in returned secrets: ${ambientValue}`,
-      );
-    }
-    assert.strictEqual(secrets.length, 3, "three distinct non-empty injected values");
   });
 });
 

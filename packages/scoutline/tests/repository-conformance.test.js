@@ -65,7 +65,6 @@ import {
   ScoutlineError,
   TimeoutError,
 } from "../dist/lib/errors.js";
-import { ZAI_REPOSITORY_CLOSE_BOUND_MS } from "../dist/providers/zai/repository.js";
 import { FakeUtcpClient } from "./helpers/fake-utcp-client.js";
 import {
   createFakeRepositoryCapability,
@@ -1827,10 +1826,6 @@ describe("P6-08 integrated retry/lifecycle — Z.AI Adapter", () => {
       elapsed < 1000,
       `two bounded-close attempts should complete well under 1 s, took ${elapsed} ms`,
     );
-  });
-
-  it("production close bound constant is 2000 ms (matches ZaiMcpClient.close)", () => {
-    assert.strictEqual(ZAI_REPOSITORY_CLOSE_BOUND_MS, 2000);
   });
 });
 

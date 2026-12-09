@@ -9,29 +9,16 @@
  * query-param convention — so the house `USER_AGENT` carries a
  * `mailto:` contact on every request, unconditionally.
  *
- * Boundary rules (ARCHITECTURE.md §2), cloning the arXiv/OpenAlex
- * client shape:
- *   - May import normalized errors, the provider fetch seam, and the bounded-body lib helper.
+ * Boundary rules (ARCHITECTURE.md §2):
+ *   - This client owns the wire request and HTTP status policy; the shared
+ *     Science Supplier GET owns the bounded response lifecycle.
  *   - Must NOT perform response field normalization — the Adapter owns
  *     parsing. This module returns the parsed JSON document as unknown.
  */
 import pkg from "../../../package.json" with { type: "json" };
-import {
-  readBoundedResponseBody,
-  MAX_BUFFERED_RESPONSE_BYTES,
-} from "../../lib/bounded-body.js";
-import {
-  parseRetryAfterHintMs,
-  retryHintOptions,
-} from "../../lib/retry-after.js";
-import {
-  ApiError,
-  AuthError,
-  NetworkError,
-  QuotaError,
-  TimeoutError,
-  ValidationError,
-} from "../../lib/errors.js";
+import { retryHintOptions } from "../../lib/retry-after.js";
+import { ApiError, AuthError, QuotaError, TimeoutError } from "../../lib/errors.js";
+import { boundedScienceGet } from "../science-supplier-get.js";
 import type { ProviderQuotaFetch } from "../types.js";
 import { getGlobalFetch } from "../types.js";
 import { clampTimeoutMs } from "../../lib/timeout.js";
@@ -83,48 +70,6 @@ function mapStatusError(status: number, timeoutMs: number, hintMs?: number): Err
   return new ApiError("Crossref request failed", status, retryHintOptions(hintMs));
 }
 
-/** Same transport-error normalization contract as the arXiv/OpenAlex clients. */
-function normalizeTransportError(
-  error: unknown,
-  timeoutMs: number,
-  timedOut = false,
-  signal?: AbortSignal,
-): Error {
-  if (
-    error instanceof AuthError ||
-    error instanceof ApiError ||
-    error instanceof QuotaError ||
-    error instanceof TimeoutError ||
-    error instanceof ValidationError
-  ) {
-    return error;
-  }
-  if (error instanceof Error && error.name === "AbortError") {
-    if (signal?.aborted) {
-      return new ApiError(
-        "Crossref request was aborted by the caller (Ctrl-C or external signal)",
-        499,
-      );
-    }
-    if (timedOut) {
-      return new TimeoutError(timeoutMs);
-    }
-    return new ApiError(
-      "Crossref request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  return new NetworkError("Crossref network error");
-}
-
-/**
- * Core GET. `params` carries Crossref-native query parameters (query,
- * query.author, query.container-title, filter, rows — the Adapter maps
- * Provider-neutral science requests into these); `path` addresses an
- * entity route for identifier-addressed gets (e.g. `10.1038/...`).
- * Returns the parsed JSON document. No internal retry — shared
- * execution owns retry policy.
- */
 /**
  * Percent-encode one entity-route path segment, preserving `/` at the
  * caller. Encodes the URL-delimiter characters (`?`, `#`) and a stray
@@ -142,10 +87,14 @@ function encodePathSegment(segment: string): string {
   return segment.replace(/[?#%]/g, (c) => encodeURIComponent(c));
 }
 
-function stripBom(s: string): string {
-  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
-}
-
+/**
+ * Core GET. `params` carries Crossref-native query parameters (query,
+ * query.author, query.container-title, filter, rows — the Adapter maps
+ * Provider-neutral science requests into these); `path` addresses an
+ * entity route for identifier-addressed gets (e.g. `10.1038/...`).
+ * Returns the parsed JSON document. No internal retry — shared
+ * execution owns retry policy.
+ */
 export async function fetchCrossrefJson(
   params: Record<string, string>,
   deps: CrossrefTransportDeps = {},
@@ -168,113 +117,8 @@ export async function fetchCrossrefJson(
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
-  // A pre-aborted caller signal must not reach the transport (review):
-  // reject before the fetch is invoked at all.
-  if (signal?.aborted) {
-    throw new ApiError(
-      "Crossref request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  let timedOut = false;
-  const controller = new AbortController();
-  const timeoutId = setT(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const abortWithExternal = () => controller.abort();
-  if (signal !== undefined) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener("abort", abortWithExternal, { once: true });
-    }
-  }
-  try {
-    const res = (await f(url, {
-      method: "GET",
-      headers: { "User-Agent": USER_AGENT },
-      signal: controller.signal,
-    })) as unknown as {
-      readonly ok: boolean;
-      readonly status: number;
-      readonly headers?: { get?(name: string): string | null };
-      readonly body?: ReadableStream<Uint8Array> | null;
-      text?(): Promise<string>;
-      json?(): Promise<unknown>;
-    };
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw mapStatusError(
-        res.status,
-        timeoutMs,
-        parseRetryAfterHintMs(res.headers),
-      );
-    }
-    const contentLengthHeader = res.headers?.get?.("content-length");
-    if (contentLengthHeader && Number(contentLengthHeader) > MAX_BUFFERED_RESPONSE_BYTES) {
-      await res.body?.cancel().catch(() => {});
-      throw new ApiError(
-        `Crossref response exceeds the 50MB in-memory ceiling (${contentLengthHeader} bytes declared) — refusing to buffer`,
-        413,
-      );
-    }
-    try {
-      if (res.body) {
-        let buf;
-        try {
-          buf = await readBoundedResponseBody(
-            res.body,
-            MAX_BUFFERED_RESPONSE_BYTES,
-            "Crossref response",
-          );
-        } catch (err) {
-          if (err instanceof ValidationError) {
-            throw new ApiError(
-              "Crossref response exceeds the 50MB in-memory ceiling (stream exceeded it mid-read) — refusing to buffer",
-              413,
-            );
-          }
-          throw err;
-        }
-        return JSON.parse(stripBom(buf.toString("utf8")));
-      }
-      if (typeof res.text === "function") {
-        return JSON.parse(stripBom(await res.text()));
-      }
-      if (typeof res.json === "function") {
-        return await res.json();
-      }
-      return {};
-    } catch (err) {
-      // The timeout stays armed through body consumption; an abort here
-      // may be the injected timeout firing OR a caller cancel. A caller
-      // cancel can surface as a raw non-AbortError (undici "terminated"
-      // TypeError) — classify by abort SOURCE, not error shape: a caller
-      // cancel is never a network failure.
-      if (controller.signal.aborted && signal?.aborted) {
-        throw new ApiError(
-          "Crossref request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted && !timedOut) {
-        throw new ApiError(
-          "Crossref request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted) throw err;
-      if (err instanceof ApiError || err instanceof ValidationError) throw err;
-      throw new ApiError("Crossref returned a malformed response", 500);
-    }
-  } catch (err) {
-    throw normalizeTransportError(err, timeoutMs, timedOut, signal);
-  } finally {
-    if (signal !== undefined) {
-      signal.removeEventListener("abort", abortWithExternal);
-    }
-    clearT(timeoutId);
-    controller.abort();
-  }
+  return await boundedScienceGet({
+    supplier: "Crossref", url, userAgent: USER_AGENT, format: "json",
+    timeoutMs, signal, mapStatusError, fetch: f, setTimeout: setT, clearTimeout: clearT,
+  });
 }

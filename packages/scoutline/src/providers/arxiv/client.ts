@@ -10,28 +10,16 @@
  * Fetch and timers are injectable for tests; the house `USER_AGENT`
  * rides every request (D2 politeness).
  *
- * Boundary rules (ARCHITECTURE.md §2), cloning the Spider client shape:
- *   - May import normalized errors, the provider fetch seam, and the bounded-body lib helper.
+ * Boundary rules (ARCHITECTURE.md §2):
+ *   - This client owns the wire request and HTTP status policy; the shared
+ *     Science Supplier GET owns the bounded response lifecycle.
  *   - Must NOT perform response field normalization — the Adapter owns
  *     parsing. This module returns the raw XML string.
  */
 import pkg from "../../../package.json" with { type: "json" };
-import {
-  readBoundedResponseBody,
-  MAX_BUFFERED_RESPONSE_BYTES,
-} from "../../lib/bounded-body.js";
-import {
-  parseRetryAfterHintMs,
-  retryHintOptions,
-} from "../../lib/retry-after.js";
-import {
-  ApiError,
-  AuthError,
-  NetworkError,
-  QuotaError,
-  TimeoutError,
-  ValidationError,
-} from "../../lib/errors.js";
+import { retryHintOptions } from "../../lib/retry-after.js";
+import { ApiError, AuthError, QuotaError, TimeoutError } from "../../lib/errors.js";
+import { boundedScienceGet } from "../science-supplier-get.js";
 import type { ProviderQuotaFetch } from "../types.js";
 import { getGlobalFetch } from "../types.js";
 import { clampTimeoutMs } from "../../lib/timeout.js";
@@ -97,45 +85,6 @@ function mapStatusError(status: number, timeoutMs: number, hintMs?: number): Err
 }
 
 /**
- * Map an unexpected transport-layer failure to a typed error. Typed
- * errors pass through; an AbortError is the injected timeout firing;
- * everything else (refused connections, DNS, `fetch failed`) is a
- * transient NetworkError. No raw provider body crosses the seam.
- */
-function normalizeTransportError(
-  error: unknown,
-  timeoutMs: number,
-  timedOut = false,
-  signal?: AbortSignal,
-): Error {
-  if (
-    error instanceof AuthError ||
-    error instanceof ApiError ||
-    error instanceof QuotaError ||
-    error instanceof TimeoutError ||
-    error instanceof ValidationError
-  ) {
-    return error;
-  }
-  if (error instanceof Error && error.name === "AbortError") {
-    if (signal?.aborted) {
-      return new ApiError(
-        "arXiv request was aborted by the caller (Ctrl-C or external signal)",
-        499,
-      );
-    }
-    if (timedOut) {
-      return new TimeoutError(timeoutMs);
-    }
-    return new ApiError(
-      "arXiv request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  return new NetworkError("arXiv network error");
-}
-
-/**
  * Core GET. Sends the query params, maps a non-2xx status, and returns
  * the response body as text (the Atom XML document — `json()` is never
  * called). An external `signal` chains into the timeout controller so a
@@ -159,110 +108,8 @@ export async function fetchArxivQuery(
   if (params.max_results !== undefined) {
     url.searchParams.set("max_results", String(params.max_results));
   }
-  // A pre-aborted caller signal must not reach the transport (review):
-  // reject before the fetch is invoked at all.
-  if (signal?.aborted) {
-    throw new ApiError(
-      "arXiv request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  let timedOut = false;
-  const controller = new AbortController();
-  const timeoutId = setT(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const abortWithExternal = () => controller.abort();
-  if (signal !== undefined) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener("abort", abortWithExternal, { once: true });
-    }
-  }
-  try {
-    const res = (await f(url, {
-      method: "GET",
-      headers: { "User-Agent": USER_AGENT },
-      signal: controller.signal,
-    })) as unknown as {
-      readonly ok: boolean;
-      readonly status: number;
-      readonly headers?: { get?(name: string): string | null };
-      readonly body?: ReadableStream<Uint8Array> | null;
-      text?(): Promise<string>;
-      json?(): Promise<unknown>;
-    };
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw mapStatusError(
-        res.status,
-        timeoutMs,
-        parseRetryAfterHintMs(res.headers),
-      );
-    }
-    const contentLengthHeader = res.headers?.get?.("content-length");
-    if (contentLengthHeader && Number(contentLengthHeader) > MAX_BUFFERED_RESPONSE_BYTES) {
-      await res.body?.cancel().catch(() => {});
-      throw new ApiError(
-        `arXiv response exceeds the 50MB in-memory ceiling (${contentLengthHeader} bytes declared) — refusing to buffer`,
-        413,
-      );
-    }
-    try {
-      if (res.body) {
-        let buf;
-        try {
-          buf = await readBoundedResponseBody(
-            res.body,
-            MAX_BUFFERED_RESPONSE_BYTES,
-            "arXiv response",
-          );
-        } catch (err) {
-          if (err instanceof ValidationError) {
-            throw new ApiError(
-              "arXiv response exceeds the 50MB in-memory ceiling (stream exceeded it mid-read) — refusing to buffer",
-              413,
-            );
-          }
-          throw err;
-        }
-        return buf.toString("utf8");
-      }
-      if (typeof res.text === "function") {
-        return await res.text();
-      }
-      return "";
-    } catch (err) {
-      // The timeout stays armed through body consumption; an abort here
-      // may be the injected timeout firing OR a caller cancel. A caller
-      // cancel can surface as a raw non-AbortError (undici "terminated"
-      // TypeError) — classify by abort SOURCE, not error shape: a caller
-      // cancel is never a network failure.
-      if (controller.signal.aborted && signal?.aborted) {
-        throw new ApiError(
-          "arXiv request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted && !timedOut) {
-        throw new ApiError(
-          "arXiv request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted) throw err;
-      if (err instanceof ApiError || err instanceof ValidationError) throw err;
-      throw new ApiError("arXiv returned a malformed response", 500);
-    }
-  } catch (err) {
-    throw normalizeTransportError(err, timeoutMs, timedOut, signal);
-  } finally {
-    if (signal !== undefined) {
-      signal.removeEventListener("abort", abortWithExternal);
-    }
-    clearT(timeoutId);
-    controller.abort();
-  }
+  return await boundedScienceGet({
+    supplier: "arXiv", url, userAgent: USER_AGENT, format: "text",
+    timeoutMs, signal, mapStatusError, fetch: f, setTimeout: setT, clearTimeout: clearT,
+  });
 }

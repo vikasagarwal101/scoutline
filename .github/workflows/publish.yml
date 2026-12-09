@@ -114,6 +114,7 @@ jobs:
   github-release:
     needs: npm
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -125,17 +126,89 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          fail_release() {
+            echo "$1 Tag ${GITHUB_REF_NAME:-unknown} at ${GITHUB_SHA:-unknown}. Run: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-unknown}/actions/runs/${GITHUB_RUN_ID:-unknown}. The npm upload already completed; only rerun failed jobs (do not re-run npm publish)." >&2
+            exit 1
+          }
+          trap 'fail_release "Interrupted during the GitHub release job."' HUP INT TERM
+
+          if [[ "${GITHUB_REF:-}" != "refs/tags/${GITHUB_REF_NAME:-}" ||
+                ! "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+                ! "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40,64}$ ]]; then
+            fail_release "Invalid release ref or SHA."
+          fi
           version=${GITHUB_REF_NAME#v}
-          for attempt in {1..6}; do
-            if [[ $(npm view "scoutline@$version" version --prefer-online --fetch-retries=0) == "$version" ]]; then
-              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
-                --jq '.object | select(.type == "commit").sha')
-              test "$tag_sha" = "$GITHUB_SHA"
-              gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-                --title "$version" --notes-file "$RUNNER_TEMP/scoutline-release/notes.md"
-              exit 0
+          notes_file="${RUNNER_TEMP:?}/scoutline-release/notes.md"
+          [[ -s "$notes_file" ]] || fail_release "Missing or empty release notes artifact."
+
+          metadata_url="https://registry.npmjs.org/scoutline/$version"
+          tarball_url="https://registry.npmjs.org/scoutline/-/scoutline-$version.tgz"
+          body_file=$(mktemp "${RUNNER_TEMP}/scoutline-meta.XXXXXX")
+          trap 'rm -f "$body_file"' EXIT
+
+          probe() {
+            local kind="$1" url="$2" timeout="$3" conn=5 rc=0 code
+            (( timeout < conn )) && conn=$timeout
+            local extra=(-H 'Accept: application/json' -o "$body_file")
+            if [[ "$kind" == "tarball" ]]; then
+              extra=(--head -o /dev/null)
             fi
-            if (( attempt < 6 )); then sleep 10; fi
+            code=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout "$conn" --max-time "$timeout" \
+              -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' "${extra[@]}" -w '%{http_code}' "$url") || rc=$?
+            if (( rc != 0 )); then
+              case "$rc" in
+                6|7|18|28|35|52|55|56|92)
+                  retry_reason="$kind transport failure (curl exit $rc)"
+                  return 1 ;;
+                *) fail_release "$kind terminal transport error (curl exit $rc)." ;;
+              esac
+            fi
+            case "$code" in
+              200) return 0 ;;
+              404|408|429|5[0-9][0-9])
+                retry_reason="$kind returned HTTP $code"
+                return 1 ;;
+              401|403|407) fail_release "$kind authorization failed (HTTP $code)." ;;
+              *) fail_release "$kind returned terminal HTTP $code." ;;
+            esac
+          }
+
+          start=$(date +%s)
+          deadline=$((start + 1200))
+          last_reason="not visible"
+          while true; do
+            now=$(date +%s)
+            remaining=$((deadline - now))
+            (( remaining <= 0 )) && fail_release "Timed out after $((now - start))s waiting for public npm visibility of scoutline@$version ($last_reason)."
+            req_timeout=10
+            (( remaining < req_timeout )) && req_timeout=$remaining
+            retry_reason=""
+            if probe metadata "$metadata_url" "$req_timeout"; then
+              if ! jq -e --arg v "$version" --arg t "$tarball_url" \
+                  'type == "object" and .name == "scoutline" and .version == $v and (.dist | type) == "object" and .dist.tarball == $t' \
+                  "$body_file" > /dev/null 2>&1; then
+                fail_release "Malformed or unexpected npm metadata for scoutline@$version."
+              fi
+              now=$(date +%s)
+              remaining=$((deadline - now))
+              (( remaining <= 0 )) && fail_release "Timed out after $((now - start))s waiting for public npm visibility of scoutline@$version (deadline reached before tarball check)."
+              req_timeout=10
+              (( remaining < req_timeout )) && req_timeout=$remaining
+              if probe tarball "$tarball_url" "$req_timeout"; then
+                break
+              fi
+            fi
+            last_reason="$retry_reason"
+            now=$(date +%s)
+            remaining=$((deadline - now))
+            (( remaining <= 15 )) && fail_release "Timed out after $((now - start))s waiting for public npm visibility of scoutline@$version ($last_reason)."
+            echo "Waiting for public npm visibility of scoutline@$version ($last_reason; ${remaining}s remaining)..."
+            sleep 15
           done
-          echo "npm has not served scoutline@$version yet. Re-run the failed job after propagation." >&2
-          exit 1
+
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
+            --jq '.object | select(.type == "commit").sha') || fail_release "Failed to query release tag $GITHUB_REF_NAME."
+          test "$tag_sha" = "$GITHUB_SHA" || fail_release "Tag $GITHUB_REF_NAME SHA '$tag_sha' does not match '$GITHUB_SHA'."
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$version" --notes-file "$notes_file" || fail_release "Failed to create GitHub release $GITHUB_REF_NAME."

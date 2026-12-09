@@ -625,6 +625,7 @@ the command dispatches credential-free (optional `OPENALEX_API_KEY` /
 Science supplier IDs in `--provider` and `SCOUTLINE_PROVIDER` are
 case-insensitive and ignore surrounding whitespace. An explicit flag takes
 precedence over the environment.
+Supplier HTTP deadlines apply through response body reads.
 
 ```bash
 scoutline science search "graph transformers" --year 2020:2024

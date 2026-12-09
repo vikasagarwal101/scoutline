@@ -25,6 +25,10 @@
   anchored passages only. Both verdicts remain lexical hints, not entailment.
   The decoder keeps a pointer's `match` when present, fails closed on any other
   value, and adds none to packs saved before this change.
+- **Science supplier body-read deadlines:** When a supplier deadline
+  interrupts a response body read, report `TIMEOUT_ERROR` even if the
+  transport rejects with a generic error. Caller cancellation still
+  takes precedence when both occur.
 
 ## [0.27.1] - 2026-12-09
 

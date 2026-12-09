@@ -20,30 +20,17 @@
  * `scoutline/${VERSION}` User-Agent rides every request either way
  * (D2 politeness).
  *
- * Boundary rules (ARCHITECTURE.md §2), cloning the arXiv/OpenAlex
- * client shape:
- *   - May import normalized errors, the provider fetch seam, and the bounded-body lib helper.
+ * Boundary rules (ARCHITECTURE.md §2):
+ *   - This client owns the wire request and HTTP status policy; the shared
+ *     Science Supplier GET owns the bounded response lifecycle.
  *   - Must NOT perform response field normalization — the Adapter owns
  *     parsing. This module returns the parsed esearch JSON as unknown
  *     and the raw efetch XML string.
  */
 import pkg from "../../../package.json" with { type: "json" };
-import {
-  readBoundedResponseBody,
-  MAX_BUFFERED_RESPONSE_BYTES,
-} from "../../lib/bounded-body.js";
-import {
-  parseRetryAfterHintMs,
-  retryHintOptions,
-} from "../../lib/retry-after.js";
-import {
-  ApiError,
-  AuthError,
-  NetworkError,
-  QuotaError,
-  TimeoutError,
-  ValidationError,
-} from "../../lib/errors.js";
+import { retryHintOptions } from "../../lib/retry-after.js";
+import { ApiError, AuthError, QuotaError, TimeoutError } from "../../lib/errors.js";
+import { boundedScienceGet } from "../science-supplier-get.js";
 import type { ProviderQuotaFetch } from "../types.js";
 import { getGlobalFetch } from "../types.js";
 import { clampTimeoutMs } from "../../lib/timeout.js";
@@ -100,40 +87,6 @@ function mapStatusError(status: number, timeoutMs: number, hintMs?: number): Err
   return new ApiError("PubMed request failed", status, retryHintOptions(hintMs));
 }
 
-/** Same transport-error normalization contract as the arXiv/OpenAlex clients. */
-function normalizeTransportError(
-  error: unknown,
-  timeoutMs: number,
-  timedOut = false,
-  signal?: AbortSignal,
-): Error {
-  if (
-    error instanceof AuthError ||
-    error instanceof ApiError ||
-    error instanceof QuotaError ||
-    error instanceof TimeoutError ||
-    error instanceof ValidationError
-  ) {
-    return error;
-  }
-  if (error instanceof Error && error.name === "AbortError") {
-    if (signal?.aborted) {
-      return new ApiError(
-        "PubMed request was aborted by the caller (Ctrl-C or external signal)",
-        499,
-      );
-    }
-    if (timedOut) {
-      return new TimeoutError(timeoutMs);
-    }
-    return new ApiError(
-      "PubMed request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  return new NetworkError("PubMed network error");
-}
-
 /** eutils endpoint selector — the two steps of the D2 two-step contract. */
 type EutilsEndpoint = "esearch.fcgi" | "efetch.fcgi";
 
@@ -145,10 +98,6 @@ type EutilsEndpoint = "esearch.fcgi" | "efetch.fcgi";
  * (asText=true). No internal retry — shared execution owns retry
  * policy.
  */
-function stripBom(s: string): string {
-  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
-}
-
 async function eutilsRequest(
   endpoint: EutilsEndpoint,
   params: Record<string, string>,
@@ -167,122 +116,10 @@ async function eutilsRequest(
   }
   // eutils consumes the key as a query param, never a header.
   if (apiKey !== undefined) url.searchParams.set("api_key", apiKey);
-  // A pre-aborted caller signal must not reach the transport (review):
-  // reject before the fetch is invoked at all.
-  if (signal?.aborted) {
-    throw new ApiError(
-      "PubMed request was aborted by the caller (Ctrl-C or external signal)",
-      499,
-    );
-  }
-  let timedOut = false;
-  const controller = new AbortController();
-  const timeoutId = setT(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const abortWithExternal = () => controller.abort();
-  if (signal !== undefined) {
-    if (signal.aborted) {
-      controller.abort();
-    } else {
-      signal.addEventListener("abort", abortWithExternal, { once: true });
-    }
-  }
-  try {
-    const res = (await f(url, {
-      method: "GET",
-      headers: { "User-Agent": USER_AGENT },
-      signal: controller.signal,
-    })) as unknown as {
-      readonly ok: boolean;
-      readonly status: number;
-      readonly headers?: { get?(name: string): string | null };
-      readonly body?: ReadableStream<Uint8Array> | null;
-      text?(): Promise<string>;
-      json?(): Promise<unknown>;
-    };
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw mapStatusError(
-        res.status,
-        timeoutMs,
-        parseRetryAfterHintMs(res.headers),
-      );
-    }
-    const contentLengthHeader = res.headers?.get?.("content-length");
-    if (contentLengthHeader && Number(contentLengthHeader) > MAX_BUFFERED_RESPONSE_BYTES) {
-      await res.body?.cancel().catch(() => {});
-      throw new ApiError(
-        `PubMed response exceeds the 50MB in-memory ceiling (${contentLengthHeader} bytes declared) — refusing to buffer`,
-        413,
-      );
-    }
-    try {
-      if (res.body) {
-        let buf;
-        try {
-          buf = await readBoundedResponseBody(
-            res.body,
-            MAX_BUFFERED_RESPONSE_BYTES,
-            "PubMed response",
-          );
-        } catch (err) {
-          if (err instanceof ValidationError) {
-            throw new ApiError(
-              "PubMed response exceeds the 50MB in-memory ceiling (stream exceeded it mid-read) — refusing to buffer",
-              413,
-            );
-          }
-          throw err;
-        }
-        const text = buf.toString("utf8");
-        return asText ? text : JSON.parse(stripBom(text));
-      }
-      if (asText) {
-        if (typeof res.text === "function") {
-          return await res.text();
-        }
-        return "";
-      }
-      if (typeof res.text === "function") {
-        return JSON.parse(stripBom(await res.text()));
-      }
-      if (typeof res.json === "function") {
-        return await res.json();
-      }
-      return {};
-    } catch (err) {
-      // The timeout stays armed through body consumption; an abort here
-      // may be the injected timeout firing OR a caller cancel. A caller
-      // cancel can surface as a raw non-AbortError (undici "terminated"
-      // TypeError) — classify by abort SOURCE, not error shape: a caller
-      // cancel is never a network failure.
-      if (controller.signal.aborted && signal?.aborted) {
-        throw new ApiError(
-          "PubMed request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted && !timedOut) {
-        throw new ApiError(
-          "PubMed request was aborted by the caller (Ctrl-C or external signal)",
-          499,
-        );
-      }
-      if (controller.signal.aborted) throw err;
-      if (err instanceof ApiError || err instanceof ValidationError) throw err;
-      throw new ApiError("PubMed returned a malformed response", 500);
-    }
-  } catch (err) {
-    throw normalizeTransportError(err, timeoutMs, timedOut, signal);
-  } finally {
-    if (signal !== undefined) {
-      signal.removeEventListener("abort", abortWithExternal);
-    }
-    clearT(timeoutId);
-    controller.abort();
-  }
+  return await boundedScienceGet({
+    supplier: "PubMed", url, userAgent: USER_AGENT, format: asText ? "text" : "json",
+    timeoutMs, signal, mapStatusError, fetch: f, setTimeout: setT, clearTimeout: clearT,
+  });
 }
 
 /**

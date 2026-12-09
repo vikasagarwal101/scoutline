@@ -19,6 +19,7 @@ scoutline science get 10.1038/nature12373
 - `science search <query>` — merged, deduplicated works across suppliers (default fan-out; `--provider <id>` pins one). Controls: `--author <name>`, `--year <y|y:y>`, `--venue <name>`, `--type <article|preprint|conference-paper|chapter|dataset|review|other>`. Each control is consumed only where the supplier wire supports it and rejected with `UNSUPPORTED_OPTION` elsewhere.
 - `science get <identifier>` — fetch one work by bare DOI (`10.1038/nature12373`), numeric PMID (`31672840`), or arXiv id (`2401.12345`).
 - Responses cache locally for 24h per supplier and request (`--no-cache` bypasses); transient failures (timeouts, network errors, 5xx) retry once with backoff while supplier 429s surface as terminal quota errors.
+- Supplier deadlines cover response body reads. Caller cancellation takes precedence if it coincides with a deadline.
 - `science search` fan-out save entries (including full artifacts from `--max-chars` compaction) record `provider.mode: "fanout"` and list contributing suppliers in `provider.arms` (one surviving supplier still counts as fan-out).
 
 ## Local Context Steering (`--context` / `--context-stdin`)

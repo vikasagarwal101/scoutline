@@ -145,16 +145,27 @@ export interface EvidencePack {
 /** The deterministic verdict vocabulary (cue heuristic, PRD AC-5). */
 export type ClaimVerdict = "corroborated" | "contradicted" | "unresolved";
 
+/**
+ * How strongly a passage matches its claim (#566). An `anchored` passage
+ * carries the claim's anchor terms, every numeric literal of the claim
+ * as a whole literal, and most of its other terms — only anchored
+ * passages decide a verdict. A `hint` is any lesser term overlap: a
+ * citable lead, never a verdict.
+ */
+export type EvidenceMatch = "anchored" | "hint";
+
 /** One evidence pointer into the pack's own `sources` array. */
 export interface ClaimEvidencePointer {
   readonly sourceIndex: number;
   readonly passageIndex: number;
+  /** Absent on packs saved before #566; the decoder never invents one. */
+  readonly match?: EvidenceMatch;
 }
 
 /**
  * One claim row: the claim text, its verdict, the count of cue-bearing
- * matching passages (agent re-judgment input — the cue heuristic is
- * DISCLOSED hint-grade), and first-encounter evidence pointers.
+ * ANCHORED matching passages (agent re-judgment input — the cue heuristic
+ * is DISCLOSED hint-grade), and first-encounter evidence pointers.
  */
 export interface ClaimRow {
   readonly text: string;
@@ -384,6 +395,7 @@ function decodeInvestigationPackInner(value: unknown): EvidencePack | null {
 }
 
 const CLAIM_VERDICTS: readonly string[] = ["corroborated", "contradicted", "unresolved"];
+const EVIDENCE_MATCHES: readonly string[] = ["anchored", "hint"];
 
 /**
  * Decode the additive verify block. `undefined` = malformed (the caller
@@ -433,7 +445,19 @@ function decodeVerifyBlock(
       ) {
         return undefined;
       }
-      evidence.push({ sourceIndex: pointer.sourceIndex, passageIndex: pointer.passageIndex });
+      // #566: the grade is additive — kept when present, absent on packs
+      // saved before it existed (never invented here), closed to its two
+      // values. Check own-property presence so explicit `match: undefined`
+      // fails closed instead of reading as a legacy omission.
+      const hasMatch = Object.prototype.hasOwnProperty.call(pointer, "match");
+      if (hasMatch && !EVIDENCE_MATCHES.includes(pointer.match as string)) {
+        return undefined;
+      }
+      evidence.push({
+        sourceIndex: pointer.sourceIndex,
+        passageIndex: pointer.passageIndex,
+        ...(hasMatch ? { match: pointer.match as EvidenceMatch } : {}),
+      });
     }
     claims.push({
       text: raw.text,

@@ -296,7 +296,9 @@ describe("investigate: coverage.arms — per-arm search outcomes (#354)", () => 
       assert.strictEqual(run.status, 0, `${budget}: ${run.stderr.join("\n")}`);
       assert.strictEqual(pack.compaction.budget, budget, `${budget}: the budget fired`);
       assert.ok(JSON.stringify(pack).length <= budget, `${budget}: compacted pack fits (${JSON.stringify(pack).length})`);
-      assert.strictEqual(pack.verify.claims[0].verdict, "corroborated", `${budget}: the verdict survives every level`);
+      // LONG's passages share only the term "alpha" with the claim — hint
+      // pointers, so the claim is unresolved (#566) at every budget level.
+      assert.strictEqual(pack.verify.claims[0].verdict, "unresolved", `${budget}: the verdict survives every level`);
       assert.deepStrictEqual(pack.coverage.arms, [ok("tavily"), dropped("exa", "API_ERROR")], `${budget}: arms kept`);
       assert.deepStrictEqual(JSON.parse(run.saved).result, pack, `${budget}: the saved pack equals stdout`);
       assert.deepStrictEqual(JSON.parse(run.untrimmed).result.coverage.arms, pack.coverage.arms, `${budget}: arms untrimmed`);

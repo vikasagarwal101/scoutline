@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`investigate --verify` verdicts need anchored evidence (#566):** a claim is
+  now `corroborated` or `contradicted` only when at least one passage is
+  anchored to it; shared vocabulary alone no longer decides a verdict. Each
+  evidence pointer carries a `match` grade: `anchored` (the passage contains
+  the claim's opening term and capitalized names, every numeric literal of the
+  claim as a whole literal, and a strict majority of the claim's non-copula
+  terms) or `hint` (any lesser term overlap). A claim with hint
+  pointers alone is `unresolved` and keeps the hints. Previously one passage
+  stating that Jupiter is the largest planet corroborated both "Jupiter is the
+  largest planet." and "Mars is the largest planet.", and a passage stating
+  42.195 corroborated a claim of 93.728, because any single shared term
+  counted and digit fragments matched inside other numbers. A negation cue on
+  a hint passage no longer yields `contradicted`, and `negationCues` counts
+  anchored passages only. Both verdicts remain lexical hints, not entailment.
+  The decoder keeps a pointer's `match` when present, fails closed on any other
+  value, and adds none to packs saved before this change.
+
 ## [0.27.1] - 2026-12-09
 
 ### Fixed

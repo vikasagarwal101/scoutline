@@ -381,6 +381,25 @@ describe("decodeInvestigationPack — verify block (additive, schemaVersion 1)",
     }
   });
 
+  it("pointer match grade (#566): round-trips grades, keeps legacy absent, fails closed on invalid", () => {
+    const graded = { ...buildValidPack(), verify: buildValidVerifyBlock() };
+    graded.verify.claims[0].verdict = "unresolved";
+    graded.verify.claims[0].negationCues = 0;
+    graded.verify.claims[0].evidence[0].match = "hint";
+    graded.verify.claims[1].evidence[0].match = "anchored";
+    assert.deepEqual(decodeInvestigationPack(graded).verify, graded.verify);
+
+    const historical = decodeInvestigationPack({ ...buildValidPack(), verify: buildValidVerifyBlock() });
+    assert.deepEqual(historical.verify, buildValidVerifyBlock());
+    assert.ok(historical.verify.claims.every((c) => c.evidence.every((p) => !("match" in p))));
+
+    for (const bogus of ["strong", "ANCHORED", "", null, undefined, 1, true]) {
+      const bad = { ...buildValidPack(), verify: buildValidVerifyBlock() };
+      bad.verify.claims[0].evidence[0].match = bogus;
+      assert.equal(decodeInvestigationPack(bad), null, `match=${JSON.stringify(bogus)} must fail closed`);
+    }
+  });
+
   it("empty claims array is valid (a statement that split to nothing)", () => {
     const pack = { ...buildValidPack() };
     pack.verify = { statement: "…", claims: [] };

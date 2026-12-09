@@ -44,6 +44,18 @@ function callerAbort(supplier: string): ApiError {
   );
 }
 
+function isTypedTransportError(
+  error: unknown,
+): error is AuthError | ApiError | QuotaError | TimeoutError | ValidationError {
+  return (
+    error instanceof AuthError ||
+    error instanceof ApiError ||
+    error instanceof QuotaError ||
+    error instanceof TimeoutError ||
+    error instanceof ValidationError
+  );
+}
+
 function normalizeTransportError(
   error: unknown,
   supplier: string,
@@ -51,15 +63,7 @@ function normalizeTransportError(
   timedOut: boolean,
   signal?: AbortSignal,
 ): Error {
-  if (
-    error instanceof AuthError ||
-    error instanceof ApiError ||
-    error instanceof QuotaError ||
-    error instanceof TimeoutError ||
-    error instanceof ValidationError
-  ) {
-    return error;
-  }
+  if (isTypedTransportError(error)) return error;
   if (error instanceof Error && error.name === "AbortError") {
     return signal?.aborted || !timedOut
       ? callerAbort(supplier)
@@ -105,6 +109,8 @@ export async function boundedScienceGet({
       await res.body?.cancel().catch(() => {});
       throw mapStatusError(res.status, timeoutMs, parseRetryAfterHintMs(res.headers));
     }
+    // Reject oversized declarations early and still count the bytes in
+    // every stream that proceeds to the read.
     const contentLengthHeader = res.headers?.get?.("content-length");
     if (contentLengthHeader && Number(contentLengthHeader) > MAX_BUFFERED_RESPONSE_BYTES) {
       await res.body?.cancel().catch(() => {});
@@ -139,11 +145,14 @@ export async function boundedScienceGet({
       if (typeof res.json === "function") return await res.json();
       return {};
     } catch (err) {
-      // A caller abort during the read can surface as a non-AbortError
-      // (undici's "terminated" TypeError); the caller wins a deadline tie.
+      // An interrupted body read can reject with undici's "terminated"
+      // TypeError. The controller identifies the cause, and the caller
+      // wins a deadline tie.
       if (controller.signal.aborted && signal?.aborted) throw callerAbort(supplier);
       if (controller.signal.aborted && !timedOut) throw callerAbort(supplier);
-      if (controller.signal.aborted) throw err;
+      if (controller.signal.aborted) {
+        throw isTypedTransportError(err) ? err : new TimeoutError(timeoutMs);
+      }
       if (err instanceof ApiError || err instanceof ValidationError) throw err;
       throw new ApiError(`${supplier} returned a malformed response`, 500);
     }

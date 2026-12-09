@@ -895,7 +895,10 @@ A whitespace-only environment value is treated as unset.
 | `OPENALEX_TIMEOUT` | `30000` | Per-request timeout in milliseconds for OpenAlex HTTP calls. Invalid values fall back to the default. |
 
 Every science `*_TIMEOUT` override is clamped to the `setTimeout`
-32-bit signed maximum by the shared `clampTimeoutMs` helper.
+32-bit signed maximum by the shared `clampTimeoutMs` helper. The deadline
+covers the response body read. When the deadline interrupts that read,
+the supplier reports `TIMEOUT_ERROR`. Caller cancellation takes precedence
+if both occur.
 
 - arXiv, Crossref, and Europe PMC have no credential tier at all —
   Crossref's `mailto` is a politeness parameter, not billing.

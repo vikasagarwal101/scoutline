@@ -123,6 +123,8 @@ Search options:
                      Supplier IDs ignore case and surrounding whitespace
   --no-cache         Bypass the response cache for this invocation (search and get)
 
+Supplier HTTP deadlines also apply while reading the response body.
+
 Identifier grammar (get):
   DOI    10.1038/nature12373      (bare — no "doi:" prefix)
   PMID   31672840                  (numeric)

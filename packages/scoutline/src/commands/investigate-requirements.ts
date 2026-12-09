@@ -812,9 +812,8 @@ export function hasUnresolvedWithoutJudge(
  * interrupt that cancels the run's PRE-DISPATCH composition — the awaited
  * quota-snapshot read, the only raced stage of `composeLeanRuntime`, where
  * nothing is composed or dispatched yet. A lane that supplies it settles the
- * shared cancellation contract there; every other stage, the listener and
- * release lifecycle, and callers that omit it (direct callers, and a caller
- * `continue`) are unchanged — the owned view itself is handed to composition.
+ * shared cancellation contract there. Callers that omit it pass the original
+ * owned view to composition. Both paths share the listener and release lifecycle.
  */
 export async function withRequirementsRuntime<T>(input: unknown, deps: InvestigateRequirementsDeps, host: RuntimeContextHost,
   execute: (input: unknown, unified: LeanUnifiedDeps, observation: () => CallerPhysicalSnapshot, judgeDescriptor?: JudgeDescriptor, readProvenance?: () => readonly (LeanReadProvenance & { servedAt: number })[]) => Promise<{ result: LeanResult; value: T }>, signal?: AbortSignal,

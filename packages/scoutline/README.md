@@ -973,6 +973,8 @@ original/final URL, actual cache-service state, serve time, and supplied format/
 Discovery Provider or original retrieval/publication time is not inferred from a
 cache serve; unavailable fields stay `null`, and legacy missing attribution is
 exposed as `null`. This metadata survives continuation and historical inspection.
+An interrupt during the quota-snapshot read of `start` or `continue` exits 130
+with `USER_CANCELLED` on stderr and leaves any retained revision intact.
 A pre-dispatch cancellation reports an observed ownership-release failure without
 claiming the ownership state after process exit. A start interrupted after initial
 record creation can return its reference in error help; records remain until

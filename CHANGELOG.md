@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-09
+
 ### Fixed
 
 - **Caller continuation cancellation (#584):** If a caller `continue` is

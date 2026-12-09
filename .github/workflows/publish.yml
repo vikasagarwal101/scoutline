@@ -80,7 +80,10 @@ jobs:
             and .tarballSha256 == $tarball and .notesSha256 == $notes
           ' "$release_dir/manifest.json" >/dev/null
           tar -xOzf "$tarball" package/package.json |
-            jq -e --arg v "$version" '.name == "scoutline" and .version == $v' >/dev/null
+            jq -e --arg v "$version" '
+              .name == "scoutline" and .version == $v and .bin.scoutline == "bin/scoutline.js"
+            ' >/dev/null
+          tar -tzf "$tarball" package/bin/scoutline.js package/dist/index.js >/dev/null
           grep -q '[[:alnum:][:punct:]]' "$notes"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

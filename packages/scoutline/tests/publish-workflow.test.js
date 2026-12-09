@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -70,13 +71,20 @@ async function artifactFixture(t) {
     return result.stdout.trim();
   };
   const manifest = path.join(pkg, "package.json");
-  await fs.writeFile(manifest, JSON.stringify({ name: "scoutline", version: "0.27.0" }));
+  const metadata = {
+    name: "scoutline", version: "0.27.0", type: "module",
+    bin: { scoutline: "bin/scoutline.js" }, main: "./dist/index.js", files: ["bin", "dist"],
+  };
+  await Promise.all([fs.mkdir(path.join(pkg, "bin")), fs.mkdir(path.join(pkg, "dist"))]);
+  await fs.writeFile(path.join(pkg, "bin", "scoutline.js"), "#!/usr/bin/env node\nimport '../dist/index.js';\n", { mode: 0o755 });
+  await fs.writeFile(path.join(pkg, "dist", "index.js"), "console.log('Synthetic Scoutline CLI');\n");
+  await fs.writeFile(manifest, JSON.stringify(metadata));
   await git("init", "-q");
   await git("config", "user.name", "Synthetic release CI");
   await git("config", "user.email", "release@example.test");
   await git("add", ".");
   await git("commit", "-qm", "Previous version");
-  await fs.writeFile(manifest, JSON.stringify({ name: "scoutline", version: VER }));
+  await fs.writeFile(manifest, JSON.stringify({ ...metadata, version: VER }));
   await fs.writeFile(path.join(root, "CHANGELOG.md"), `## [Unreleased]\n\n## [${VER}] - 2026-12-09\n\n- Synthetic release.\n`);
   await git("add", "packages", "CHANGELOG.md");
   await git("commit", "-qm", "Version bump");
@@ -136,7 +144,7 @@ describe("handoff of the tested release tarball", () => {
     }
   });
 
-  it("verifies the CI-produced tarball and notes and rejects tampering or a different SHA", async (t) => {
+  it("verifies the tested tarball's contents, package identity, and CI manifest independently", async (t) => {
     const [ci, publish] = await Promise.all([fs.readFile(CI_YML_PATH, "utf8"), fs.readFile(PUBLISH_YML_PATH, "utf8")]);
     const pack = shellStep(ci, "Pack the tested release");
     const verify = shellStep(publish, "Verify the CI release artifact");
@@ -145,16 +153,61 @@ describe("handoff of the tested release tarball", () => {
     assert.equal(result.code, 0, result.stderr);
     const dir = path.join(fx.tmp, "scoutline-release");
     const tarball = path.join(dir, `scoutline-${VER}.tgz`);
+    const notes = path.join(dir, "notes.md");
+    const manifest = path.join(dir, "manifest.json");
+    const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
+    const unpacked = path.join(fx.tmp, "unpacked");
+    const packageDir = path.join(unpacked, "package");
+    const packageJson = path.join(packageDir, "package.json");
+    await fs.mkdir(unpacked);
+    const extract = await runCmd("tar", ["-xzf", tarball, "-C", unpacked]);
+    assert.equal(extract.code, 0, extract.stderr);
+    await fs.access(path.join(packageDir, "bin/scoutline.js"), fs.constants.X_OK);
+    assert.match(await fs.readFile(path.join(packageDir, "dist/index.js"), "utf8"), /Synthetic Scoutline CLI/);
+
     assert.equal((await fx.shell(verify)).code, 0);
-    assert.equal((await fx.shell(verify, { GITHUB_SHA: SHA })).code, 1);
-    assert.equal((await fx.shell(verify, { CI_RUN_ID: "1" })).code, 1);
-    assert.equal((await fx.shell(verify, { CI_RUN_ATTEMPT: "1" })).code, 1);
+    for (const change of [
+      { schemaVersion: 2 }, { name: "different-package" }, { version: "0.0.0" },
+      { commit: SHA }, { runId: "1" }, { runAttempt: "1" },
+    ]) {
+      await fs.writeFile(manifest, JSON.stringify({ ...metadata, ...change }));
+      assert.equal((await fx.shell(verify)).code, 1, JSON.stringify(change));
+    }
+    await fs.writeFile(manifest, JSON.stringify(metadata));
+
     const original = await fs.readFile(tarball);
     await fs.appendFile(tarball, "unexpected bytes");
-    assert.equal((await fx.shell(verify)).code, 1);
+    assert.equal((await fx.shell(verify)).code, 1, "changed tarball bytes");
     await fs.writeFile(tarball, original);
-    await fs.appendFile(path.join(dir, "notes.md"), "unexpected note");
-    assert.equal((await fx.shell(verify)).code, 1);
+    const originalNotes = await fs.readFile(notes);
+    await fs.appendFile(notes, "unexpected note");
+    assert.equal((await fx.shell(verify)).code, 1, "changed notes bytes");
+    await fs.writeFile(notes, originalNotes);
+
+    const repack = async () => {
+      const result = await runCmd("tar", ["-czf", tarball, "-C", unpacked, "package"]);
+      assert.equal(result.code, 0, result.stderr);
+      const tarballSha256 = createHash("sha256").update(await fs.readFile(tarball)).digest("hex");
+      await fs.writeFile(manifest, JSON.stringify({ ...metadata, tarballSha256 }));
+    };
+    await repack();
+    assert.equal((await fx.shell(verify)).code, 0, "repacked control with matching checksums");
+    const packageMetadata = JSON.parse(await fs.readFile(packageJson, "utf8"));
+    for (const change of [{ name: "different-package" }, { version: "0.0.0" }, { bin: {} }]) {
+      await fs.writeFile(packageJson, JSON.stringify({ ...packageMetadata, ...change }));
+      await repack();
+      assert.equal((await fx.shell(verify)).code, 1, JSON.stringify(change));
+    }
+    await fs.writeFile(packageJson, JSON.stringify(packageMetadata));
+    for (const file of ["bin/scoutline.js", "dist/index.js"]) {
+      const entry = path.join(packageDir, file);
+      const bytes = await fs.readFile(entry);
+      const { mode } = await fs.stat(entry);
+      await fs.unlink(entry);
+      await repack();
+      assert.notEqual((await fx.shell(verify)).code, 0, `missing ${file} with matching checksums`);
+      await fs.writeFile(entry, bytes, { mode });
+    }
   });
 });
 

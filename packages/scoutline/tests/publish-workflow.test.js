@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const PUBLISH_YML_PATH = path.join(REPO_ROOT, ".github", "workflows", "publish.yml");
+const CI_YML_PATH = path.join(REPO_ROOT, ".github", "workflows", "ci.yml");
 const RELEASING_MD_PATH = path.join(REPO_ROOT, "RELEASING.md");
 
 const VER = "0.27.1";
@@ -30,6 +31,132 @@ const runCmd = (cmd, args, options = {}) =>
       resolve({ code: err ? (typeof err.code === "number" ? err.code : null) : 0, stdout: String(stdout), stderr: String(stderr) }),
     ),
   );
+
+function shellStep(workflow, name) {
+  const lines = workflow.split(/\r?\n/);
+  const start = lines.indexOf(`      - name: ${name}`);
+  assert.notEqual(start, -1, name);
+  const end = lines.findIndex((line, index) => index > start && /^      - /.test(line));
+  const step = lines.slice(start, end === -1 ? undefined : end);
+  const run = step.indexOf("        run: |");
+  assert.notEqual(run, -1, name);
+  const script = [];
+  for (const line of step.slice(run + 1)) {
+    if (line && !line.startsWith("          ")) break;
+    script.push(line.slice(10));
+  }
+  return script.join("\n");
+}
+
+async function artifactFixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-ci-artifact-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const pkg = path.join(root, "packages", "scoutline");
+  const tmp = path.join(root, "runner");
+  const bin = path.join(root, "bin");
+  const home = path.join(root, "home");
+  const output = path.join(root, "output");
+  await Promise.all([fs.mkdir(pkg, { recursive: true }), fs.mkdir(tmp), fs.mkdir(bin), fs.mkdir(home)]);
+  const env = {
+    PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+    HOME: home, GITHUB_WORKSPACE: root, RUNNER_TEMP: tmp, GITHUB_OUTPUT: output,
+    GITHUB_REPOSITORY: REPO, GITHUB_REF_NAME: TAG, GITHUB_REF: `refs/tags/${TAG}`,
+    GITHUB_RUN_ID: RUN_ID, GITHUB_RUN_ATTEMPT: "2", CI_RUN_ID: RUN_ID, CI_RUN_ATTEMPT: "2",
+    npm_config_userconfig: "/dev/null", RELEASE_VERSION: VER,
+  };
+  const git = async (...args) => {
+    const result = await runCmd("git", args, { cwd: root, env });
+    assert.equal(result.code, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const manifest = path.join(pkg, "package.json");
+  await fs.writeFile(manifest, JSON.stringify({ name: "scoutline", version: "0.27.0" }));
+  await git("init", "-q");
+  await git("config", "user.name", "Synthetic release CI");
+  await git("config", "user.email", "release@example.test");
+  await git("add", ".");
+  await git("commit", "-qm", "Previous version");
+  await fs.writeFile(manifest, JSON.stringify({ name: "scoutline", version: VER }));
+  await fs.writeFile(path.join(root, "CHANGELOG.md"), `## [Unreleased]\n\n## [${VER}] - 2026-12-09\n\n- Synthetic release.\n`);
+  await git("add", "packages", "CHANGELOG.md");
+  await git("commit", "-qm", "Version bump");
+  env.GITHUB_SHA = await git("rev-parse", "HEAD");
+  await git("update-ref", "refs/remotes/origin/main", env.GITHUB_SHA);
+  await git("tag", TAG);
+  const shell = (script, extra = {}) =>
+    runCmd("bash", ["-euo", "pipefail", "-c", script], { cwd: pkg, env: { ...env, ...extra }, timeout: 15_000 });
+  return { tmp, bin, output, env, git, shell, manifest };
+}
+
+describe("handoff of the tested release tarball", () => {
+  it("builds once in CI and selects main version bumps with release notes", async (t) => {
+    const ci = await fs.readFile(CI_YML_PATH, "utf8");
+    assert.equal(ci.match(/run: npm run build\b/g)?.length, 1);
+    assert.match(ci, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+    assert.match(ci, /run: node scripts\/store-census\.mjs/);
+    assert.match(ci, /if: steps\.release\.outputs\.version != ''\n\s+run: node --test tests\/\*\.test\.js/);
+    const identify = shellStep(ci, "Identify a release version");
+    const fx = await artifactFixture(t);
+    assert.equal((await fx.shell(identify)).code, 0);
+    assert.equal(await fs.readFile(fx.output, "utf8"), `version=${VER}\n`);
+    await fx.git("commit", "--allow-empty", "-qm", "Ordinary main commit");
+    await fs.writeFile(fx.output, "");
+    assert.equal((await fx.shell(identify)).code, 0);
+    assert.equal(await fs.readFile(fx.output, "utf8"), "");
+    await fs.writeFile(fx.manifest, JSON.stringify({ name: "scoutline", version: "0.27.3" }));
+    await fx.git("add", "packages");
+    await fx.git("commit", "-qm", "Version bump without release notes");
+    assert.equal((await fx.shell(identify)).code, 0);
+    assert.equal(await fs.readFile(fx.output, "utf8"), "");
+  });
+
+  it("selects a unique successful main push run for the exact tagged SHA", async (t) => {
+    const publish = await fs.readFile(PUBLISH_YML_PATH, "utf8");
+    assert.match(publish, /run-id: \$\{\{ steps\.ci\.outputs\.run-id \}\}/);
+    assert.match(publish, /name: scoutline-release-\$\{\{ github\.sha \}\}-\$\{\{ steps\.ci\.outputs\.run-attempt \}\}/);
+    assert.doesNotMatch(publish, /npm ci|npm run test:offline|node --test|npm pack/);
+    const select = shellStep(publish, "Verify the exact release commit and CI result");
+    const fx = await artifactFixture(t);
+    await fs.writeFile(path.join(fx.bin, "gh"), '#!/bin/sh\ncase "$*" in *"--commit $GITHUB_SHA"*) printf "%s\\n" "$TEST_RUNS" ;; *) exit 88 ;; esac\n', { mode: 0o755 });
+    const success = {
+      databaseId: Number(RUN_ID), attempt: 2, headSha: fx.env.GITHUB_SHA, headBranch: "main",
+      event: "push", workflowName: "ci", status: "completed", conclusion: "success",
+    };
+    const result = await fx.shell(select, { TEST_RUNS: JSON.stringify([success]) });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await fs.readFile(fx.output, "utf8"), `run-id=${RUN_ID}\nrun-attempt=2\n`);
+    for (const runs of [
+      [], [success, success], [{ ...success, headSha: SHA }], [{ ...success, event: "pull_request" }],
+      [{ ...success, conclusion: "failure" }], [{ ...success, headBranch: "other" }],
+      [{ ...success, databaseId: "old-run" }], [{ ...success, attempt: 0 }],
+    ]) {
+      await fs.writeFile(fx.output, "");
+      assert.equal((await fx.shell(select, { TEST_RUNS: JSON.stringify(runs) })).code, 1);
+      assert.equal(await fs.readFile(fx.output, "utf8"), "");
+    }
+  });
+
+  it("verifies the CI-produced tarball and notes and rejects tampering or a different SHA", async (t) => {
+    const [ci, publish] = await Promise.all([fs.readFile(CI_YML_PATH, "utf8"), fs.readFile(PUBLISH_YML_PATH, "utf8")]);
+    const pack = shellStep(ci, "Pack the tested release");
+    const verify = shellStep(publish, "Verify the CI release artifact");
+    const fx = await artifactFixture(t);
+    const result = await fx.shell(pack);
+    assert.equal(result.code, 0, result.stderr);
+    const dir = path.join(fx.tmp, "scoutline-release");
+    const tarball = path.join(dir, `scoutline-${VER}.tgz`);
+    assert.equal((await fx.shell(verify)).code, 0);
+    assert.equal((await fx.shell(verify, { GITHUB_SHA: SHA })).code, 1);
+    assert.equal((await fx.shell(verify, { CI_RUN_ID: "1" })).code, 1);
+    assert.equal((await fx.shell(verify, { CI_RUN_ATTEMPT: "1" })).code, 1);
+    const original = await fs.readFile(tarball);
+    await fs.appendFile(tarball, "unexpected bytes");
+    assert.equal((await fx.shell(verify)).code, 1);
+    await fs.writeFile(tarball, original);
+    await fs.appendFile(path.join(dir, "notes.md"), "unexpected note");
+    assert.equal((await fx.shell(verify)).code, 1);
+  });
+});
 
 async function extractReleaseGate() {
   const raw = await fs.readFile(PUBLISH_YML_PATH, "utf8");

@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -20,48 +23,71 @@ jobs:
       run:
         working-directory: packages/scoutline
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Identify a release version
+        id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version | strings' package.json)
+          previous=$(git show HEAD^:packages/scoutline/package.json | jq -er '.version | strings')
+          if [[ "$version" != "$previous" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+             awk -v heading="## [$version] - " '
+               index($0, heading) == 1 { found = 1; exit }
+               END { exit !found }
+             ' "$GITHUB_WORKSPACE/CHANGELOG.md"; then
+            printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: ${{ steps.release.outputs.version != '' && '24.22.1' || matrix.node }}
+          cache: ${{ steps.release.outputs.version == '' && 'npm' || '' }}
           cache-dependency-path: packages/scoutline/package-lock.json
+          package-manager-cache: false
       - run: npm ci
+      # The build runs the TypeScript compiler and emits the CLI once.
       - run: npm run build
+      - name: Smoke test the compiled CLI
+        run: node bin/scoutline.js --help
       # Run the package's offline gate once, under the fake-home census.
       - name: Offline tests and artifact-store census
         timeout-minutes: 10
         run: node scripts/store-census.mjs
-
-  typecheck:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/scoutline
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - name: Release raw test suite
+        if: steps.release.outputs.version != ''
+        run: node --test tests/*.test.js
+      - name: Pack the tested release
+        if: steps.release.outputs.version != ''
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          jq -e --arg v "$RELEASE_VERSION" '.name == "scoutline" and .version == $v' package.json >/dev/null
+          release_dir="$RUNNER_TEMP/scoutline-release"
+          mkdir "$release_dir"
+          npm pack --ignore-scripts --pack-destination "$release_dir"
+          tarball="$release_dir/scoutline-$RELEASE_VERSION.tgz"
+          notes="$release_dir/notes.md"
+          awk -v heading="## [$RELEASE_VERSION]" '
+            index($0, heading " - ") == 1 { in_release = 1; next }
+            in_release && /^## / { exit }
+            in_release { print }
+          ' "$GITHUB_WORKSPACE/CHANGELOG.md" > "$notes"
+          grep -q '[[:alnum:][:punct:]]' "$notes"
+          tarball_hash=$(sha256sum "$tarball" | cut -d ' ' -f1)
+          notes_hash=$(sha256sum "$notes" | cut -d ' ' -f1)
+          jq -n --arg version "$RELEASE_VERSION" --arg commit "$GITHUB_SHA" \
+            --arg runId "$GITHUB_RUN_ID" --arg runAttempt "$GITHUB_RUN_ATTEMPT" \
+            --arg tarballSha256 "$tarball_hash" --arg notesSha256 "$notes_hash" \
+            '{schemaVersion: 1, name: "scoutline", $version, $commit, $runId, $runAttempt, $tarballSha256, $notesSha256}' \
+            > "$release_dir/manifest.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.release.outputs.version != ''
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: packages/scoutline/package-lock.json
-      - run: npm ci
-      - run: npm run build
-      - run: npx tsc --noEmit
-
-  smoke:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/scoutline
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: packages/scoutline/package-lock.json
-      - run: npm ci
-      - run: npm run build
-      # Compiled dispatcher must boot (AGENTS.md smoke convention)
-      - run: node bin/scoutline.js --help
+          name: scoutline-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scoutline-release
+          if-no-files-found: error

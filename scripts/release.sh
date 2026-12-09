@@ -26,8 +26,8 @@
 # curated notes replace only the release body); gh authenticated; python3;
 # node via fnm. Manual publication also requires npm authentication.
 # --dry-run runs the local gates and then restores the tree (no commit, no
-# tag, no push, CI lookup, or publish). --prepare-only pushes and waits for
-# the exact release CI run before handing publication to GitHub Actions.
+# tag, no push, CI lookup, or publish). --prepare-only leaves the test
+# gates and tarball build to the exact release CI run.
 # If a CI lookup reaches its 10-run response limit, preparation stops and
 # leaves the pushed tag unpublished because the result may be truncated.
 set -euo pipefail
@@ -473,9 +473,13 @@ step "bump package version (verified)"
 (cd "$PKG" && fnm exec --using 24 npm version "$VERSION" --no-git-tag-version)
 grep -q "\"version\": \"$VERSION\"" "$PKG/package.json" || { echo "package.json bump did not land" >&2; exit 1; }
 
-step "gates (offline + glob)"
-(cd "$PKG" && fnm exec --using 24 npm run test:offline 2>&1 | grep -E "^ℹ (tests|pass|fail)")
-(cd "$PKG" && fnm exec --using 24 node --test tests/*.test.js 2>&1 | grep -E "^ℹ (tests|pass|fail)")
+if [ -n "$PREPARE_ONLY" ]; then
+  step "release CI will run both test gates and pack the artifact"
+else
+  step "gates (offline + glob)"
+  (cd "$PKG" && fnm exec --using 24 npm run test:offline 2>&1 | grep -E "^ℹ (tests|pass|fail)")
+  (cd "$PKG" && fnm exec --using 24 node --test tests/*.test.js 2>&1 | grep -E "^ℹ (tests|pass|fail)")
+fi
 
 step "resolve release notes (must contain non-whitespace text)"
 if [ -n "$NOTES_SOURCE" ]; then

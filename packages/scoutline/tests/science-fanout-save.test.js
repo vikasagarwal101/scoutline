@@ -9,7 +9,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -18,7 +18,13 @@ const CLI_PATH = join(PACKAGE_ROOT, "bin", "scoutline.js");
 
 const PRELOAD_SOURCE = `
 import { appendFileSync } from "node:fs";
-const mode = process.env.SYNTH_MODE || "oa-fast";
+const mode = process.env.SYNTH_MODE;
+const responseOrder = mode === "openalex-first" ? ["openalex", "crossref"]
+  : mode === "crossref-first" ? ["crossref", "openalex"]
+  : undefined;
+const pendingResponses = new Map();
+let entryDeadline;
+let entryFailure;
 
 const oaPaper = {
   id: "https://openalex.org/W459",
@@ -46,7 +52,45 @@ const crPaper = {
   type: "journal-article",
 };
 
-const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+function respond(supplier, body) {
+  const reply = () => {
+    appendFileSync(process.env.SYNTH_TRACE, supplier + "\\n");
+    return Response.json(body);
+  };
+  if (!responseOrder) return reply();
+  if (entryFailure) throw entryFailure;
+  if (pendingResponses.has(supplier)) throw new Error("Duplicate synthetic request: " + supplier);
+
+  const { promise, resolve, reject } = Promise.withResolvers();
+  pendingResponses.set(supplier, {
+    release() {
+      try { resolve(reply()); } catch (error) { reject(error); }
+    },
+    reject,
+  });
+  if (pendingResponses.size === 1) {
+    entryDeadline = setTimeout(() => {
+      const missing = responseOrder.find((name) => !pendingResponses.has(name));
+      entryFailure = new Error("Synthetic science supplier did not enter: " + missing);
+      try {
+        appendFileSync(process.env.SYNTH_TRACE, entryFailure.message + "\\n");
+      } catch (error) {
+        entryFailure = error;
+      }
+      for (const pending of pendingResponses.values()) pending.reject(entryFailure);
+    }, 5000);
+  } else {
+    clearTimeout(entryDeadline);
+    const [first, second] = responseOrder;
+    // Both callers attach their response handlers before either release.
+    // Separate turns let the first response settle before the second.
+    setImmediate(() => {
+      pendingResponses.get(first).release();
+      setImmediate(() => pendingResponses.get(second).release());
+    });
+  }
+  return promise;
+}
 
 globalThis.fetch = async (input) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -59,23 +103,11 @@ globalThis.fetch = async (input) => {
         headers: { "content-type": "application/json" },
       });
     }
-    if (mode === "cr-fast") await delay(50);
-    else await delay(5);
-    appendFileSync(process.env.SYNTH_TRACE, "openalex\\n");
-    return new Response(JSON.stringify({ results: [oaPaper] }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+    return respond("openalex", { results: [oaPaper] });
   }
 
   if (host === "api.crossref.org") {
-    if (mode === "oa-fast") await delay(50);
-    else await delay(5);
-    appendFileSync(process.env.SYNTH_TRACE, "crossref\\n");
-    return new Response(JSON.stringify({ message: { items: [crPaper] } }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+    return respond("crossref", { message: { items: [crPaper] } });
   }
 
   if (host === "export.arxiv.org" || host === "eutils.ncbi.nlm.nih.gov" || host === "www.ebi.ac.uk") {
@@ -171,13 +203,13 @@ describe("science search fan-out supplier attribution for saved output and compa
 
       const runOaFast = await runCli(
         ["science", "search", "synthetic query", "--no-cache", "--save"],
-        { synthMode: "oa-fast", artifactsDir: artOaFast, preloadPath, rootDir },
+        { synthMode: "openalex-first", artifactsDir: artOaFast, preloadPath, rootDir },
       );
       assert.strictEqual(runOaFast.code, 0, runOaFast.stderr);
 
       const runCrFast = await runCli(
         ["science", "search", "synthetic query", "--no-cache", "--save"],
-        { synthMode: "cr-fast", artifactsDir: artCrFast, preloadPath, rootDir },
+        { synthMode: "crossref-first", artifactsDir: artCrFast, preloadPath, rootDir },
       );
       assert.strictEqual(runCrFast.code, 0, runCrFast.stderr);
 
@@ -225,7 +257,7 @@ describe("science search fan-out supplier attribution for saved output and compa
 
       // Verify history show recovers the fan-out attribution offline.
       const showRun = await runCli(["history", "show", saveOa.requestId], {
-        synthMode: "oa-fast",
+        synthMode: "unordered",
         artifactsDir: artOaFast,
         preloadPath,
         rootDir,
@@ -239,6 +271,28 @@ describe("science search fan-out supplier attribution for saved output and compa
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
+  });
+
+  it("fails at the fixture deadline when the second supplier never enters", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "scoutline-459-missing-"));
+    try {
+      const preloadPath = join(rootDir, "preload.mjs");
+      const artifactsDir = join(rootDir, "artifacts");
+      await writeFile(preloadPath, PRELOAD_SOURCE);
+      const run = await runCli(
+        ["science", "search", "synthetic query", "--provider", "openalex", "--no-fallback", "--no-cache", "--save"],
+        { synthMode: "openalex-first", artifactsDir, preloadPath, rootDir },
+      );
+      assert.equal(run.code, 1, run.stderr);
+      assert.equal(run.stdout, "");
+      assert.equal(JSON.parse(run.stderr).code, "NETWORK_ERROR");
+      assert.equal(await readFile(join(artifactsDir, "response-order.txt"), "utf8"),
+        "Synthetic science supplier did not enter: crossref\n");
+      await assert.rejects(access(join(artifactsDir, "index.json")), { code: "ENOENT" });
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+    await assert.rejects(access(rootDir), { code: "ENOENT" });
   });
 
   it("keeps mode:'fanout' with the single surviving arm and preserves --no-journal attribution", async () => {
@@ -271,7 +325,7 @@ describe("science search fan-out supplier attribution for saved output and compa
 
       const noJrRun = await runCli(
         ["science", "search", "synthetic query", "--no-cache", "--save", "--no-journal"],
-        { synthMode: "cr-fast", artifactsDir: artNoJr, preloadPath, rootDir },
+        { synthMode: "unordered", artifactsDir: artNoJr, preloadPath, rootDir },
       );
       assert.strictEqual(noJrRun.code, 0, noJrRun.stderr);
 
@@ -367,7 +421,7 @@ describe("science search fan-out supplier attribution for saved output and compa
 
       const pinnedRun = await runCli(
         ["science", "search", "synthetic query", "--provider", "openalex", "--no-cache", "--save"],
-        { synthMode: "oa-fast", artifactsDir: artPinned, preloadPath, rootDir },
+        { synthMode: "unordered", artifactsDir: artPinned, preloadPath, rootDir },
       );
       assert.strictEqual(pinnedRun.code, 0, pinnedRun.stderr);
       const logPinned = await readStore(artPinned);
@@ -422,7 +476,7 @@ describe("science search fan-out supplier attribution for saved output and compa
 
       const allRun = await runCli(
         ["science", "search", "synthetic query", "--provider", "all", "--no-cache", "--save"],
-        { synthMode: "cr-fast", artifactsDir: artAll, preloadPath, rootDir },
+        { synthMode: "unordered", artifactsDir: artAll, preloadPath, rootDir },
       );
       assert.strictEqual(allRun.code, 0, allRun.stderr);
       const logAll = await readStore(artAll);

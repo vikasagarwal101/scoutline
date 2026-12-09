@@ -9,7 +9,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -72,6 +72,11 @@ function respond(supplier, body) {
     entryDeadline = setTimeout(() => {
       const missing = responseOrder.find((name) => !pendingResponses.has(name));
       entryFailure = new Error("Synthetic science supplier did not enter: " + missing);
+      try {
+        appendFileSync(process.env.SYNTH_TRACE, entryFailure.message + "\\n");
+      } catch (error) {
+        entryFailure = error;
+      }
       for (const pending of pendingResponses.values()) pending.reject(entryFailure);
     }, 5000);
   } else {
@@ -266,6 +271,28 @@ describe("science search fan-out supplier attribution for saved output and compa
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
+  });
+
+  it("fails at the fixture deadline when the second supplier never enters", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "scoutline-459-missing-"));
+    try {
+      const preloadPath = join(rootDir, "preload.mjs");
+      const artifactsDir = join(rootDir, "artifacts");
+      await writeFile(preloadPath, PRELOAD_SOURCE);
+      const run = await runCli(
+        ["science", "search", "synthetic query", "--provider", "openalex", "--no-fallback", "--no-cache", "--save"],
+        { synthMode: "openalex-first", artifactsDir, preloadPath, rootDir },
+      );
+      assert.equal(run.code, 1, run.stderr);
+      assert.equal(run.stdout, "");
+      assert.equal(JSON.parse(run.stderr).code, "NETWORK_ERROR");
+      assert.equal(await readFile(join(artifactsDir, "response-order.txt"), "utf8"),
+        "Synthetic science supplier did not enter: crossref\n");
+      await assert.rejects(access(join(artifactsDir, "index.json")), { code: "ENOENT" });
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+    await assert.rejects(access(rootDir), { code: "ENOENT" });
   });
 
   it("keeps mode:'fanout' with the single surviving arm and preserves --no-journal attribution", async () => {

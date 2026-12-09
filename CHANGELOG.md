@@ -30,6 +30,12 @@
   transport rejects with a generic error. Caller cancellation still
   takes precedence when both occur.
 
+### Removed
+
+- **Internal monitor import (#588):** The legacy Z.AI monitor delegate at
+  `scoutline/dist/lib/monitor-client.js` was removed along with unused internal
+  exports.
+
 ## [0.27.1] - 2026-12-09
 
 ### Fixed

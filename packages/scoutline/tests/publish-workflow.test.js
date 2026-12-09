@@ -133,13 +133,23 @@ describe("handoff of the tested release tarball", () => {
     const result = await fx.shell(select, { TEST_RUNS: JSON.stringify([success]) });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(await fs.readFile(fx.output, "utf8"), `run-id=${RUN_ID}\nrun-attempt=2\n`);
-    for (const runs of [
-      [], [success, success], [{ ...success, headSha: SHA }], [{ ...success, event: "pull_request" }],
-      [{ ...success, conclusion: "failure" }], [{ ...success, headBranch: "other" }],
-      [{ ...success, databaseId: "old-run" }], [{ ...success, attempt: 0 }],
+    for (const [runs, diagnostic] of [
+      [[], /No main CI push run found/],
+      [[success, success], /Multiple main CI push runs found/],
+      [[{ ...success, status: "in_progress", conclusion: "" }], /is still "in_progress"/],
+      [[{ ...success, conclusion: "failure" }], /concluded "failure"/],
+      [[{ ...success, conclusion: "cancelled" }], /concluded "cancelled"/],
+      [[{ ...success, headSha: SHA }], /does not match the release commit/],
+      [[{ ...success, event: "pull_request" }], /does not match the release commit/],
+      [[{ ...success, headBranch: "other" }], /does not match the release commit/],
+      [[{ ...success, databaseId: "old-run" }], /invalid run metadata/],
+      [[{ ...success, attempt: 0 }], /invalid run metadata/],
+      [{}, /expected a CI run list/],
     ]) {
       await fs.writeFile(fx.output, "");
-      assert.equal((await fx.shell(select, { TEST_RUNS: JSON.stringify(runs) })).code, 1);
+      const refused = await fx.shell(select, { TEST_RUNS: JSON.stringify(runs) });
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.match(refused.stderr, diagnostic);
       assert.equal(await fs.readFile(fx.output, "utf8"), "");
     }
   });
@@ -310,6 +320,8 @@ describe("publish.yml github-release npm visibility gate", () => {
     assert.match(doc, /20 minutes/);
     assert.match(doc, /dist-tags\.latest/);
     assert.match(doc, /Re-run failed jobs/);
+    assert.match(doc, /existing CI run for the tagged commit/);
+    assert.match(doc, /gh run rerun <ci-run-id>/);
 
     const fx = await createFixture({ queue: [{ status: 200, body: VALID_META }, { status: 200 }] });
     try {

@@ -40,18 +40,28 @@ jobs:
             --json databaseId,attempt,headSha,headBranch,event,workflowName,status,conclusion)
           selected=$(jq -er --arg sha "$GITHUB_SHA" '
             def positive_integer: type == "number" and . > 0 and floor == .;
-            if length == 1 and
-            (.[0] | .headSha == $sha and .headBranch == "main" and
-              .event == "push" and .workflowName == "ci" and
-              .status == "completed" and .conclusion == "success" and
-              (.databaseId | positive_integer) and (.attempt | positive_integer))
-            then .[0] | [.databaseId, .attempt] | @tsv
-            else error("Unexpected release CI result")
+            if type != "array" then
+              error("Invalid release CI lookup for \($sha): expected a CI run list.")
+            elif length == 0 then
+              error("No main CI push run found for \($sha). Wait for GitHub to register the run.")
+            elif length > 1 then
+              error("Multiple main CI push runs found for \($sha). Inspect the CI runs for that commit.")
+            else .[0]
             end
-          ' <<< "$runs") || {
-            echo "Expected one successful main CI run for $GITHUB_SHA." >&2
-            exit 1
-          }
+            | if type != "object" then
+                error("CI lookup returned invalid run metadata for \($sha).")
+              elif .headSha != $sha or .headBranch != "main" or .event != "push" or .workflowName != "ci" then
+                error("CI run does not match the release commit \($sha) and main push workflow.")
+              elif ((.databaseId | positive_integer) and (.attempt | positive_integer)
+                and (.status | type == "string") and (.conclusion | type == "string")) | not then
+                error("CI lookup returned invalid run metadata for \($sha).")
+              elif .status != "completed" then
+                error("Main CI run \(.databaseId) for \($sha) is still \(.status | @json). Wait for it to succeed.")
+              elif .conclusion != "success" then
+                error("Main CI run \(.databaseId) for \($sha) concluded \(.conclusion | @json). Inspect the run before retrying.")
+              else [.databaseId, .attempt] | @tsv
+              end
+          ' <<< "$runs") || exit 1
           read -r run_id attempt <<< "$selected"
           printf 'run-id=%s\nrun-attempt=%s\n' "$run_id" "$attempt" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5

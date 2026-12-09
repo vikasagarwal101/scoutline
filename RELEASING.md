@@ -31,7 +31,8 @@ Dispatch `publish.yml` from the tag so npm provenance identifies the release sou
 
 Use `--dry-run` by itself to rehearse. `--prepare-only` rejects `--dry-run`, `--skip-ci-wait`, and `--notes-file`. If a [CI lookup](#ci-wait-before-publishing) reaches the 10-run response limit, preparation stops with the tag pushed and publication pending because the results may be truncated.
 
-If the CI artifact is missing or expired before publication, rerun the CI workflow for that release commit and redispatch publishing after CI succeeds.
+If the CI artifact is missing or expired before publication, open the existing CI run for the tagged commit and choose **Re-run all jobs**. You can also run `gh run rerun <ci-run-id> --repo vikasagarwal101/scoutline`. After the new attempt succeeds and uploads the artifact, redispatch `publish.yml` from the same tag.
+If the [30-day GitHub rerun window](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) has closed, prepare a new version and tag.
 
 If a job fails, inspect the run before restarting. Missing (`404`), request-timeout (`408`), rate-limit (`429`), and transient `5xx`/transport responses are retried within the 20-minute window; authorization errors (`401`/`403`/`407`), malformed or unexpected metadata, or other terminal HTTP/transport responses fail fast, and a tag mismatch fails after the visibility wait ends. Once the `npm` job has uploaded the package, **do not** re-run `npm` or re-tag: wait for visibility if needed and use GitHub Actions' **Re-run failed jobs** to retry only `github-release`. The manual release path remains available for releases that have yet to be prepared.
 

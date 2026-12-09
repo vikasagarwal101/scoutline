@@ -34,7 +34,7 @@
 import { ApiError, AuthError, QuotaError, ScoutlineError } from "../../lib/errors.js";
 
 /** Regex that captures the status of an encoded MCP error envelope. */
-export const ENCODED_MCP_ERROR_RE = /^MCP error -(\d+)\b/;
+const ENCODED_MCP_ERROR_RE = /^MCP error -(\d+)\b/;
 
 /**
  * Test whether `raw` looks like an encoded MCP error envelope. Returning

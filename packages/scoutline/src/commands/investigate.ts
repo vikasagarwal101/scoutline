@@ -118,7 +118,7 @@ export interface SynthesisPrompt {
  * well inside the Z.AI chat context even at the passage cap (5 per
  * source). Deterministic (first N in pack order), never sampled.
  */
-export const SYNTHESIS_QUOTE_CAP = 20;
+const SYNTHESIS_QUOTE_CAP = 20;
 
 /**
  * The synthesis dep shape. `synthesize?` is threaded from the handler

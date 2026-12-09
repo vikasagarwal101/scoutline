@@ -16,8 +16,7 @@
  *   - Raw commands (tools/call/code) work with file-only keys.
  *   - Cache-key fingerprint uses the file key, not ambient state.
  *   - No ambient process.env credential reads on the dispatch path
- *     (the load-failure adapter + monitor-client back-compat shims
- *     remain the documented exceptions).
+ *     (the load-failure adapter remains the documented exception).
  *
  * Scope: the raw Z.AI chain stays Z.AI-specific. No provider selection
  * or fallback is introduced here (commands/tools.ts:1-12 boundary).

@@ -87,7 +87,7 @@ const TYPESAFE_TRIAL_TRUE_BOUND = 0.9;
 const TYPESAFE_TRIAL_FALSE_BOUND = 0.1;
 
 /** Policy revisions recorded in attempt metadata. */
-export const TYPESAFE_QUESTION_REVISION = "native-noul-attribution-v1" as const;
+const TYPESAFE_QUESTION_REVISION = "native-noul-attribution-v1" as const;
 export const TYPESAFE_THRESHOLD_REVISION = "trial-v1-p9-p1" as const;
 export const TYPESAFE_UNCERTAINTY_REVISION = "per-source-null-v1" as const;
 
@@ -162,7 +162,7 @@ export interface TypesafeRetrySettings {
 }
 
 /** Frozen: no importer can broaden the documented transient pair. */
-export const TYPESAFE_TRANSIENT_STATUSES: readonly number[] = Object.freeze([429, 529]);
+const TYPESAFE_TRANSIENT_STATUSES: readonly number[] = Object.freeze([429, 529]);
 
 export type TypesafeRetryRefusal =
   | "budget"
@@ -175,17 +175,17 @@ export type TypesafeRetryDecision =
   | { readonly retry: true; readonly delayMs: number }
   | { readonly retry: false; readonly reason: TypesafeRetryRefusal };
 
-export const TYPESAFE_DEFAULT_RETRY_SETTINGS: TypesafeRetrySettings = Object.freeze({
+const TYPESAFE_DEFAULT_RETRY_SETTINGS: TypesafeRetrySettings = Object.freeze({
   maxTransientRetries: 0,
   baseDelayMs: 500,
   maxDelayMs: 5_000,
   maxRetryAfterMs: 60_000,
 });
 
-export const TYPESAFE_DEFAULT_MAX_ATTEMPTS = 1;
-export const TYPESAFE_DEFAULT_TIMEOUT_MS = 15_000;
-export const TYPESAFE_DEFAULT_MAX_REQUEST_BYTES = 128 * 1024;
-export const TYPESAFE_DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
+const TYPESAFE_DEFAULT_MAX_ATTEMPTS = 1;
+const TYPESAFE_DEFAULT_TIMEOUT_MS = 15_000;
+const TYPESAFE_DEFAULT_MAX_REQUEST_BYTES = 128 * 1024;
+const TYPESAFE_DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
 
 // ---------------------------------------------------------------------------
 // Dependencies and seams
@@ -374,7 +374,7 @@ export function buildTypesafeNoulRequest(input: LeanJudgeInput): string {
   });
 }
 
-export function buildTypesafeCandidateRequest(input: LeanCandidateJudgeInput): string {
+function buildTypesafeCandidateRequest(input: LeanCandidateJudgeInput): string {
   return buildCandidateJudgeRequest(input as CandidateJudgeInput, TYPESAFE_PINNED_MODEL);
 }
 

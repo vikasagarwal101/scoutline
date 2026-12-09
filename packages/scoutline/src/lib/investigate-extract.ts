@@ -47,9 +47,9 @@ export function normalizeTerms(terms: string[]): string[] {
  * — no space lookahead — because unspaced scripts never satisfy the
  * ASCII rule's lookahead. Clause commas （，、) are deliberately NOT
  * terminators: they separate clauses inside a sentence, not sentences.
- * Exported: investigate-claims.ts's splitClaims shares this grammar.
+ * Claim splitting shares this grammar through {@link splitWindows}.
  */
-export const IDEOGRAPHIC_TERMINATORS = new Set(["。", "！", "？"]);
+const IDEOGRAPHIC_TERMINATORS = new Set(["。", "！", "？"]);
 
 /** A window is [start, end) with the terminator char owned by the window. */
 export interface Window {

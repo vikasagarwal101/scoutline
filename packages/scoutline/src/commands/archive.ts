@@ -68,9 +68,9 @@ Global Options:
   --output-format, -O      Output format: data, json, pretty, compact, markdown, refs, tty
 `.trim();
 
-export const WAYBACK_CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx";
-export const WAYBACK_AVAILABILITY_ENDPOINT = "https://archive.org/wayback/available";
-export const DEFAULT_ARCHIVE_TIMEOUT_MS = 30000;
+const WAYBACK_CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx";
+const WAYBACK_AVAILABILITY_ENDPOINT = "https://archive.org/wayback/available";
+const DEFAULT_ARCHIVE_TIMEOUT_MS = 30000;
 const MAX_ARCHIVE_METADATA_BYTES = 50 * 1024 * 1024;
 
 // The optional smaller ceiling is an internal test seam, never a public option.
@@ -318,7 +318,7 @@ export async function executeArchiveCdx(
 /**
  * Resolve snapshot timestamp via Wayback Availability API.
  */
-export async function resolveAvailableSnapshot(
+async function resolveAvailableSnapshot(
   url: string,
   timestampHint?: string,
   dependencies: { sleep?: (ms: number) => Promise<void>; timeout?: number; availabilityEndpoint?: string; metadataMaxBytes?: number } = {},
@@ -1052,7 +1052,7 @@ export function isSameDocumentUrl(a: string, b: string): boolean {
 /**
  * Invocation-seam wrapper for archive diff.
  */
-export async function archiveDiffCommand(
+async function archiveDiffCommand(
   url: string,
   options: ArchiveDiffOptions = {},
 ): Promise<CommandResult<ArchiveDiffReport>> {

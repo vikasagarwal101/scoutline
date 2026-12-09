@@ -135,8 +135,6 @@ export interface ResearchHandlerDependencies {
 // ---------------------------------------------------------------------------
 
 const VALID_MODES = ["mini", "pro", "auto"] as const;
-const VALID_OUTPUT_LENGTHS = ["short", "standard", "long"] as const;
-const VALID_CITATION_FORMATS = ["numbered", "mla", "apa", "chicago"] as const;
 
 export function validateModel(value: unknown): "mini" | "pro" | "auto" | undefined {
   if (value === undefined || value === "") return undefined;
@@ -154,44 +152,6 @@ export function validateModel(value: unknown): "mini" | "pro" | "auto" | undefin
     );
   }
   return str as "mini" | "pro" | "auto";
-}
-
-export function validateOutputLength(value: unknown): "short" | "standard" | "long" | undefined {
-  if (value === undefined || value === "") return undefined;
-  if (value === true) {
-    throw new ValidationError(
-      "--output-length requires a value.",
-      `Use one of: ${VALID_OUTPUT_LENGTHS.join(", ")}.`,
-    );
-  }
-  const str = String(value);
-  if (!(VALID_OUTPUT_LENGTHS as readonly string[]).includes(str)) {
-    throw new ValidationError(
-      `Invalid --output-length value "${str}": must be one of ${VALID_OUTPUT_LENGTHS.join(", ")}`,
-      `Use one of: ${VALID_OUTPUT_LENGTHS.join(", ")}.`,
-    );
-  }
-  return str as "short" | "standard" | "long";
-}
-
-export function validateCitationFormat(
-  value: unknown,
-): "numbered" | "mla" | "apa" | "chicago" | undefined {
-  if (value === undefined || value === "") return undefined;
-  if (value === true) {
-    throw new ValidationError(
-      "--citation-format requires a value.",
-      `Use one of: ${VALID_CITATION_FORMATS.join(", ")}.`,
-    );
-  }
-  const str = String(value);
-  if (!(VALID_CITATION_FORMATS as readonly string[]).includes(str)) {
-    throw new ValidationError(
-      `Invalid --citation-format value "${str}": must be one of ${VALID_CITATION_FORMATS.join(", ")}`,
-      `Use one of: ${VALID_CITATION_FORMATS.join(", ")}.`,
-    );
-  }
-  return str as "numbered" | "mla" | "apa" | "chicago";
 }
 
 // ---------------------------------------------------------------------------

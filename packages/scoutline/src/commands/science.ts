@@ -99,7 +99,7 @@ const ID_TYPE_SUPPLIERS: Readonly<Record<"doi" | "pmid" | "arxiv", readonly stri
 // Help
 // ---------------------------------------------------------------------------
 
-export const SCIENCE_HELP = `
+const SCIENCE_HELP = `
 scoutline science — scholarly literature search and retrieval
 
 Keyless by default: the five scholarly suppliers (openalex, arxiv,
@@ -348,7 +348,7 @@ export function parseScienceArgs(args: readonly string[]): {
   return parseScienceTokens(normalizeEqualsFormFlags(args));
 }
 
-export function parseScienceTokens(tokens: readonly string[]): {
+function parseScienceTokens(tokens: readonly string[]): {
   readonly subcommand?: string;
   readonly positional: readonly string[];
   readonly flags: Record<string, string | boolean>;

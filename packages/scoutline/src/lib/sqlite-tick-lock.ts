@@ -26,7 +26,7 @@ import { assertTestSafeWrite } from "./test-isolation.js";
 
 export { TICK_LOCK_DIR_PREFIX };
 /** The permanent SQLite lock database inside the claimed directory. */
-export const TICK_LOCK_DB_FILENAME = "lock.db";
+const TICK_LOCK_DB_FILENAME = "lock.db";
 
 /** SQLite's SQLITE_BUSY raw result code (errcode on node:sqlite errors). */
 const SQLITE_BUSY_ERRCODE = 5;

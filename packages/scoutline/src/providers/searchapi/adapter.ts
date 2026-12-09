@@ -148,7 +148,7 @@ function mapSearchControls(controls?: SearchControls): SearchApiSearchParams {
  * A malformed shape (non-object root, `organic_results` not an array,
  * non-string title/link) is a retryable `ApiError` 500.
  */
-export function normalizeSearchApiResults(raw: unknown): readonly SearchSource[] {
+function normalizeSearchApiResults(raw: unknown): readonly SearchSource[] {
   if (!isPlainObject(raw)) {
     throw new ApiError("SearchApi.io returned a malformed response", 500);
   }

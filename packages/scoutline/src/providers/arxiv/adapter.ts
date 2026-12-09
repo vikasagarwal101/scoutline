@@ -226,7 +226,7 @@ function parseEntry(block: string): ScienceWork {
  * scoped by construction: a feed with no `<entry>` maps to `[]` and
  * feed-level `<title>`/`<id>`/`<updated>` can never surface.
  */
-export function parseArxivFeed(feed: string): readonly ScienceWork[] {
+function parseArxivFeed(feed: string): readonly ScienceWork[] {
   return entryBlocks(feed).map(parseEntry);
 }
 

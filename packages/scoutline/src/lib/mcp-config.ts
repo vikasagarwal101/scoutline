@@ -280,7 +280,7 @@ export function getMcpToolName(server: McpServerName, tool: string): string {
  * invocation time. The translation between the two lives in the Z.AI
  * Implementation; central `getMcpToolName` is unchanged.
  */
-export const MCP_INTERNAL_NAME_PREFIX = "scoutline_zai";
+const MCP_INTERNAL_NAME_PREFIX = "scoutline_zai";
 
 /**
  * Project an internal (UTCP-sanitized) tool name to its stable public

@@ -69,7 +69,7 @@ import { resolveConflict, RESOLUTION_MIGRATION_HELP } from "../lib/resolve-confl
 // Help
 // ---------------------------------------------------------------------------
 
-export const WORKFLOW_KINDS = ["comparison", "monitor", "extraction", "audit", "resolution"] as const;
+const WORKFLOW_KINDS = ["comparison", "monitor", "extraction", "audit", "resolution"] as const;
 export type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
 
 export const INVESTIGATE_WORKFLOW_HELP = `
@@ -195,7 +195,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function validateWorkflowEnvelope(parsed: unknown): WorkflowEnvelope {
+function validateWorkflowEnvelope(parsed: unknown): WorkflowEnvelope {
   if (!isPlainObject(parsed)) {
     throw new ValidationError("workflow document must be a JSON object.");
   }
@@ -244,7 +244,7 @@ function redactWithBasis(value: string, basis: readonly string[]): string {
 /** Evidence display rows with digests computed against the FINAL redacted
  *  content — the projector correction: redaction never acts twice on
  *  already-hashed evidence. */
-export function deliverEvidenceRows(
+function deliverEvidenceRows(
   records: readonly { evidenceId: string; url: string; title: string; content: string; byteLength?: number; origins?: readonly string[] }[],
   basis: readonly string[],
 ): { evidenceId: string; url: string; title: string; content: string; byteLength: number; origins: readonly string[]; contentSha256: string; contentByteLength: number; displayContentSha256: string; displayByteLength: number; displayRedacted: boolean }[] {
@@ -293,7 +293,7 @@ export function finalizeWorkflowData(data: unknown): unknown {
 /** Final delivery: whole-envelope redaction over the ONE captured basis,
  *  then the binding hash over the exact delivered object (the reviewed
  *  comparison-lane pattern). */
-export function projectWorkflowResult(
+function projectWorkflowResult(
   discriminator: string,
   payload: Record<string, unknown>,
   basis: readonly string[],

@@ -719,7 +719,7 @@ export function buildJournalEntry(input: JournalInput): JournalLogEntry {
  * CLI: the command exposes no `--provider`, and a smuggled real id is
  * mutation-pinned against.
  */
-export const NOTE_PROVIDER_ROUTING: ProviderRouting = Object.freeze({
+const NOTE_PROVIDER_ROUTING: ProviderRouting = Object.freeze({
   mode: "single",
   effective: "note",
 });

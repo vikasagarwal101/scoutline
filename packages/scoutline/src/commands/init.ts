@@ -2547,11 +2547,3 @@ export async function handleInitWithHelp(
   }
   return runFreshOnboarding(deps);
 }
-
-/**
- * Backwards-compatible alias used by the dispatch switch. Tests that drive
- * the wizard directly pass an empty arg list.
- */
-export async function handleInit(deps: InitDependencies): Promise<number> {
-  return handleInitWithHelp([], deps);
-}

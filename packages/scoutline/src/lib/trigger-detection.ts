@@ -52,14 +52,6 @@ import { ConfigurationError } from "./errors.js";
 export const OBSERVATIONAL_COMMANDS: ReadonlySet<string> = new Set(["doctor", "quota"]);
 
 /**
- * Commands that are credential-free at the dispatcher level (handled
- * before the credentialed config read). Listed here for documentation
- * completeness; the dispatcher short-circuits them before reaching the
- * trigger layer.
- */
-export const DISPATCHER_CREDENTIAL_FREE: ReadonlySet<string> = new Set(["cache", "init"]);
-
-/**
  * Commands that are always Z.AI-only (raw Z.AI tools + Code Mode).
  * Trigger detection treats them as credentialed; their effective
  * Provider is always `zai` regardless of `--provider`.

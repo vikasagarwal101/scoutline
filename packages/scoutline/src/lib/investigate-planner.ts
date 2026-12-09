@@ -37,7 +37,7 @@ import { MERGE_SPLIT_PATTERN, splitMergeSubQueries } from "../commands/search.js
  * the cap fails loud with VALIDATION_ERROR (silent truncation rejected:
  * a truncated plan would silently under-bill the user's intent).
  */
-export const MAX_EXPLICIT_SUBQUERIES = 8;
+const MAX_EXPLICIT_SUBQUERIES = 8;
 
 const STOPWORD_SET: ReadonlySet<string> = new Set(STOPWORDS);
 

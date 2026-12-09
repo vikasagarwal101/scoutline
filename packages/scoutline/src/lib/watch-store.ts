@@ -52,7 +52,7 @@ export const WATCH_REGISTRY_FILENAME = "targets.json";
 /** Change-log filename under a target dir. */
 export const WATCH_CHANGELOG_FILENAME = "change-log.jsonl";
 /** Snapshot files live in this per-target subdir as `gen-<n>.snapshot`. */
-export const WATCH_SNAPSHOTS_DIRNAME = "snapshots";
+const WATCH_SNAPSHOTS_DIRNAME = "snapshots";
 
 /** Default ring size (`--keep` overrides per target; plan ruling #6). */
 export const WATCH_DEFAULT_KEEP = 5;

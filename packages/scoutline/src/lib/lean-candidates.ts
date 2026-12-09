@@ -97,10 +97,10 @@ const PATTERN_MAX_SOURCE = 256;
  * production defaults, NOT coupled to the enum engine's per-doc cap).
  * Caller descriptors may LOWER these, never raise.
  */
-export const CANDIDATE_MAX_SOURCE_BYTES = 64 * 1024; // retained UTF-8
-export const CANDIDATE_MAX_RAW_OUTPUT_BYTES = 64 * 1024; // extractor UTF-8
-export const CANDIDATE_MAX_VALUE_UTF16 = 4096; // UTF-16 code units
-export const CANDIDATE_MAX_QUOTE_BYTES = 16 * 1024; // UTF-8 (source-bound)
+const CANDIDATE_MAX_SOURCE_BYTES = 64 * 1024; // retained UTF-8
+const CANDIDATE_MAX_RAW_OUTPUT_BYTES = 64 * 1024; // extractor UTF-8
+const CANDIDATE_MAX_VALUE_UTF16 = 4096; // UTF-16 code units
+const CANDIDATE_MAX_QUOTE_BYTES = 16 * 1024; // UTF-8 (source-bound)
 /**
  * Restricted supported pattern syntax (validation-time screen — NOT a
  * universal ReDoS-safety claim): any QUANTIFIED GROUP — nested
@@ -685,8 +685,8 @@ export function buildCandidateJudgeRequest(input: CandidateJudgeInput, model: st
  * (null = unknown, never false).
  */
 /** Fixed trial thresholds — the contract; per-call overrides are not part of it. */
-export const CANDIDATE_THRESHOLD_TRUE = 0.9 as const;
-export const CANDIDATE_THRESHOLD_FALSE = 0.1 as const;
+const CANDIDATE_THRESHOLD_TRUE = 0.9 as const;
+const CANDIDATE_THRESHOLD_FALSE = 0.1 as const;
 
 /**
  * Code-owned candidate identity (single source of truth for validation

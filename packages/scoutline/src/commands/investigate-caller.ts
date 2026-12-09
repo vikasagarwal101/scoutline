@@ -18,6 +18,7 @@ EXPERIMENTAL caller-assisted operations:
   Remote Reader Providers control hostname DNS resolution and redirects.
   Bounded acquisition refuses redirects on the supplier API hop.
   Evidence pages retain known Reader/cache attribution; unavailable metadata stays unknown.
+  Interrupting start/continue during quota setup reports USER_CANCELLED and exits 130.
   A late invocation interrupt exits 130 without undoing a committed round.
   Pre-dispatch cancellation reports a failed ownership release when observed.
   Start IDs: [A-Za-z0-9_-]{1,64}; continuation IDs remain bounded to 128 UTF-8 bytes.
@@ -150,15 +151,13 @@ export async function handleInvestigateCaller(request:unknown, storeRoot:string,
     }
     const retained=await readCallerRecord(storeRoot,data.investigationRef,data.revision);
     return {result:retained.payload.result,value:{data,retained}};
-    // (#550) covers caller start only; continue keeps the owned settlement.
-  }, undefined, req.operation === "start" ? (owned) => {
-    // Pre-record composition: the awaited quota-snapshot read precedes every
-    // record and dispatch, so an interrupt there is the shared cancellation
-    // contract, not the owned settlement's VALIDATION_ERROR/400.
+  }, undefined, (owned) => {
+    // The quota-snapshot read precedes round ownership and dispatch for
+    // both start and continue.
     if (!owned.interrupted()) return;
     throw Object.assign(new CancellationError("Caller operation interrupted by user (SIGINT) before anything was dispatched."),
       {help:"The run was cancelled before all planned evidence was gathered; re-run to complete."});
-  } : undefined);
+  });
   const { data: handoff, retained } = runtime.value;
   const data = runtime.interrupted ? projectCallerInterruption(handoff, req.maxChars??16384, secrets) : handoff;
   const cancelled = runtime.interrupted || data.stopReason === "cancelled";

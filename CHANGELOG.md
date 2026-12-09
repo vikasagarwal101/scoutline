@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Caller continuation cancellation (#584):** If a caller `continue` is
+  interrupted during the quota-snapshot read, it exits 130 with
+  `USER_CANCELLED` and no HTTP status. The error reports that nothing was
+  dispatched, and the retained revision stays intact.
+
 - **`investigate --verify` verdicts need anchored evidence (#566):** a claim is
   now `corroborated` or `contradicted` only when at least one passage is
   anchored to it; shared vocabulary alone no longer decides a verdict. Each

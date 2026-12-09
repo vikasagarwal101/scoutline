@@ -7,9 +7,9 @@
  * Both are cancellations, not input defects: exit 130, empty stdout,
  * `USER_CANCELLED` with no `statusCode`, and each interrupt registration
  * released exactly once. The error keeps saying whether provider work had
- * started. A caller `continue` keeps its existing settlement at the same read,
- * an ordinary failure surfaces as itself, and the comparison keeps delivering
- * its partial result at 130.
+ * started. A caller `continue` reports the same cancellation at that read
+ * without advancing the retained revision. An ordinary failure surfaces as
+ * itself, and the comparison keeps delivering its partial result at 130.
  *
  * Hermetic: the interrupt is injected through the registrar, stdin through the
  * invocation adapter, the quota read through `readRequirementsQuotaSnapshot`
@@ -201,7 +201,7 @@ test("investigate --caller-request-json (#550 control) a failing quota read with
   assert.deepEqual(run.releases, [1]);
 });
 
-test("investigate --caller-request-json (#550 control) a continue interrupted during the awaited quota-snapshot read keeps its existing settlement", { timeout: 2000 }, async (t) => {
+test("investigate --caller-request-json (#584) a continue interrupted during the awaited quota-snapshot read is USER_CANCELLED/130", { timeout: 2000 }, async (t) => {
   const root = await callerStore(t);
   const seed = harness({ transport: syntheticTransport(() => {}, "empty").transport, env: { SCOUTLINE_INVESTIGATIONS_DIR: root } });
   await seed.start(["--caller-request-json", JSON.stringify(CALLER_START)]);
@@ -214,16 +214,20 @@ test("investigate --caller-request-json (#550 control) a continue interrupted du
   })]);
   assert.equal(await entryState(run.entered.snapshot, pending), "entered");
   run.interrupt();
-  // Outside #550: the owned settlement still types this one as an input defect.
-  assert.equal(await pending, 130, run.output().stderr);
-  assert.equal(run.output().stdout, "");
-  assert.deepEqual(JSON.parse(run.output().stderr.trim()), {
-    success: false, code: "VALIDATION_ERROR", statusCode: 400,
-    error: "requirements investigation interrupted by user (SIGINT): in-flight work was cancelled; remote completion state is unknown.",
-    help: "The run was cancelled before all planned evidence was gathered; re-run to complete.",
-  });
+  assertCancelled(run, await pending,
+    "Caller operation interrupted by user (SIGINT) before anything was dispatched.",
+    "The run was cancelled before all planned evidence was gathered; re-run to complete.");
   assert.equal(run.counts.runtimes, 0, "nothing is composed or dispatched");
+  assert.equal(run.counts.fetches, 0, "no acquisition");
   assert.deepEqual(run.releases, [1]);
+
+  const inspect = harness({ env: { SCOUTLINE_INVESTIGATIONS_DIR: root } });
+  assert.equal(await inspect.start(["--caller-request-json", JSON.stringify({
+    schemaVersion: 1, operation: "inspect", investigationRef: record.investigationRef,
+  })]), 0, inspect.output().stderr);
+  const retained = JSON.parse(inspect.output().stdout.trim());
+  assert.equal(retained.investigationRef, record.investigationRef);
+  assert.equal(retained.revision, record.revision, "the interrupt did not advance the retained revision");
 });
 
 // --- requirements: engine stage ------------------------------------------------

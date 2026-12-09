@@ -321,6 +321,8 @@ redirects. Investigation input modes honor `--help`/`-h` before doing lane work.
 Requirements/caller acquisition refuses HTTP redirects from supplier APIs.
 The supplier's separate content-URL resolution and redirect handling remain delegated.
 
+An interrupt during the quota-snapshot read of caller `start` or `continue`
+reports `USER_CANCELLED` and exits 130 before dispatch.
 Pre-dispatch caller cancellation reports an observed ownership-release failure;
 state after process exit remains unknown. Interrupted starts can return a retained
 reference in error help for intentional deletion.

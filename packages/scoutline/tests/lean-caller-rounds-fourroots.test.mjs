@@ -170,7 +170,7 @@ test("R4: post-paid root-bound refusal settles measured attempts with explicit u
       refusal = e;
     }
     assert.ok(refusal !== null, "expected a publication refusal before 40 rounds");
-    assert.match(String(refusal?.message ?? ""), /exceeds|bound|16 ??384|Body exceeds/i, String(refusal?.message));
+    assert.equal(refusal.message, "Body exceeds 16384 bytes (UTF-8).");
     assert.ok(last !== undefined, "no successful round before the refusal");
     const store = last.store;
     const insp = await store.inspect(last.investigationRef);

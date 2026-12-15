@@ -396,7 +396,7 @@ export async function buildDiagnosticsReport(
   // it; it never reads `cacheStats()` itself.
   const cache = deps.cacheSummary === undefined ? undefined : { summary: deps.cacheSummary };
 
-  return {
+  const report: DiagnosticsReportWithAvailability = {
     schemaVersion: 2,
     effectiveProvider: deps.effectiveProvider,
     capabilityMatrix: deriveCapabilityMatrix(deps.descriptors),
@@ -411,7 +411,19 @@ export async function buildDiagnosticsReport(
     availableProviders,
     ...(cache !== undefined ? { cache } : {}),
   };
+  // #615 — the exit code is a property of the probe outcomes, not of which
+  // rows `--available` leaves in the array. Record it from the UNFILTERED
+  // rows so the filter cannot hide an error row from the health gate.
+  unfilteredExitCodes.set(report, doctorExitCode({ ...report, providers: sorted }));
+  return report;
 }
+
+/**
+ * Exit codes computed from the unfiltered rows, keyed by the report that
+ * {@link buildDiagnosticsReport} returned. A side table keeps the report's
+ * JSON shape unchanged (#615).
+ */
+const unfilteredExitCodes = new WeakMap<DiagnosticsReport, number>();
 
 /**
  * Probe every configured Provider in registry order using settled
@@ -516,9 +528,13 @@ async function probeEntries(
  * Compute the doctor exit code from a finalized report. Exit 1 when the
  * effective Provider is unconfigured or any configured probe errored;
  * otherwise exit 0. A tools-disabled or not-configured skip on a
- * non-effective Provider never fails the report.
+ * non-effective Provider never fails the report. A report built by
+ * {@link buildDiagnosticsReport} answers from its unfiltered rows, so
+ * `--available` (a row filter) never changes the exit code (#615).
  */
 export function doctorExitCode(report: DiagnosticsReport): number {
+  const unfiltered = unfilteredExitCodes.get(report);
+  if (unfiltered !== undefined) return unfiltered;
   const effective = report.providers.find((p) => p.provider === report.effectiveProvider);
   if (!effective || !effective.configured) return 1;
   if (report.providers.some((p) => p.status === "error")) return 1;

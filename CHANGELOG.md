@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`doctor --available` keeps the exit code (#615):** the exit code now comes
+  from the unfiltered probe outcomes, so hiding rows with `--available` can no
+  longer turn a failing configured provider into exit 0. The flag still changes
+  only the `providers` array.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

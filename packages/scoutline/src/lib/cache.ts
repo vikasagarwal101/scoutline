@@ -1241,6 +1241,9 @@ async function inventorySubdir(
       const p = path.join(dir, name);
       try {
         const s = await fs.stat(p);
+        // #609 — only regular files are entries. A foreign directory beside
+        // them is neither counted nor sized, so stats agree with clear.
+        if (!s.isFile()) continue;
         entries += 1;
         totalBytes += s.size;
         let isExpired = false;

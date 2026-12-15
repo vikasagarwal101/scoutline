@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cache stats` counts only regular files (#609):** a foreign directory in a
+  cache subdirectory is no longer reported as a live entry with bytes, so the
+  stats counts agree with `cache clear`.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

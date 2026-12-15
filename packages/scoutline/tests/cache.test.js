@@ -525,6 +525,36 @@ describe("best-effort cache helpers never fail", () => {
     });
   });
 
+  it("cacheStats counts only regular files: a stray directory is neither an entry nor bytes (#609)", async () => {
+    await withTempDir({}, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        await fs.mkdir(path.join(dir, "cache", "stray-dir"), { recursive: true });
+        await fs.mkdir(path.join(dir, "tools", "stray-dir"), { recursive: true });
+        const entry = JSON.stringify({ ts: 1, data: {} });
+        await fs.writeFile(path.join(dir, "cache", "a.json"), entry);
+        await fs.writeFile(path.join(dir, "tools", "tools-x.json"), "{}");
+
+        const stats = await cacheStats();
+        assert.strictEqual(stats.responseCache.entries, 1);
+        assert.strictEqual(stats.responseCache.totalBytes, Buffer.byteLength(entry));
+        assert.strictEqual(
+          stats.responseCache.live + stats.responseCache.expired,
+          stats.responseCache.entries,
+        );
+        assert.strictEqual(stats.toolCache.entries, 1);
+        assert.strictEqual(stats.toolCache.totalBytes, 2);
+
+        // Stats and clear now agree on the count for the same directory.
+        const cleared = await clearCache();
+        assert.strictEqual(cleared.cleared, stats.responseCache.entries);
+        assert.strictEqual(cleared.bytesFreed, stats.responseCache.totalBytes);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
   it("clearCache clears only cache/ (backward compat: response cache only)", async () => {
     await withTempDir({}, async (dir) => {
       process.env.SCOUTLINE_CACHE_DIR = dir;

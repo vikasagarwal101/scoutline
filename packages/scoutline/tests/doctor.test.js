@@ -1656,6 +1656,55 @@ describe("doctor availability — classification and ordering (#94)", () => {
     );
   });
 
+  it("--available never changes the exit code: a failing non-effective probe exits 1 with or without it (#615)", async () => {
+    const descriptors = [
+      makeZaiDescriptor({
+        listToolsImpl: () => {
+          throw new AuthError("zai auth failed");
+        },
+      }),
+      makeMiniMaxDescriptor({
+        fetchImpl: () => ({ ok: true, status: 200, json: async () => ({ model_remains: [] }) }),
+      }),
+    ];
+    const env = { Z_AI_API_KEY: ZAI_KEY, MINIMAX_API_KEY: MINIMAX_KEY };
+    const unfiltered = await buildDiagnosticsReport(
+      availabilityDeps({ descriptors, env, effectiveProvider: "minimax" }),
+    );
+    const filtered = await buildDiagnosticsReport(
+      availabilityDeps({ descriptors, env, effectiveProvider: "minimax", availableOnly: true }),
+    );
+    assert.ok(
+      unfiltered.providers.some((p) => p.provider === "zai" && p.status === "error"),
+      "without the flag the failing row is listed",
+    );
+    assert.deepStrictEqual(
+      filtered.providers.map((p) => p.provider),
+      ["minimax"],
+      "with the flag the failing row is hidden",
+    );
+    assert.deepStrictEqual(filtered.availableProviders, unfiltered.availableProviders);
+    assert.strictEqual(doctorExitCode(unfiltered), 1);
+    assert.strictEqual(doctorExitCode(filtered), 1, "the row filter must not hide the failure");
+    const viaCommand = await doctor({ buildReport: async () => filtered });
+    assert.strictEqual(viaCommand.exitCode, 1);
+    // The side table does not leak into the JSON shape.
+    assert.deepStrictEqual(Object.keys(filtered), Object.keys(unfiltered));
+  });
+
+  it("--available keeps exit 0 when every configured probe is healthy (#615)", async () => {
+    const descriptors = [
+      makeMiniMaxDescriptor({
+        fetchImpl: () => ({ ok: true, status: 200, json: async () => ({ model_remains: [] }) }),
+      }),
+    ];
+    const env = { MINIMAX_API_KEY: MINIMAX_KEY };
+    const filtered = await buildDiagnosticsReport(
+      availabilityDeps({ descriptors, env, effectiveProvider: "minimax", availableOnly: true }),
+    );
+    assert.strictEqual(doctorExitCode(filtered), 0);
+  });
+
   it("help documents availability, availableProviders, --available, and the healthy-first ordering", () => {
     assert.ok(DOCTOR_HELP.includes("--available"), "help documents the --available flag");
     assert.ok(DOCTOR_HELP.includes("availableProviders"), "help documents availableProviders");

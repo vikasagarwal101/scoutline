@@ -20,6 +20,11 @@
   invocation redaction as the fan-out arm notice (#454), so an upstream error
   that echoes a configured key no longer reaches stderr verbatim.
 
+- **`cache stats` counts only regular files (#609):** a foreign directory or
+  symlink in a cache subdirectory is no longer reported as a live entry with
+  bytes, and `cache clear` applies the same rule, so the two agree on what
+  they count.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

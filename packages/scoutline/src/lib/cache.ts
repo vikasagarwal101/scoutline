@@ -759,7 +759,11 @@ async function clearSubdir(
       ) continue;
       const p = path.join(dir, name);
       try {
-        const s = await fs.stat(p);
+        const s = await fs.lstat(p);
+        // #609 — same rule as inventorySubdir, so clear removes exactly
+        // what stats counts. A directory or symlink is neither an entry
+        // nor something clear touches.
+        if (!s.isFile()) continue;
         assertTestSafeWrite(p, "clearSubdir:unlink");
         await fs.unlink(p);
         cleared += 1;
@@ -1240,7 +1244,11 @@ async function inventorySubdir(
         continue;
       const p = path.join(dir, name);
       try {
-        const s = await fs.stat(p);
+        // #609 — only regular files are entries, judged without following
+        // symlinks (lstat). A foreign directory or symlink beside them is
+        // neither counted nor sized, so stats agree with clear.
+        const s = await fs.lstat(p);
+        if (!s.isFile()) continue;
         entries += 1;
         totalBytes += s.size;
         let isExpired = false;

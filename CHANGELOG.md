@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Ambiguous bare tool names no longer pick the first match (#607):** a bare
+  leaf name shared by several discovered MCP tools now fails as unknown, the
+  way an ambiguous public name does, instead of resolving to the first one.
+  A leaf with exactly one match and a name with none behave as before.
+
 - **Science reroute notices redact configured credentials (#600):** the pinned
   search reroute notices (live arm, cache-served arm, and the "dropped from this
   reroute walk" line) and the `science get` reroute notice now apply the same

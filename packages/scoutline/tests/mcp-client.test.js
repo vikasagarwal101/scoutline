@@ -255,6 +255,40 @@ describe("ZaiMcpClient — tool-name translation (P0-03 baseline)", () => {
     }
   });
 
+  it("a bare leaf name shared by several tools fails like an ambiguous public name (#607)", async () => {
+    const fake = new FakeUtcpClient({
+      discoveredTools: [
+        {
+          name: "scoutline_zai.search.dup",
+          inputs: { type: "object", properties: {}, required: [] },
+        },
+        {
+          name: "scoutline_other.search.dup",
+          inputs: { type: "object", properties: {}, required: [] },
+        },
+        {
+          name: "scoutline_zai.search.unique_leaf",
+          inputs: { type: "object", properties: {}, required: [] },
+        },
+      ],
+    });
+    const client = new ZaiMcpClient({ utcpFactory: async () => fake, noCache: true });
+    try {
+      await assert.rejects(client.resolveToolName("dup"), /Unknown tool: dup/);
+      assert.strictEqual(await client.getTool("dup"), undefined);
+      await assert.rejects(client.callToolRaw("dup", {}));
+      assert.strictEqual(fake.callToolCalls.length, 0);
+      // One match and no match are unchanged.
+      assert.strictEqual(
+        await client.resolveToolName("unique_leaf"),
+        "scoutline_zai.search.unique_leaf",
+      );
+      await assert.rejects(client.resolveToolName("missing_leaf"), /Unknown tool/);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("discovery refresh occurs at most once after an initial miss", async () => {
     // First call resolves; second unrelated name triggers at most one
     // refresh of the discovery list (the existing getTool fallback).

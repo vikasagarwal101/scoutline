@@ -61,7 +61,7 @@
     "@apidevtools/json-schema-ref-parser": "15.5.2",
     "@inquirer/prompts": "^8.5.2",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "quickjs-emscripten-core": "0.32.0"
   },
   "devDependencies": {

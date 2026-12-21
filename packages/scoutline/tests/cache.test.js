@@ -525,6 +525,80 @@ describe("best-effort cache helpers never fail", () => {
     });
   });
 
+  it("cacheStats counts only regular files: a stray directory is neither an entry nor bytes (#609)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        await fs.mkdir(path.join(dir, "cache", "stray-dir"), { recursive: true });
+        await fs.mkdir(path.join(dir, "tools", "stray-dir"), { recursive: true });
+        const entry = JSON.stringify({ ts: 1, data: {} });
+        await fs.writeFile(path.join(dir, "cache", "a.json"), entry);
+        await fs.writeFile(path.join(dir, "tools", "tools-x.json"), "{}");
+
+        const stats = await cacheStats();
+        assert.strictEqual(stats.responseCache.entries, 1);
+        assert.strictEqual(stats.responseCache.totalBytes, Buffer.byteLength(entry));
+        assert.strictEqual(
+          stats.responseCache.live + stats.responseCache.expired,
+          stats.responseCache.entries,
+        );
+        assert.strictEqual(stats.toolCache.entries, 1);
+        assert.strictEqual(stats.toolCache.totalBytes, 2);
+
+        // Stats and clear now agree on the count for the same directory.
+        const cleared = await clearCache();
+        assert.strictEqual(cleared.cleared, stats.responseCache.entries);
+        assert.strictEqual(cleared.bytesFreed, stats.responseCache.totalBytes);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
+  it("cache clear skips a symlink to a directory, as stats does, so their counts agree (#609)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        await fs.mkdir(path.join(dir, "cache"), { recursive: true });
+        await fs.mkdir(path.join(dir, "elsewhere"));
+        await fs.symlink(path.join(dir, "elsewhere"), path.join(dir, "cache", "link-to-dir"));
+        await fs.writeFile(path.join(dir, "cache", "a.json"), JSON.stringify({ ts: 1, data: {} }));
+
+        const stats = await cacheStats();
+        assert.strictEqual(stats.responseCache.entries, 1, "stats counts the file only");
+        const cleared = await clearCache();
+        assert.strictEqual(cleared.cleared, stats.responseCache.entries);
+        assert.strictEqual(cleared.bytesFreed, stats.responseCache.totalBytes);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
+  it("a symlink to a regular file is not an entry: stats counts the file once and clear agrees (#609)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        await fs.mkdir(path.join(dir, "cache"), { recursive: true });
+        const entry = JSON.stringify({ ts: 1, data: {} });
+        await fs.writeFile(path.join(dir, "cache", "a.json"), entry);
+        await fs.symlink(path.join(dir, "cache", "a.json"), path.join(dir, "cache", "link.json"));
+
+        const stats = await cacheStats();
+        assert.deepStrictEqual(
+          { entries: stats.responseCache.entries, totalBytes: stats.responseCache.totalBytes },
+          { entries: 1, totalBytes: Buffer.byteLength(entry) },
+          "stats counts the file, not the link to it",
+        );
+        const cleared = await clearCache();
+        assert.strictEqual(cleared.cleared, 1);
+        assert.strictEqual(cleared.bytesFreed, Buffer.byteLength(entry));
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
   it("clearCache clears only cache/ (backward compat: response cache only)", async () => {
     await withTempDir({}, async (dir) => {
       process.env.SCOUTLINE_CACHE_DIR = dir;

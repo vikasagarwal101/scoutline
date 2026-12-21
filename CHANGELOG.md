@@ -9,6 +9,22 @@
   way an ambiguous public name does, instead of resolving to the first one.
   A leaf with exactly one match and a name with none behave as before.
 
+- **`doctor --available` keeps the exit code (#615):** the exit code now comes
+  from the unfiltered probe outcomes, so hiding rows with `--available` can no
+  longer turn a failing configured provider into exit 0. The flag still changes
+  only the `providers` array.
+
+- **Science reroute notices redact configured credentials (#600):** the pinned
+  search reroute notices (live arm, cache-served arm, and the "dropped from this
+  reroute walk" line) and the `science get` reroute notice now apply the same
+  invocation redaction as the fan-out arm notice (#454), so an upstream error
+  that echoes a configured key no longer reaches stderr verbatim.
+
+- **`cache stats` counts only regular files (#609):** a foreign directory or
+  symlink in a cache subdirectory is no longer reported as a live entry with
+  bytes, and `cache clear` applies the same rule, so the two agree on what
+  they count.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

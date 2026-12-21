@@ -760,6 +760,10 @@ async function clearSubdir(
       const p = path.join(dir, name);
       try {
         const s = await fs.stat(p);
+        // #609 — same rule as inventorySubdir, so clear removes exactly
+        // what stats counts. A symlink to a directory is neither an entry
+        // nor something clear touches.
+        if (!s.isFile()) continue;
         assertTestSafeWrite(p, "clearSubdir:unlink");
         await fs.unlink(p);
         cleared += 1;

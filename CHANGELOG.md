@@ -10,8 +10,8 @@
   A leaf with exactly one match and a name with none behave as before.
 
 - **`cache stats` counts only regular files (#609):** a foreign directory in a
-  cache subdirectory is no longer reported as a live entry with bytes, so the
-  stats counts agree with `cache clear`.
+  cache subdirectory is no longer reported as a live entry with bytes, and
+  `cache clear` applies the same rule, so the two agree on what they count.
 
 ## [0.27.2] - 2026-12-09
 

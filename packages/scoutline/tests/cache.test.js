@@ -555,6 +555,26 @@ describe("best-effort cache helpers never fail", () => {
     });
   });
 
+  it("cache clear skips a symlink to a directory, as stats does, so their counts agree (#609)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        await fs.mkdir(path.join(dir, "cache"), { recursive: true });
+        await fs.mkdir(path.join(dir, "elsewhere"));
+        await fs.symlink(path.join(dir, "elsewhere"), path.join(dir, "cache", "link-to-dir"));
+        await fs.writeFile(path.join(dir, "cache", "a.json"), JSON.stringify({ ts: 1, data: {} }));
+
+        const stats = await cacheStats();
+        assert.strictEqual(stats.responseCache.entries, 1, "stats counts the file only");
+        const cleared = await clearCache();
+        assert.strictEqual(cleared.cleared, stats.responseCache.entries);
+        assert.strictEqual(cleared.bytesFreed, stats.responseCache.totalBytes);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
   it("clearCache clears only cache/ (backward compat: response cache only)", async () => {
     await withTempDir({}, async (dir) => {
       process.env.SCOUTLINE_CACHE_DIR = dir;

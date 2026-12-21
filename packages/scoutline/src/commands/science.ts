@@ -680,6 +680,16 @@ function mergeScienceWorks(works: readonly ScienceWork[]): ScienceWork[] {
 }
 
 /**
+ * #600: the message of a failed arm for a stderr notice. The notice channel
+ * has no output-boundary scrub, so the invocation's configured literals are
+ * redacted where the line is composed (the #454 rule for the fan-out notice).
+ */
+function noticeErrorMessage(error: unknown, secrets: string[]): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return redactCredentialString(raw, secrets);
+}
+
+/**
  * Pinned-search reroute walk (ruling): a one-arm search run whose
  * pinned supplier SUCCEEDS returns undefined (the caller proceeds to
  * the fan-out path with its single arm). When the pinned supplier
@@ -703,6 +713,8 @@ async function runScienceSearchWithReroute(
     readonly env: NodeJS.ProcessEnv;
     readonly descriptors: readonly unknown[];
     readonly notice: (message: string) => void;
+    /** #600: configured literals redacted from every reroute notice. */
+    readonly secrets: string[];
     readonly journal: boolean;
     /** #140: the response cache consulted per attempt (the science seam). */
     readonly cache: import("../lib/cache.js").ResponseCache;
@@ -722,7 +734,7 @@ async function runScienceSearchWithReroute(
     }
   | undefined
 > {
-  const { request, env, descriptors, notice, journal, signal, sleep, random } = options;
+  const { request, env, descriptors, notice, secrets, journal, signal, sleep, random } = options;
   const capability = pinned.create({ env }).science?.search;
   if (capability === undefined) {
     throw new ValidationError(
@@ -806,7 +818,7 @@ async function runScienceSearchWithReroute(
           // was a cache hit, so it emits nothing of its own.
           notice(
             `scoutline: ${pinned.id} search failed (${
-              error instanceof Error ? error.message : String(error)
+              noticeErrorMessage(error, secrets)
             }) — rerouting to ${next.id}.`,
           );
           return { works: cachedNext, identity: nextIdentity, armId: next.id, servedFrom: "cache" };
@@ -826,7 +838,7 @@ async function runScienceSearchWithReroute(
         }
         notice(
           `scoutline: ${pinned.id} search failed (${
-            error instanceof Error ? error.message : String(error)
+            noticeErrorMessage(error, secrets)
           }) — rerouting to ${next.id}.`,
         );
         return { works, identity: nextIdentity, armId: next.id, servedFrom: "live" };
@@ -839,7 +851,7 @@ async function runScienceSearchWithReroute(
         }
         notice(
           `scoutline: ${next.id} search failed (${
-            nextError instanceof Error ? nextError.message : String(nextError)
+            noticeErrorMessage(nextError, secrets)
           }) — dropped from this reroute walk.`,
         );
         continue;
@@ -1232,6 +1244,7 @@ export async function handleScience(
               env: selectionOpts.env,
               descriptors: selectionOpts.descriptors,
               notice: context.notice,
+              secrets: deps.secrets,
               journal: deps.journal !== undefined,
               cache: deps.scienceCache,
               noCache,
@@ -1617,7 +1630,7 @@ export async function handleScience(
           // AC-5b reroute note: failed supplier AND reroute target.
           context.notice(
             `scoutline: ${arm.id} get failed (${
-              error instanceof Error ? error.message : String(error)
+              noticeErrorMessage(error, deps.secrets)
             }) — rerouting to ${next.id}.`,
           );
         }

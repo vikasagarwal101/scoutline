@@ -14,6 +14,12 @@
   longer turn a failing configured provider into exit 0. The flag still changes
   only the `providers` array.
 
+- **Science reroute notices redact configured credentials (#600):** the pinned
+  search reroute notices (live arm, cache-served arm, and the "dropped from this
+  reroute walk" line) and the `science get` reroute notice now apply the same
+  invocation redaction as the fan-out arm notice (#454), so an upstream error
+  that echoes a configured key no longer reaches stderr verbatim.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

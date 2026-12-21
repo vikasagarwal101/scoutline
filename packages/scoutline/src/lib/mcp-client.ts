@@ -609,8 +609,9 @@ export class ZaiMcpClient {
    *      derive the provider-relative suffix after the public prefix and
    *      match exactly one discovered name ending in `.<suffix>`. Zero or
    *      multiple matches fail.
-   *   3. Legacy short-suffix fallback: a single discovered name ending in
+   *   3. Legacy short-suffix fallback: exactly one discovered name ending in
    *      `.<name>` (e.g. for callers that pass only `web_search_prime`).
+   *      Zero or multiple matches fail, as in step 2.
    *
    * Public names never replace the private discovered-name record — the
    * returned {@link Tool} always carries its internal UTCP name.
@@ -640,8 +641,11 @@ export class ZaiMcpClient {
     }
 
     // 3. Legacy short-suffix fallback for callers that pass only a leaf
-    //    or partial name. Preserves the pre-P2-03 loose-match behaviour.
-    return tools.find((tool) => tool.name.endsWith(`.${name}`));
+    //    or partial name. Like the public-prefix arm, exactly one discovered
+    //    name must end in `.<name>`; zero or multiple matches fail rather
+    //    than silently picking the first of several tools sharing a leaf.
+    const leafMatches = tools.filter((tool) => tool.name.endsWith(`.${name}`));
+    return leafMatches.length === 1 ? leafMatches[0] : undefined;
   }
 
   /**

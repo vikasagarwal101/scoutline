@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Ambiguous bare tool names no longer pick the first match (#607):** a bare
+  leaf name shared by several discovered MCP tools now fails as unknown, the
+  way an ambiguous public name does, instead of resolving to the first one.
+  A leaf with exactly one match and a name with none behave as before.
+
 - **`cache stats` counts only regular files (#609):** a foreign directory in a
   cache subdirectory is no longer reported as a live entry with bytes, so the
   stats counts agree with `cache clear`.

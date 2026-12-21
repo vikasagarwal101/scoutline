@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Ambiguous bare tool names no longer pick the first match (#607):** a bare
+  leaf name shared by several discovered MCP tools now fails as unknown, the
+  way an ambiguous public name does, instead of resolving to the first one.
+  A leaf with exactly one match and a name with none behave as before.
+
 - **`doctor --available` keeps the exit code (#615):** the exit code now comes
   from the unfiltered probe outcomes, so hiding rows with `--available` can no
   longer turn a failing configured provider into exit 0. The flag still changes

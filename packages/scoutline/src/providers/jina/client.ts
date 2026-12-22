@@ -290,16 +290,19 @@ export async function fetchJinaReader(
     }
 
     const text = await response.text();
-    const json = JSON.parse(text) as JinaResponse;
-    const data = json.data;
-
-    if (Array.isArray(data)) {
-      return data[0] || { url: targetUrl, content: "" };
+    const json: unknown = JSON.parse(text);
+    const data = json && typeof json === "object" && "data" in json ? json.data : undefined;
+    const item: unknown = Array.isArray(data) ? data[0] : data;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ApiError("Jina AI returned malformed reader data", 500);
     }
-    if (data && typeof data === "object") {
-      return data as JinaDataItem;
+    const fields = item as Record<string, unknown>;
+    for (const key of ["content", "text", "url", "title"]) {
+      if (fields[key] !== undefined && typeof fields[key] !== "string") {
+        throw new ApiError("Jina AI returned malformed reader data", 500);
+      }
     }
-    return { url: targetUrl, content: "" };
+    return item as JinaDataItem;
   } catch (err: unknown) {
     if (err instanceof AuthError || err instanceof ApiError || err instanceof QuotaError || err instanceof TimeoutError) {
       throw err;

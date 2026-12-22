@@ -176,6 +176,34 @@ describe("Jina AI Descriptor & Adapter", () => {
     assert.equal(res.contentFormat, "markdown");
   });
 
+  for (const [label, data, format] of [
+    ["empty array", []], ["empty object", {}], ["null", null],
+    ["missing data", undefined], ["primitive", 42], ["array primitive", [42]],
+    ["blank content", { content: "  \n" }], ["numeric content", { content: 1 }],
+    ["numeric text", { text: 1, content: "valid" }, "text"],
+    ["numeric URL", { content: "valid", url: 3 }],
+    ["numeric title", { content: "valid", title: 3 }],
+    ["empty text", { content: "", text: " " }, "text"],
+  ]) {
+    it(`rejects malformed reader data: ${label}`, async () => {
+      const adapter = new JinaAdapter({ env: {} }, { transport: { fetch: mockFetch({ data }) } });
+      await assert.rejects(
+        adapter.reader.fetch.invoke({ url: "https://example.com/docs", format }),
+        (error) => error instanceof ApiError && error.message === "Jina AI request failed",
+      );
+    });
+  }
+
+  it("preserves valid array responses and optional URL/title defaults", async () => {
+    const adapter = new JinaAdapter({ env: {} }, {
+      transport: { fetch: mockFetch({ data: [{ content: "  # Page\n" }] }) },
+    });
+    const result = await adapter.reader.fetch.invoke({ url: "https://example.com/docs" });
+    assert.equal(result.content, "  # Page\n");
+    assert.equal(result.finalUrl, "https://example.com/docs");
+    assert.equal(result.title, null);
+  });
+
   it("reader forwards format option as X-Return-Format header (8J.2)", async () => {
     let capturedHeaders = null;
     const fakeFetch = async (url, init) => {

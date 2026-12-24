@@ -277,7 +277,7 @@ export class JinaAdapter implements ProviderAdapter {
             // body in `data.text`, not `data.content`.
             const contentFormat = request.format ?? "markdown";
             const content = contentFormat === "text"
-              ? (data.text || data.content || "")
+              ? (data.text?.trim() ? data.text : data.content || "")
               : (data.content || "");
             if (!content.trim()) {
               throw new ApiError("Jina AI returned empty reader content", 500);

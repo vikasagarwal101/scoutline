@@ -194,6 +194,23 @@ describe("Jina AI Descriptor & Adapter", () => {
     });
   }
 
+  it("uses valid content when text-mode reader text is only whitespace", async () => {
+    const adapter = new JinaAdapter({ env: {} }, {
+      transport: { fetch: mockFetch({ data: { text: "  \n\t", content: "  valid fallback\n" } }) },
+    });
+    const result = await adapter.reader.fetch.invoke({ url: "https://example.com/docs", format: "text" });
+    assert.equal(result.content, "  valid fallback\n");
+    assert.equal(result.contentFormat, "text");
+  });
+
+  it("preserves nonblank text ahead of the content fallback", async () => {
+    const adapter = new JinaAdapter({ env: {} }, {
+      transport: { fetch: mockFetch({ data: { text: "  valid text\n", content: "fallback" } }) },
+    });
+    const result = await adapter.reader.fetch.invoke({ url: "https://example.com/docs", format: "text" });
+    assert.equal(result.content, "  valid text\n");
+  });
+
   it("preserves valid array responses and optional URL/title defaults", async () => {
     const adapter = new JinaAdapter({ env: {} }, {
       transport: { fetch: mockFetch({ data: [{ content: "  # Page\n" }] }) },

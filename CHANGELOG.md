@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Jina Reader rejects malformed responses (#641):** empty content or wrong-typed
+  reader fields now cause a provider error instead of reporting a successful
+  read or caching an invalid result. Valid Markdown and text reads are unchanged.
+
 - **Ambiguous bare tool names no longer pick the first match (#607):** a bare
   leaf name shared by several discovered MCP tools now fails as unknown, the
   way an ambiguous public name does, instead of resolving to the first one.

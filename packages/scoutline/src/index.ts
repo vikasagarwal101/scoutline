@@ -8456,7 +8456,7 @@ export async function main(
     // structured error envelope; data-only stdout).
   };
 
-  if (quotaRefreshEnabled && !isolated && isQuotaObservationalCommand) {
+  if (quotaRefreshEnabled && !isolated && isQuotaObservationalCommand && !isHelpInvocation) {
     await refreshQuotaSnapshots({
       descriptors: providerDescriptors,
       env: resolvedEnv,

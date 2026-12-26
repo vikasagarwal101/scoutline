@@ -277,14 +277,17 @@ export class JinaAdapter implements ProviderAdapter {
             // body in `data.text`, not `data.content`.
             const contentFormat = request.format ?? "markdown";
             const content = contentFormat === "text"
-              ? (data.text || data.content || "")
+              ? (data.text?.trim() ? data.text : data.content || "")
               : (data.content || "");
+            if (!content.trim()) {
+              throw new ApiError("Jina AI returned empty reader content", 500);
+            }
 
             return {
               schemaVersion: 1,
               url: request.url,
-              finalUrl: data.url || request.url,
-              title: data.title || null,
+              finalUrl: data.url?.trim() ? data.url : request.url,
+              title: data.title?.trim() ? data.title : null,
               content,
               contentFormat,
               ...(data.metadata !== undefined ? { metadata: data.metadata } : {}),

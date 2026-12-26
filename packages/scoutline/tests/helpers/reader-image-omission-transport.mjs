@@ -35,8 +35,9 @@ const json = (body, headers) => new Response(JSON.stringify(body), { headers });
 const ROUTES = {
   "api.parallel.ai/v1/extract": [
     "op:parallel:extract",
-    () =>
-      json({
+    () => process.env.SCOUTLINE_TEST_FAIL_PARALLEL
+      ? new Response("synthetic reader failure", { status: 503 })
+      : json({
         results: [
           {
             url: TEST_PAGE_URL,
@@ -84,6 +85,9 @@ const ROUTES = {
             .filter(([k]) => RECORDED_OPTION_HEADERS.has(k)),
         );
         appendFileSync(process.env.SCOUTLINE_TEST_HEADERS, `${JSON.stringify(headers)}\n`);
+      }
+      if (process.env.SCOUTLINE_TEST_JINA_BODY !== undefined) {
+        return json(JSON.parse(process.env.SCOUTLINE_TEST_JINA_BODY));
       }
       return json({
         data: {

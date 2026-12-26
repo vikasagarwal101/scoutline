@@ -41,6 +41,8 @@ async function runCli(
     keys = [],
     manifest,
     recordHeaders = false,
+    jinaBody,
+    failParallel = false,
     execute = execFileP,
   } = {},
 ) {
@@ -72,6 +74,8 @@ async function runCli(
         SCOUTLINE_CACHE_DIR: join(home, "cache"),
         SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
         SCOUTLINE_TEST_TRAFFIC: traffic,
+        ...(jinaBody !== undefined ? { SCOUTLINE_TEST_JINA_BODY: JSON.stringify(jinaBody) } : {}),
+        ...(failParallel ? { SCOUTLINE_TEST_FAIL_PARALLEL: "1", SCOUTLINE_PROVIDER: "parallel" } : {}),
         ...(recordHeaders ? { SCOUTLINE_TEST_HEADERS: headersLog } : {}),
         ...Object.fromEntries(
           keys.map((provider) => [`${provider.toUpperCase()}_API_KEY`, `synthetic-${provider}`]),
@@ -298,6 +302,40 @@ test("cache hit, --no-images cache separation, and --no-cache behavior are prese
   );
   assert.equal(uncached.code, 0, uncached.stderr);
   assert.deepEqual(await cachedResponses(uncached.home), [], "--no-cache must not populate cache");
+});
+
+test("Jina rejects a malformed read before extraction or cache insertion", async () => {
+  const res = await runCli(
+    ["read", PAGE, "--provider", "jina", "--no-fallback", "--no-journal", "--extract", "tables"],
+    { jinaBody: { data: { content: 42 } } },
+  );
+  assert.notEqual(res.code, 0, res.stdout);
+  assert.match(res.stderr, /API_ERROR/);
+  assert.doesNotMatch(res.stderr, /UNKNOWN_ERROR/);
+  assert.ok(res.opCalls.includes("op:jina:read"));
+  assert.deepEqual(await cachedResponses(res.home), []);
+});
+
+test("ordinary fallback rejects empty keyless Jina result after primary failure", async () => {
+  const res = await runCli(["read", PAGE, "--no-journal"], {
+    keys: ["parallel"], failParallel: true, jinaBody: { data: [] },
+  });
+  assert.notEqual(res.code, 0, res.stdout);
+  assert.ok(res.opCalls.includes("op:parallel:extract"));
+  assert.ok(res.opCalls.includes("op:jina:read"));
+  assert.deepEqual(await cachedResponses(res.home), []);
+  assert.doesNotMatch(res.stderr, /UNKNOWN_ERROR/);
+});
+
+test("valid keyless Jina reads remain cacheable", async () => {
+  const argv = ["read", PAGE, "--provider", "jina", "--no-fallback", "--no-journal"];
+  const first = await runCli(argv);
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(first.opCalls, ["op:jina:read"]);
+  const hit = await runCli(argv, { home: first.home });
+  assert.equal(hit.code, 0, hit.stderr);
+  assert.deepEqual(hit.opCalls, []);
+  assert.equal(hit.stdout, first.stdout);
 });
 
 test("Jina omits X-Retain-Images on bare read while keeping existing default headers and image retention", async () => {

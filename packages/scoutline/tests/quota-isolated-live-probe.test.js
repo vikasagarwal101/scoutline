@@ -89,7 +89,7 @@ let homes = 0;
 /** One compiled quota run over its own HOME, config, cache and artifacts.
  *  `seed` is `absent`, `stale` or `fresh`. `state` is `state.json` as
  *  inspected before and after the child; `seeded` is the snapshot's time. */
-async function run({ seed, failFirstProbe = false, args = [], env: extraEnv = {} }) {
+async function run({ seed, failFirstProbe = false, args = [], commandArgs = ["quota", "--provider", "brave"], env: extraEnv = {} }) {
   const home = join(SCRATCH, `home-${homes++}`);
   const traffic = join(home, "traffic.log");
   await mkdir(join(home, "config"), { recursive: true });
@@ -129,7 +129,7 @@ async function run({ seed, failFirstProbe = false, args = [], env: extraEnv = {}
   };
   const stateBefore = await inspectState();
   const { stdout, stderr, code = 0 } = await execFileP(process.execPath, [
-    "--import", preload, BIN, "quota", "--provider", "brave", ...args,
+    "--import", preload, BIN, ...commandArgs, ...args,
   ], {
     env: {
       PATH: process.env.PATH, HOME: home, TMPDIR: home,
@@ -147,6 +147,28 @@ async function run({ seed, failFirstProbe = false, args = [], env: extraEnv = {}
   const calls = (await readFile(traffic, "utf8")).split("\n").filter(Boolean);
   return { stdout, calls, seeded, state: { before: stateBefore, after: await inspectState() } };
 }
+
+// Help is documentation: configured quota providers must not be contacted or persist snapshots.
+for (const commandArgs of [
+  ["doctor", "--help"], ["doctor", "-h"],
+  ["quota", "--help"], ["quota", "-h"],
+  ["quota", "--provider", "brave", "--help"],
+  ["doctor", "--help", "--isolated"],
+]) {
+  for (const seed of ["absent", "stale"]) {
+    test(`compiled ${commandArgs.join(" ")} leaves ${seed} quota state untouched`, async () => {
+      const { calls, state } = await run({ seed, commandArgs });
+      assert.deepEqual(calls, ["stdout"], "help should not make provider calls");
+      assert.deepEqual(state.after, state.before, "help should not write the quota state file");
+    });
+  }
+}
+
+test("compiled doctor still refreshes stale quota before displaying its result", async () => {
+  const { calls, state } = await run({ seed: "stale", commandArgs: ["doctor", "--provider", "brave", "--no-tools"] });
+  assert.deepEqual(calls, ["quota:brave", "stdout"], "doctor force-refreshes before output even with diagnostics disabled");
+  assert.notDeepEqual(state.after, state.before, "doctor still refreshes shared quota state");
+});
 
 /** The row came off a live probe: the fake window (limit 15000), labelled
  *  `live` and authoritative. */

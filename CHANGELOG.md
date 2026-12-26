@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **Help does not refresh provider quota (#639):** `doctor` and `quota` help
+  invocations no longer make quota requests or write shared quota state.
+
 - **Jina Reader rejects malformed responses (#641):** empty content or wrong-typed
   reader fields now cause a provider error instead of reporting a successful
   read or caching an invalid result. Valid Markdown and text reads are unchanged.

@@ -203,6 +203,23 @@ describe("decodeReaderFetchResult — total decoder", () => {
     assert.strictEqual(decodeReaderFetchResult(buildValidResult({ content: "" })), null);
   });
 
+  it("rejects whitespace-only content (#648)", () => {
+    for (const blank of ["  ", "\n\t", " \n "]) {
+      assert.strictEqual(
+        decodeReaderFetchResult(buildValidResult({ content: blank })),
+        null,
+        `expected null for content=${JSON.stringify(blank)}`,
+      );
+    }
+  });
+
+  it("preserves leading and trailing whitespace on non-blank content (#648)", () => {
+    const content = "  # Page\n";
+    const out = decodeReaderFetchResult(buildValidResult({ content }));
+    assert.ok(out);
+    assert.strictEqual(out.content, content);
+  });
+
   it("rejects title that is neither string nor null", () => {
     for (const bad of [0, [], {}, true]) {
       assert.strictEqual(

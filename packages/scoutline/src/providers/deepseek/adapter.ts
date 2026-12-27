@@ -85,7 +85,7 @@ function normalizeSearch(response: unknown): SearchSource[] {
 }
 
 function normalizeReader(url: string, response: unknown): ReaderFetchResult {
-  if (!isRecord(response) || typeof response.title !== "string" || typeof response.content !== "string" || !response.content) {
+  if (!isRecord(response) || typeof response.title !== "string" || typeof response.content !== "string" || !response.content.trim()) {
     throw new ApiError("DeepSeek returned a malformed fetch response", 502);
   }
   // Fetch reports no resolved URL. Preserve the requested URL without

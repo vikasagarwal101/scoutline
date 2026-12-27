@@ -42,6 +42,8 @@ async function runCli(
     manifest,
     recordHeaders = false,
     jinaBody,
+    parallelBody,
+    deepseekBody,
     failParallel = false,
     execute = execFileP,
   } = {},
@@ -75,6 +77,8 @@ async function runCli(
         SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
         SCOUTLINE_TEST_TRAFFIC: traffic,
         ...(jinaBody !== undefined ? { SCOUTLINE_TEST_JINA_BODY: JSON.stringify(jinaBody) } : {}),
+        ...(parallelBody !== undefined ? { SCOUTLINE_TEST_PARALLEL_BODY: JSON.stringify(parallelBody) } : {}),
+        ...(deepseekBody !== undefined ? { SCOUTLINE_TEST_DEEPSEEK_BODY: JSON.stringify(deepseekBody) } : {}),
         ...(failParallel ? { SCOUTLINE_TEST_FAIL_PARALLEL: "1", SCOUTLINE_PROVIDER: "parallel" } : {}),
         ...(recordHeaders ? { SCOUTLINE_TEST_HEADERS: headersLog } : {}),
         ...Object.fromEntries(
@@ -393,3 +397,125 @@ test("omitted bare-read cache keys stay distinct from legacy implicit retainImag
   assert.notEqual(buildProviderCacheKey(zaiOmittedId), buildProviderCacheKey(zaiNoImagesId));
   assert.notEqual(zaiOmittedId.legacyCandidates[0].key, zaiExplicitTrueId.legacyCandidates[0].key);
 });
+
+async function rewriteOnlyCachedContent(home, content) {
+  const entries = await readdir(join(home, "cache"), { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile());
+  assert.equal(files.length, 1, "expected exactly one CLI-written cache file");
+  const filePath = join(files[0].parentPath, files[0].name);
+  const parsed = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(typeof parsed.data?.content, "string");
+  parsed.data.content = content;
+  await writeFile(filePath, JSON.stringify(parsed));
+  return files[0].name;
+}
+
+const BLANK_READER_CASES = [
+  {
+    provider: "jina",
+    op: "op:jina:read",
+    keys: [],
+    blankOpts: { jinaBody: { data: { url: PAGE, title: "Page", content: "  \n" } } },
+    validOpts: {},
+    validMarker: "Jina intro.",
+    errorStatus: 500,
+    errorMessage: "Jina AI request failed",
+    // Executor retries 5xx once until #649 changes retryability.
+    blankRequests: 2,
+  },
+  {
+    provider: "parallel",
+    op: "op:parallel:extract",
+    keys: ["parallel"],
+    blankOpts: {
+      parallelBody: { results: [{ url: PAGE, title: "Page", full_content: "  \n" }] },
+    },
+    validOpts: {},
+    validMarker: "Parallel intro.",
+    errorStatus: 422,
+    errorMessage: "Parallel AI request failed",
+    blankRequests: 1,
+  },
+  {
+    provider: "deepseek",
+    op: "op:deepseek:read",
+    keys: ["deepseek"],
+    blankOpts: { deepseekBody: { title: "Page", content: "  \n" } },
+    validOpts: {},
+    validMarker: "DeepSeek intro.",
+    errorStatus: 502,
+    errorMessage: "DeepSeek returned a malformed fetch response",
+    // Executor retries 5xx once until #649 changes retryability.
+    blankRequests: 2,
+  },
+];
+
+for (const spec of BLANK_READER_CASES) {
+  test(`#648 ${spec.provider}: stale blank cache entry re-fetches and fails cleanly when provider stays blank`, async () => {
+    const argv = ["read", PAGE, "--provider", spec.provider, "--no-fallback", "--no-journal"];
+    const seeded = await runCli(argv, { keys: spec.keys, ...spec.validOpts });
+    assert.equal(seeded.code, 0, seeded.stderr);
+    const cacheName = await rewriteOnlyCachedContent(seeded.home, "  \n");
+    const entries = await readdir(join(seeded.home, "cache"), { recursive: true, withFileTypes: true });
+    const staleFile = entries.find((entry) => entry.isFile() && entry.name === cacheName);
+    assert.ok(staleFile, "stale cache file must exist before refetch");
+    const staleFilePath = join(staleFile.parentPath, staleFile.name);
+    const staleBytesBefore = await readFile(staleFilePath);
+
+    const res = await runCli(argv, {
+      home: seeded.home,
+      keys: spec.keys,
+      ...spec.blankOpts,
+    });
+    assert.equal(res.code, 1, res.stdout);
+    assert.equal(
+      res.opCalls.filter((c) => c === spec.op).length,
+      spec.blankRequests,
+      `${spec.provider} must bypass blank cache entry and call provider`,
+    );
+    const err = JSON.parse(res.stderr.split("\n").find((l) => l.startsWith("{")));
+    assert.equal(err.code, "API_ERROR");
+    assert.equal(err.statusCode, spec.errorStatus);
+    assert.equal(err.error, spec.errorMessage);
+    assert.deepEqual(await cachedResponses(seeded.home), [cacheName]);
+    assert.deepEqual(await readFile(staleFilePath), staleBytesBefore, "stale cache entry bytes must stay unchanged");
+  });
+
+  test(`#648 ${spec.provider}: stale blank cache entry refreshes with real content and caches subsequent hit`, async () => {
+    const argv = ["read", PAGE, "--provider", spec.provider, "--no-fallback", "--no-journal"];
+    const seeded = await runCli(argv, { keys: spec.keys, ...spec.validOpts });
+    assert.equal(seeded.code, 0, seeded.stderr);
+    const cacheName = await rewriteOnlyCachedContent(seeded.home, "  \n");
+
+    const refreshed = await runCli(argv, {
+      home: seeded.home,
+      keys: spec.keys,
+      ...spec.validOpts,
+    });
+    assert.equal(refreshed.code, 0, refreshed.stderr);
+    assert.deepEqual(refreshed.opCalls, [spec.op]);
+    assert.match(JSON.parse(refreshed.stdout).content, new RegExp(spec.validMarker));
+    assert.deepEqual(await cachedResponses(seeded.home), [cacheName]);
+
+    const hit = await runCli(argv, {
+      home: seeded.home,
+      keys: spec.keys,
+      ...spec.validOpts,
+    });
+    assert.equal(hit.code, 0, hit.stderr);
+    assert.deepEqual(hit.opCalls, []);
+    assert.equal(hit.stdout, refreshed.stdout);
+  });
+
+  test(`#648 ${spec.provider}: fresh blank response returns typed ApiError and writes no cache entry`, async () => {
+    const argv = ["read", PAGE, "--provider", spec.provider, "--no-fallback", "--no-journal"];
+    const res = await runCli(argv, { keys: spec.keys, ...spec.blankOpts });
+    assert.equal(res.code, 1, res.stdout);
+    assert.equal(res.opCalls.filter((c) => c === spec.op).length, spec.blankRequests);
+    const err = JSON.parse(res.stderr.split("\n").find((l) => l.startsWith("{")));
+    assert.equal(err.code, "API_ERROR");
+    assert.equal(err.statusCode, spec.errorStatus);
+    assert.equal(err.error, spec.errorMessage);
+    assert.deepEqual(await cachedResponses(res.home), []);
+  });
+}

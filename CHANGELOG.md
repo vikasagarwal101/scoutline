@@ -4,6 +4,19 @@
 
 ### Fixed
 
+- **You, Exa, Spider, Firecrawl, Linkup, and Tavily readers reject blank content and stop retrying malformed responses (#652):**
+  Reader normalizers now reject whitespace-only content (including post-strip
+  output on Exa `--no-images`/`--format text` and Tavily `--no-images`) with a
+  sanitized `API_ERROR` and `retryable: false` before caching while preserving
+  leading and trailing whitespace on non-blank content. Malformed reader
+  envelopes, wrong-typed fields, and reader non-JSON HTTP 200 responses mark
+  `retryable: false` (forwarded through `normalizeExaError`,
+  `normalizeSpiderError`, `normalizeFirecrawlError`, and `normalizeTavilyError`
+  only when `retryableExplicit` is set, and opt-in on Firecrawl's reader call so
+  the diagnostics probe keeps its retry). Search, Firecrawl `{ success: false }`,
+  Exa per-URL status tags, You `markdown: null`, Tavily `failed_results`, real
+  HTTP 429/503 retries, and Spider's aborted-body `TimeoutError` are unchanged.
+
 - **Malformed Jina and DeepSeek reader responses are not retried (#649):**
   `ScoutlineError` now records whether `retryable` was passed explicitly,
   `ZaiError` and `ApiError` accept and forward explicit `retryable`, and

@@ -355,7 +355,8 @@ function normalizeExaError(error: unknown): Error {
   }
   if (error instanceof ApiError) {
     const statusCode = inferStatusCode("", error.statusCode);
-    return new ApiError(exaApiErrorMessage(statusCode), statusCode);
+    const apiOptions = error.retryableExplicit ? { retryable: error.retryable } : undefined;
+    return new ApiError(exaApiErrorMessage(statusCode), statusCode, apiOptions);
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
@@ -570,7 +571,7 @@ const CONTENTS_ERROR_STATUS: Record<string, number> = {
  */
 function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): ReaderFetchResult {
   if (!isPlainObject(raw)) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
 
   // Step 1: find the status entry matching the requested URL. Never
@@ -579,7 +580,7 @@ function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): 
   // even if its id doesn't exactly match (Exa may normalize URLs).
   const statuses = raw.statuses;
   if (!Array.isArray(statuses)) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
   let statusEntry = statuses.find(
     (s): s is Record<string, unknown> =>
@@ -592,7 +593,7 @@ function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): 
     statusEntry = statuses[0] as Record<string, unknown>;
   }
   if (!statusEntry) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
 
   const statusValue = statusEntry.status;
@@ -610,7 +611,7 @@ function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): 
   // Step 3: success path — find the matching result in results[].
   const results = raw.results;
   if (!Array.isArray(results)) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
   // For a single-URL fetch, the result entry's id or url should match.
   const result = results.find(
@@ -622,18 +623,20 @@ function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): 
   // Fall back to the first result if no URL match (single-URL fetch).
   const entry = result ?? (results.length > 0 && isPlainObject(results[0]) ? results[0] : null);
   if (!entry) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
 
   // Step 4: field mapping.
   const content = entry.text;
-  if (typeof content !== "string" || content.length === 0) {
-    throw new ApiError("Exa contents returned a malformed response", 500);
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
   }
   // CC-3 (#67): honor --no-images locally (no Exa content-image toggle).
   const content0 = request.retainImages === false ? stripImageMarkdown(content) : content;
-  if (content0.length === 0) {
-    throw new ApiError("Exa contents returned no content after image stripping", 422);
+  if (content0.trim().length === 0) {
+    throw new ApiError("Exa contents returned no content after image stripping", 422, {
+      retryable: false,
+    });
   }
   const finalUrl = typeof entry.url === "string" && entry.url.length > 0 ? entry.url : request.url;
   const rawTitle = typeof entry.title === "string" ? entry.title.trim() : "";
@@ -641,12 +644,16 @@ function normalizeExaContentsResult(raw: unknown, request: ReaderFetchRequest): 
 
   const requestedFormat = request.format ?? "markdown";
   if (requestedFormat === "text") {
+    const textContent = stripMarkdown(content0);
+    if (textContent.trim().length === 0) {
+      throw new ApiError("Exa contents returned a malformed response", 500, { retryable: false });
+    }
     return {
       schemaVersion: 1,
       url: request.url,
       finalUrl,
       title,
-      content: stripMarkdown(content0),
+      content: textContent,
       contentFormat: "text",
     };
   }

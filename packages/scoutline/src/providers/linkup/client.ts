@@ -194,7 +194,8 @@ async function postLinkupJson(
     try {
       parsed = await res.json();
     } catch {
-      throw new ApiError(`Linkup ${endpointLabel} returned a malformed response`, 500);
+      const options = endpointLabel === "fetch" ? { retryable: false } : undefined;
+      throw new ApiError(`Linkup ${endpointLabel} returned a malformed response`, 500, options);
     }
     return parsed;
   } catch (err) {

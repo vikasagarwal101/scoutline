@@ -195,7 +195,8 @@ async function postExaJson(
     try {
       parsed = await res.json();
     } catch {
-      throw new ApiError(`Exa ${endpointLabel} returned a malformed response`, 500);
+      const options = endpointLabel === "contents" ? { retryable: false } : undefined;
+      throw new ApiError(`Exa ${endpointLabel} returned a malformed response`, 500, options);
     }
     return parsed;
   } catch (err) {

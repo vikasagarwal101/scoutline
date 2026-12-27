@@ -235,7 +235,8 @@ async function postYouJson(
     try {
       parsed = await res.json();
     } catch {
-      throw new ApiError(`You.com ${endpointLabel} returned a malformed response`, 500);
+      const options = endpointLabel === "contents" ? { retryable: false } : undefined;
+      throw new ApiError(`You.com ${endpointLabel} returned a malformed response`, 500, options);
     }
     clearT(timeoutId);
     return parsed;

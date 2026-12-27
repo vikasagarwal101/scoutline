@@ -167,7 +167,8 @@ async function postSpiderJson(
       // the injected timeout firing, not a malformed payload. Rethrow
       // so normalizeTransportError maps it to TimeoutError.
       if (controller.signal.aborted) throw err;
-      throw new ApiError(`Spider ${endpointLabel} returned a malformed response`, 500);
+      const options = endpointLabel === "scrape" ? { retryable: false } : undefined;
+      throw new ApiError(`Spider ${endpointLabel} returned a malformed response`, 500, options);
     }
   } catch (err) {
     throw normalizeTransportError(err, timeoutMs);

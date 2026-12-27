@@ -311,7 +311,8 @@ async function postTavilyJson(
     try {
       parsed = await res.json();
     } catch {
-      throw new ApiError(`Tavily ${endpointLabel} returned a malformed response`, 500);
+      const options = endpointLabel === "extract" ? { retryable: false } : undefined;
+      throw new ApiError(`Tavily ${endpointLabel} returned a malformed response`, 500, options);
     }
     return parsed;
   } catch (err) {

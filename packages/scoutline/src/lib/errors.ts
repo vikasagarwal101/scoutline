@@ -67,6 +67,7 @@ export class ScoutlineError extends Error {
   readonly statusCode?: number;
   readonly help?: string;
   readonly retryable: boolean;
+  readonly retryableExplicit: boolean;
   readonly exitCode: number;
   readonly retryAfterMs?: number;
 
@@ -81,6 +82,7 @@ export class ScoutlineError extends Error {
     this.statusCode = options.statusCode;
     this.help = options.help;
     this.retryable = options.retryable ?? false;
+    this.retryableExplicit = options.retryable !== undefined;
     this.exitCode = options.exitCode ?? 1;
     this.retryAfterMs = options.retryAfterMs;
   }
@@ -109,11 +111,12 @@ export class ZaiError extends ScoutlineError {
     code: string,
     statusCode?: number,
     help?: string,
-    options: Pick<ScoutlineErrorOptions, "retryAfterMs"> = {},
+    options: Pick<ScoutlineErrorOptions, "retryAfterMs" | "retryable"> = {},
   ) {
     super(message, code as ScoutlineErrorCode, {
       statusCode,
       help,
+      retryable: options.retryable,
       retryAfterMs: options.retryAfterMs,
     });
     this.name = "ZaiError";
@@ -310,7 +313,7 @@ export class ApiError extends ZaiError {
   constructor(
     message: string,
     statusCode: number,
-    options: Pick<ScoutlineErrorOptions, "retryAfterMs"> = {},
+    options: Pick<ScoutlineErrorOptions, "retryAfterMs" | "retryable"> = {},
   ) {
     super(message, "API_ERROR", statusCode, undefined, options);
   }

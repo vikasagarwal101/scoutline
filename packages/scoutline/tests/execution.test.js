@@ -17,6 +17,7 @@ import {
   ValidationError,
   AuthError,
   ApiError,
+  ZaiError,
   QuotaError,
   TimeoutError,
   NetworkError,
@@ -571,6 +572,50 @@ describe("executeSearch — retry policy", () => {
     );
     assert.strictEqual(cap.invokeCount, 1);
     assert.strictEqual(sleep.calls.length, 0);
+  });
+
+  it("unmarked 503 ApiError and ZaiError still retry twice (#649 control)", async () => {
+    for (const makeErr of [
+      () => new ApiError("x", 503),
+      () => new ZaiError("x", "API_ERROR", 503),
+    ]) {
+      const sleep = makeSleep();
+      const random = makeRandom();
+      const cap = makeCapability({
+        invokeImpl: () => {
+          throw makeErr();
+        },
+      });
+      await assert.rejects(
+        executeSearch(cap, { query: "q" }, { noCache: true }, baseDeps(makeCache(), sleep, random)),
+      );
+      assert.strictEqual(cap.invokeCount, 2);
+      assert.strictEqual(sleep.calls.length, 1);
+    }
+  });
+
+  it("explicit retryable overrides code-based default in both directions (#649)", async () => {
+    const cases = [
+      { makeErr: () => new ApiError("x", 500, { retryable: false }), expectedCalls: 1, expectedSleeps: 0 },
+      { makeErr: () => new ApiError("x", 502, { retryable: false }), expectedCalls: 1, expectedSleeps: 0 },
+      { makeErr: () => new ZaiError("x", "API_ERROR", 503, undefined, { retryable: false }), expectedCalls: 1, expectedSleeps: 0 },
+      { makeErr: () => new ApiError("x", 400, { retryable: true }), expectedCalls: 2, expectedSleeps: 1 },
+      { makeErr: () => new ZaiError("x", "API_ERROR", 400, undefined, { retryable: true }), expectedCalls: 2, expectedSleeps: 1 },
+    ];
+    for (const { makeErr, expectedCalls, expectedSleeps } of cases) {
+      const sleep = makeSleep();
+      const random = makeRandom();
+      const cap = makeCapability({
+        invokeImpl: () => {
+          throw makeErr();
+        },
+      });
+      await assert.rejects(
+        executeSearch(cap, { query: "q" }, { noCache: true }, baseDeps(makeCache(), sleep, random)),
+      );
+      assert.strictEqual(cap.invokeCount, expectedCalls);
+      assert.strictEqual(sleep.calls.length, expectedSleeps);
+    }
   });
 
   it("executeProviderOperation honours a custom retry policy", async () => {

@@ -86,7 +86,7 @@ function normalizeSearch(response: unknown): SearchSource[] {
 
 function normalizeReader(url: string, response: unknown): ReaderFetchResult {
   if (!isRecord(response) || typeof response.title !== "string" || typeof response.content !== "string" || !response.content.trim()) {
-    throw new ApiError("DeepSeek returned a malformed fetch response", 502);
+    throw new ApiError("DeepSeek returned a malformed fetch response", 502, { retryable: false });
   }
   // Fetch reports no resolved URL. Preserve the requested URL without
   // claiming observation of a provider-side redirect destination.

@@ -57,6 +57,9 @@ const ROUTES = {
   "api.deepseek.com/v1/tools/fetch": [
     "op:deepseek:read",
     () => {
+      if (process.env.SCOUTLINE_TEST_DEEPSEEK_RAW !== undefined) {
+        return new Response(process.env.SCOUTLINE_TEST_DEEPSEEK_RAW, { status: 200 });
+      }
       if (process.env.SCOUTLINE_TEST_DEEPSEEK_BODY !== undefined) {
         return json(JSON.parse(process.env.SCOUTLINE_TEST_DEEPSEEK_BODY));
       }
@@ -103,6 +106,12 @@ const ROUTES = {
             .filter(([k]) => RECORDED_OPTION_HEADERS.has(k)),
         );
         appendFileSync(process.env.SCOUTLINE_TEST_HEADERS, `${JSON.stringify(headers)}\n`);
+      }
+      if (process.env.SCOUTLINE_TEST_JINA_STATUS !== undefined) {
+        return new Response("synthetic jina error", { status: Number(process.env.SCOUTLINE_TEST_JINA_STATUS) });
+      }
+      if (process.env.SCOUTLINE_TEST_JINA_RAW !== undefined) {
+        return new Response(process.env.SCOUTLINE_TEST_JINA_RAW, { status: 200 });
       }
       if (process.env.SCOUTLINE_TEST_JINA_BODY !== undefined) {
         return json(JSON.parse(process.env.SCOUTLINE_TEST_JINA_BODY));

@@ -42,8 +42,11 @@ async function runCli(
     manifest,
     recordHeaders = false,
     jinaBody,
+    jinaRaw,
+    jinaStatus,
     parallelBody,
     deepseekBody,
+    deepseekRaw,
     failParallel = false,
     execute = execFileP,
   } = {},
@@ -77,8 +80,11 @@ async function runCli(
         SCOUTLINE_ARTIFACTS_DIR: join(home, "artifacts"),
         SCOUTLINE_TEST_TRAFFIC: traffic,
         ...(jinaBody !== undefined ? { SCOUTLINE_TEST_JINA_BODY: JSON.stringify(jinaBody) } : {}),
+        ...(jinaRaw !== undefined ? { SCOUTLINE_TEST_JINA_RAW: jinaRaw } : {}),
+        ...(jinaStatus !== undefined ? { SCOUTLINE_TEST_JINA_STATUS: String(jinaStatus) } : {}),
         ...(parallelBody !== undefined ? { SCOUTLINE_TEST_PARALLEL_BODY: JSON.stringify(parallelBody) } : {}),
         ...(deepseekBody !== undefined ? { SCOUTLINE_TEST_DEEPSEEK_BODY: JSON.stringify(deepseekBody) } : {}),
+        ...(deepseekRaw !== undefined ? { SCOUTLINE_TEST_DEEPSEEK_RAW: deepseekRaw } : {}),
         ...(failParallel ? { SCOUTLINE_TEST_FAIL_PARALLEL: "1", SCOUTLINE_PROVIDER: "parallel" } : {}),
         ...(recordHeaders ? { SCOUTLINE_TEST_HEADERS: headersLog } : {}),
         ...Object.fromEntries(
@@ -420,8 +426,7 @@ const BLANK_READER_CASES = [
     validMarker: "Jina intro.",
     errorStatus: 500,
     errorMessage: "Jina AI request failed",
-    // Executor retries 5xx once until #649 changes retryability.
-    blankRequests: 2,
+    blankRequests: 1,
   },
   {
     provider: "parallel",
@@ -445,8 +450,7 @@ const BLANK_READER_CASES = [
     validMarker: "DeepSeek intro.",
     errorStatus: 502,
     errorMessage: "DeepSeek returned a malformed fetch response",
-    // Executor retries 5xx once until #649 changes retryability.
-    blankRequests: 2,
+    blankRequests: 1,
   },
 ];
 
@@ -513,3 +517,103 @@ for (const spec of BLANK_READER_CASES) {
     assert.deepEqual(await cachedResponses(res.home), []);
   });
 }
+
+const MALFORMED_READER_CASES = [
+  {
+    label: "jina non-string content",
+    provider: "jina",
+    op: "op:jina:read",
+    keys: [],
+    opts: { jinaBody: { data: { content: 42 } } },
+    statusCode: 500,
+    errorMessage: "Jina AI request failed",
+  },
+  {
+    label: "jina data {}",
+    provider: "jina",
+    op: "op:jina:read",
+    keys: [],
+    opts: { jinaBody: { data: {} } },
+    statusCode: 500,
+    errorMessage: "Jina AI request failed",
+  },
+  {
+    label: "jina data []",
+    provider: "jina",
+    op: "op:jina:read",
+    keys: [],
+    opts: { jinaBody: { data: [] } },
+    statusCode: 500,
+    errorMessage: "Jina AI request failed",
+  },
+  {
+    label: "jina not JSON",
+    provider: "jina",
+    op: "op:jina:read",
+    keys: [],
+    opts: { jinaRaw: "not JSON" },
+    statusCode: 500,
+    errorMessage: "Jina AI request failed",
+  },
+  {
+    label: "deepseek non-string content",
+    provider: "deepseek",
+    op: "op:deepseek:read",
+    keys: ["deepseek"],
+    opts: { deepseekBody: { title: "Page", content: 42 } },
+    statusCode: 502,
+    errorMessage: "DeepSeek returned a malformed fetch response",
+  },
+  {
+    label: "deepseek not JSON",
+    provider: "deepseek",
+    op: "op:deepseek:read",
+    keys: ["deepseek"],
+    opts: { deepseekRaw: "not JSON" },
+    statusCode: 502,
+    errorMessage: "DeepSeek returned malformed JSON",
+  },
+];
+
+for (const spec of MALFORMED_READER_CASES) {
+  test(`#649 ${spec.label}: makes one request and preserves sanitized API_ERROR envelope`, async () => {
+    const res = await runCli(
+      ["read", PAGE, "--provider", spec.provider, "--no-fallback", "--no-journal", "--no-cache"],
+      { keys: spec.keys, ...spec.opts },
+    );
+    assert.equal(res.code, 1, res.stdout);
+    assert.deepEqual(res.opCalls, [spec.op]);
+    const err = JSON.parse(res.stderr.split("\n").find((l) => l.startsWith("{")));
+    assert.equal(err.code, "API_ERROR");
+    assert.equal(err.statusCode, spec.statusCode);
+    assert.equal(err.error, spec.errorMessage);
+    assert.deepEqual(await cachedResponses(res.home), []);
+  });
+}
+
+test("#649 control: Jina HTTP 503 still retries once (two requests)", async () => {
+  const res = await runCli(
+    ["read", PAGE, "--provider", "jina", "--no-fallback", "--no-journal", "--no-cache"],
+    { jinaStatus: 503 },
+  );
+  assert.equal(res.code, 1, res.stdout);
+  assert.deepEqual(res.opCalls, ["op:jina:read", "op:jina:read"]);
+  const err = JSON.parse(res.stderr.split("\n").find((l) => l.startsWith("{")));
+  assert.equal(err.code, "API_ERROR");
+  assert.equal(err.statusCode, 503);
+  assert.equal(err.error, "Jina AI request failed");
+});
+
+test("#649 fallback: failing Parallel primary retries twice, malformed keyless Jina runs once", async () => {
+  const res = await runCli(
+    ["read", PAGE, "--provider", "parallel", "--no-journal", "--no-cache"],
+    { keys: ["parallel"], failParallel: true, jinaBody: { data: { content: 42 } } },
+  );
+  assert.equal(res.code, 1, res.stdout);
+  assert.equal(res.opCalls.filter((c) => c === "op:parallel:extract").length, 2);
+  assert.equal(res.opCalls.filter((c) => c === "op:jina:read").length, 1);
+  const err = JSON.parse(res.stderr.split("\n").find((l) => l.startsWith("{")));
+  assert.equal(err.code, "API_ERROR");
+  assert.equal(err.statusCode, 503);
+  assert.equal(err.error, "Parallel AI request failed");
+});

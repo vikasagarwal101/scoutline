@@ -10,7 +10,12 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
-import { executeSearch, executeProviderOperation } from "../dist/lib/execution.js";
+import {
+  executeSearch,
+  executeReaderOperation,
+  executeProviderOperation,
+} from "../dist/lib/execution.js";
+import { createDeepSeekDescriptor } from "../dist/providers/deepseek/adapter.js";
 import { buildProviderCacheKey } from "../dist/lib/cache.js";
 import { createInMemoryConsumptionSink } from "../dist/lib/consumption.js";
 import {
@@ -615,6 +620,44 @@ describe("executeSearch — retry policy", () => {
       );
       assert.strictEqual(cap.invokeCount, expectedCalls);
       assert.strictEqual(sleep.calls.length, expectedSleeps);
+    }
+  });
+
+  it("DeepSeek malformed JSON retries search twice and fetch once (#649)", async () => {
+    const cases = [
+      { endpoint: "search", expectedCalls: 2, expectedSleeps: 1 },
+      { endpoint: "fetch", expectedCalls: 1, expectedSleeps: 0 },
+    ];
+    for (const { endpoint, expectedCalls, expectedSleeps } of cases) {
+      let calls = 0;
+      const sleep = makeSleep();
+      const random = makeRandom();
+      const adapter = createDeepSeekDescriptor({
+        transport: {
+          fetch: async () => {
+            calls += 1;
+            return new Response("not JSON", { status: 200 });
+          },
+        },
+      }).create({ env: { DEEPSEEK_API_KEY: "k" } });
+      const run = () =>
+        endpoint === "search"
+          ? executeSearch(adapter.search, { query: "q" }, { noCache: true }, baseDeps(makeCache(), sleep, random))
+          : executeReaderOperation(
+              adapter.reader.fetch,
+              { url: "https://example.test/page" },
+              { noCache: true },
+              baseDeps(makeCache(), sleep, random),
+            );
+      await assert.rejects(
+        run,
+        (err) =>
+          err instanceof ApiError &&
+          err.statusCode === 502 &&
+          err.message === "DeepSeek returned malformed JSON",
+      );
+      assert.strictEqual(calls, expectedCalls, `${endpoint} request count`);
+      assert.strictEqual(sleep.calls.length, expectedSleeps, `${endpoint} sleep count`);
     }
   });
 

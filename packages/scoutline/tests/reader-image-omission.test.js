@@ -19,6 +19,11 @@ import { buildProviderCacheKey } from "../dist/lib/cache.js";
 import { createJinaDescriptor } from "../dist/providers/jina/adapter.js";
 import { createZaiDescriptor } from "../dist/providers/zai/adapter.js";
 import { createFirecrawlDescriptor } from "../dist/providers/firecrawl/adapter.js";
+import { createYouDescriptor } from "../dist/providers/you/adapter.js";
+import { createExaDescriptor } from "../dist/providers/exa/adapter.js";
+import { createSpiderDescriptor } from "../dist/providers/spider/adapter.js";
+import { createLinkupDescriptor } from "../dist/providers/linkup/adapter.js";
+import { createTavilyDescriptor } from "../dist/providers/tavily/adapter.js";
 import { fetchSpiderScrape } from "../dist/providers/spider/client.js";
 import { executeProviderOperation } from "../dist/lib/execution.js";
 import { TimeoutError } from "../dist/lib/errors.js";
@@ -1088,3 +1093,41 @@ test("#652 fallback: malformed Tavily primary runs once then falls through to ke
   assert.deepEqual(res.opCalls, ["op:tavily:extract", "op:jina:read"]);
   assert.match(JSON.parse(res.stdout).content, /Jina intro\./);
 });
+
+for (const [provider, createDescriptor, envKey] of [
+  ["you", createYouDescriptor, "YOU_API_KEY"],
+  ["exa", createExaDescriptor, "EXA_API_KEY"],
+  ["spider", createSpiderDescriptor, "SPIDER_API_KEY"],
+  ["firecrawl", createFirecrawlDescriptor, "FIRECRAWL_API_KEY"],
+  ["linkup", createLinkupDescriptor, "LINKUP_API_KEY"],
+  ["tavily", createTavilyDescriptor, "TAVILY_API_KEY"],
+]) {
+  test(`#652 review ${provider}: interrupted body read (non-SyntaxError) keeps retry (2 attempts)`, async () => {
+    let attempts = 0;
+    const adapter = createDescriptor({
+      transport: {
+        fetch: async () => {
+          attempts += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => {
+              throw new TypeError("terminated");
+            },
+            text: async () => "",
+          };
+        },
+      },
+    }).create({ env: { [envKey]: `synthetic-${provider}` } });
+    await assert.rejects(
+      () =>
+        executeProviderOperation("reader-fetch", () => adapter.reader.fetch.invoke({ url: PAGE }), {
+          sleep: async () => {},
+          random: () => 0,
+        }),
+      (err) => err.code === "API_ERROR" && err.statusCode === 500,
+    );
+    assert.equal(attempts, 2);
+  });
+}

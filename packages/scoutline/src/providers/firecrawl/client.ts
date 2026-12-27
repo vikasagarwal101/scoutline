@@ -214,9 +214,13 @@ async function postFirecrawlJson(
     let parsed: unknown;
     try {
       parsed = await res.json();
-    } catch {
+    } catch (err) {
+      // Only confirmed JSON parse failures are non-retryable on the reader path;
+      // interrupted body reads keep their retry and sanitized error.
       const options =
-        endpointLabel === "scrape" && nonRetryableMalformed ? { retryable: false } : undefined;
+        endpointLabel === "scrape" && nonRetryableMalformed && err instanceof SyntaxError
+          ? { retryable: false }
+          : undefined;
       throw new ApiError(`Firecrawl ${endpointLabel} returned a malformed response`, 500, options);
     }
     // Dual-check: 200 with { success: false } is a business error (F-4).

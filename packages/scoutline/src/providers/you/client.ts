@@ -234,8 +234,13 @@ async function postYouJson(
     let parsed: unknown;
     try {
       parsed = await res.json();
-    } catch {
-      const options = endpointLabel === "contents" ? { retryable: false } : undefined;
+    } catch (err) {
+      // Only confirmed JSON parse failures are non-retryable on the reader path;
+      // interrupted body reads keep their retry and sanitized error.
+      const options =
+        endpointLabel === "contents" && err instanceof SyntaxError
+          ? { retryable: false }
+          : undefined;
       throw new ApiError(`You.com ${endpointLabel} returned a malformed response`, 500, options);
     }
     clearT(timeoutId);

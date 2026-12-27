@@ -924,6 +924,59 @@ describe("05 Z.AI real credential alias matrix (ZAI_API_KEY alias-only and Z_AI_
     assert.strictEqual(idA.legacyCandidates[0].key, idB.legacyCandidates[0].key);
     assert.strictEqual(idA.credentialFingerprint, idB.credentialFingerprint);
   });
+
+  it("legacy cache entry with whitespace-only content misses, invokes provider, and fails with 502 (#648)", async () => {
+    const raw = validRawResponse({ content: "  \n" });
+    const requestUrl = "https://example.com/legacy-blank";
+    const factory = makeClientFactory({
+      discoveredTools: DISCOVERED_READER_TOOLS,
+      resultsByName: { [INTERNAL_WEB_READER]: raw },
+    });
+    const adapter = createZaiDescriptor({ clientFactory: factory }).create({
+      env: { Z_AI_API_KEY: PRIMARY_KEY },
+    });
+    const legacyKey = buildLegacyReaderCacheKey(
+      PRIMARY_KEY,
+      READER_TOOL_PUBLIC_NAME,
+      legacyArgsFor(requestUrl),
+    );
+    const cache = makeRecordingCache({ [legacyKey]: raw });
+
+    await assert.rejects(
+      () => executeReaderOperation(adapter.reader.fetch, { url: requestUrl }, {}, makeDeps(cache)),
+      (err) =>
+        err instanceof ApiError &&
+        err.statusCode === 502 &&
+        err.message === "Z.AI reader returned a malformed response",
+    );
+    assert.ok(cache.gets.includes(legacyKey), "legacy candidate key must be read");
+    assert.strictEqual(factory.created.length, 2, "legacy miss must invoke provider (502 retries once)");
+    assert.strictEqual(cache.sets.length, 0, "blank response must not write a cache entry");
+    assert.strictEqual(cache.store.get(legacyKey), raw, "legacy entry preserved verbatim");
+  });
+
+  it("fresh fetch with whitespace-only content fails with 502 and writes no cache entry (#648)", async () => {
+    const raw = validRawResponse({ content: "  \n" });
+    const requestUrl = "https://example.com/fresh-blank";
+    const factory = makeClientFactory({
+      discoveredTools: DISCOVERED_READER_TOOLS,
+      resultsByName: { [INTERNAL_WEB_READER]: raw },
+    });
+    const adapter = createZaiDescriptor({ clientFactory: factory }).create({
+      env: { Z_AI_API_KEY: PRIMARY_KEY },
+    });
+    const cache = makeRecordingCache();
+
+    await assert.rejects(
+      () => executeReaderOperation(adapter.reader.fetch, { url: requestUrl }, {}, makeDeps(cache)),
+      (err) =>
+        err instanceof ApiError &&
+        err.statusCode === 502 &&
+        err.message === "Z.AI reader returned a malformed response",
+    );
+    assert.strictEqual(factory.created.length, 2, "fresh blank response must invoke provider (502 retries once)");
+    assert.strictEqual(cache.sets.length, 0, "blank response must not write a cache entry");
+  });
 });
 
 // ===========================================================================

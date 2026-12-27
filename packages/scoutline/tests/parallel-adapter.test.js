@@ -518,6 +518,37 @@ describe("Parallel AI Descriptor & Adapter", () => {
     }
   });
 
+  it("reader rejects images-only content when retainImages:false leaves whitespace (#648)", async () => {
+    const adapter = new ParallelAdapter(
+      { env: { PARALLEL_API_KEY: TEST_KEY } },
+      {
+        transport: {
+          fetch: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                results: [
+                  {
+                    url: "https://example.com",
+                    title: "Images only",
+                    full_content: "![a](https://img.example/a.png)\n\n![b](https://img.example/b.png)\n",
+                  },
+                ],
+              }),
+          }),
+        },
+      },
+    );
+    await assert.rejects(
+      () => adapter.reader.fetch.invoke({ url: "https://example.com", retainImages: false }),
+      (err) =>
+        err instanceof ApiError &&
+        err.statusCode === 422 &&
+        err.message === "Parallel AI request failed",
+    );
+  });
+
   it("invokes research via the Task/Deep Research API (create→poll→retrieve) (8P.1)", async () => {
     const stateFile = createInMemoryAsyncJobStateFile();
     const { fetch: taskFetch, calls } = makeTaskFetch({

@@ -198,9 +198,9 @@ function parseZaiReader(
     throw new ApiError("Z.AI reader returned a malformed response", 502);
   }
 
-  // Content: must be a non-empty string.
+  // Content: must be a non-blank string (rejects empty and whitespace-only).
   const content = raw.content;
-  if (typeof content !== "string" || content.length === 0) {
+  if (typeof content !== "string" || content.trim().length === 0) {
     throw new ApiError("Z.AI reader returned a malformed response", 502);
   }
 

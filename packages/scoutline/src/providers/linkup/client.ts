@@ -193,8 +193,14 @@ async function postLinkupJson(
     let parsed: unknown;
     try {
       parsed = await res.json();
-    } catch {
-      throw new ApiError(`Linkup ${endpointLabel} returned a malformed response`, 500);
+    } catch (err) {
+      // Only confirmed JSON parse failures are non-retryable on the reader path;
+      // interrupted body reads keep their retry and sanitized error.
+      const options =
+        endpointLabel === "fetch" && err instanceof SyntaxError
+          ? { retryable: false }
+          : undefined;
+      throw new ApiError(`Linkup ${endpointLabel} returned a malformed response`, 500, options);
     }
     return parsed;
   } catch (err) {

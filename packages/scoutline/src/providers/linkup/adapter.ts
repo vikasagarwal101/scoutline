@@ -391,11 +391,11 @@ function assertHttpUrl(url: unknown): asserts url is string {
  */
 function normalizeLinkupFetchResult(url: string, raw: unknown): ReaderFetchResult {
   if (!isPlainObject(raw)) {
-    throw new ApiError("Linkup fetch returned a malformed response", 500);
+    throw new ApiError("Linkup fetch returned a malformed response", 500, { retryable: false });
   }
   const markdown = raw.markdown;
-  if (typeof markdown !== "string" || markdown.length === 0) {
-    throw new ApiError("Linkup fetch returned a malformed response", 500);
+  if (typeof markdown !== "string" || markdown.trim().length === 0) {
+    throw new ApiError("Linkup fetch returned a malformed response", 500, { retryable: false });
   }
   const finalUrl = typeof raw.url === "string" && raw.url.length > 0 ? raw.url : url;
   return {

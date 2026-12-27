@@ -232,15 +232,15 @@ function normalizeSpiderScrapeResult(
       ? raw.content
       : undefined;
   if (results === undefined || results.length === 0) {
-    throw new ApiError("Spider scrape returned a malformed response", 500);
+    throw new ApiError("Spider scrape returned a malformed response", 500, { retryable: false });
   }
   const page = results[0];
   if (!isPlainObject(page)) {
-    throw new ApiError("Spider scrape returned a malformed response", 500);
+    throw new ApiError("Spider scrape returned a malformed response", 500, { retryable: false });
   }
   const content = typeof page.content === "string" ? page.content : undefined;
-  if (content === undefined || content.length === 0) {
-    throw new ApiError("Spider scrape returned no content", 500);
+  if (content === undefined || content.trim().length === 0) {
+    throw new ApiError("Spider scrape returned no content", 500, { retryable: false });
   }
   const finalUrl = typeof page.url === "string" && page.url.length > 0 ? page.url : request.url;
   const metadata = isPlainObject(page.metadata) ? page.metadata : undefined;
@@ -412,7 +412,8 @@ function normalizeSpiderError(error: unknown): Error {
   }
   if (error instanceof ApiError) {
     const statusCode = inferStatusCode(error.statusCode);
-    return new ApiError(spiderApiErrorMessage(statusCode), statusCode);
+    const apiOptions = error.retryableExplicit ? { retryable: error.retryable } : undefined;
+    return new ApiError(spiderApiErrorMessage(statusCode), statusCode, apiOptions);
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();

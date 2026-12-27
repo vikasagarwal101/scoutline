@@ -266,7 +266,7 @@ function normalizeTavilyExtractResult(
   request: ReaderFetchRequest,
 ): ReaderFetchResult {
   if (!isPlainObject(raw)) {
-    throw new ApiError("Tavily extract returned a malformed response", 500);
+    throw new ApiError("Tavily extract returned a malformed response", 500, { retryable: false });
   }
 
   // Check failed_results for the requested URL.
@@ -281,20 +281,22 @@ function normalizeTavilyExtractResult(
 
   const results = raw.results;
   if (!Array.isArray(results) || results.length === 0) {
-    throw new ApiError("Tavily extract returned a malformed response", 500);
+    throw new ApiError("Tavily extract returned a malformed response", 500, { retryable: false });
   }
   const first = results[0];
   if (!isPlainObject(first)) {
-    throw new ApiError("Tavily extract returned a malformed response", 500);
+    throw new ApiError("Tavily extract returned a malformed response", 500, { retryable: false });
   }
   const content = first.raw_content;
-  if (typeof content !== "string" || content.length === 0) {
-    throw new ApiError("Tavily extract returned a malformed response", 500);
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new ApiError("Tavily extract returned a malformed response", 500, { retryable: false });
   }
   // CC-1 (#66): honor --no-images locally (no Tavily content-image toggle).
   const content0 = request.retainImages === false ? stripImageMarkdown(content) : content;
-  if (content0.length === 0) {
-    throw new ApiError("Tavily extract returned no content after image stripping", 422);
+  if (content0.trim().length === 0) {
+    throw new ApiError("Tavily extract returned no content after image stripping", 422, {
+      retryable: false,
+    });
   }
   const finalUrl = typeof first.url === "string" && first.url.length > 0 ? first.url : request.url;
   const contentFormat: "markdown" | "text" = request.format ?? "markdown";
@@ -388,7 +390,8 @@ function normalizeTavilyError(error: unknown): Error {
   }
   if (error instanceof ApiError) {
     const statusCode = inferStatusCode("", error.statusCode);
-    return new ApiError(tavilyApiErrorMessage(statusCode), statusCode);
+    const apiOptions = error.retryableExplicit ? { retryable: error.retryable } : undefined;
+    return new ApiError(tavilyApiErrorMessage(statusCode), statusCode, apiOptions);
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();

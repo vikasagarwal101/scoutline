@@ -32,6 +32,33 @@ export const TEST_PAGE_URL = "https://example.com/page";
 
 const json = (body, headers) => new Response(JSON.stringify(body), { headers });
 
+const overrideResponse = (prefix) => {
+  const status = process.env[`SCOUTLINE_TEST_${prefix}_STATUS`];
+  if (status !== undefined) {
+    return new Response(`synthetic ${prefix.toLowerCase()} error`, { status: Number(status) });
+  }
+  const raw = process.env[`SCOUTLINE_TEST_${prefix}_RAW`];
+  if (raw !== undefined) {
+    return new Response(raw, { status: 200 });
+  }
+  const body = process.env[`SCOUTLINE_TEST_${prefix}_BODY`];
+  if (body !== undefined) {
+    return json(JSON.parse(body));
+  }
+  return undefined;
+};
+
+const searchRoute = (provider, defaultBody) => [
+  `op:${provider}:search`,
+  () => {
+    const raw = process.env.SCOUTLINE_TEST_SEARCH_RAW;
+    if (raw !== undefined) {
+      return new Response(raw, { status: 200 });
+    }
+    return json(defaultBody);
+  },
+];
+
 const ROUTES = {
   "api.parallel.ai/v1/extract": [
     "op:parallel:extract",
@@ -72,6 +99,7 @@ const ROUTES = {
   "api.spider.cloud/scrape": [
     "op:spider:scrape",
     () =>
+      overrideResponse("SPIDER") ??
       json([
         {
           url: TEST_PAGE_URL,
@@ -81,9 +109,86 @@ const ROUTES = {
         },
       ]),
   ],
+  "api.spider.cloud/search": searchRoute("spider", [
+    { url: TEST_PAGE_URL, metadata: { title: "Spider Search" }, content: "Spider snippet" },
+  ]),
   "api.spider.cloud/data/credits": [
     "quota:spider",
     () => json({ data: { credits: 100 } }),
+  ],
+  "ydc-index.io/v1/contents": [
+    "op:you:contents",
+    () =>
+      overrideResponse("YOU") ??
+      json([
+        {
+          url: TEST_PAGE_URL,
+          title: "You Synthetic Page",
+          markdown: "You intro.\n\nYou outro.",
+        },
+      ]),
+  ],
+  "ydc-index.io/v1/search": searchRoute("you", {
+    results: { web: [{ url: TEST_PAGE_URL, title: "You Search", snippets: ["You snippet"] }] },
+  }),
+  "api.exa.ai/contents": [
+    "op:exa:contents",
+    () =>
+      overrideResponse("EXA") ??
+      json({
+        statuses: [{ id: TEST_PAGE_URL, status: "success" }],
+        results: [
+          {
+            id: TEST_PAGE_URL,
+            url: TEST_PAGE_URL,
+            title: "Exa Synthetic Page",
+            text: "Exa intro.\n\nExa outro.",
+          },
+        ],
+      }),
+  ],
+  "api.exa.ai/search": searchRoute("exa", {
+    results: [{ title: "Exa Search", url: TEST_PAGE_URL, highlights: ["Exa snippet"] }],
+  }),
+  "api.firecrawl.dev/v2/scrape": [
+    "op:firecrawl:scrape",
+    () =>
+      overrideResponse("FIRECRAWL") ??
+      json({
+        success: true,
+        data: {
+          markdown: "Firecrawl intro.\n\nFirecrawl outro.",
+          metadata: { title: "Firecrawl Synthetic Page", sourceURL: TEST_PAGE_URL },
+        },
+      }),
+  ],
+  "api.firecrawl.dev/v2/search": searchRoute("firecrawl", {
+    success: true,
+    data: { web: [{ title: "Firecrawl Search", url: TEST_PAGE_URL, description: "FC snippet" }] },
+  }),
+  "api.firecrawl.dev/v2/team/credit-usage": [
+    "quota:firecrawl",
+    () => json({ success: true, data: { remainingCredits: 100, planCredits: 1000 } }),
+  ],
+  "api.tavily.com/extract": [
+    "op:tavily:extract",
+    () =>
+      overrideResponse("TAVILY") ??
+      json({
+        results: [{ url: TEST_PAGE_URL, raw_content: "Tavily intro.\n\nTavily outro." }],
+        failed_results: [],
+      }),
+  ],
+  "api.tavily.com/search": searchRoute("tavily", {
+    results: [{ title: "Tavily Search", url: TEST_PAGE_URL, content: "Tavily snippet" }],
+  }),
+  "api.tavily.com/usage": [
+    "quota:tavily",
+    () =>
+      json({
+        key: { usage: 1, limit: 100 },
+        account: { plan_usage: 1, plan_limit: 1000, current_plan: "free" },
+      }),
   ],
   [`r.jina.ai/${encodeURIComponent(TEST_PAGE_URL)}`]: [
     "op:jina:read",
@@ -133,11 +238,19 @@ const ROUTES = {
   "api.linkup.so/v1/fetch": [
     "op:linkup:fetch",
     () =>
+      overrideResponse("LINKUP") ??
       json({
         url: TEST_PAGE_URL,
         markdown:
           "Linkup intro.\n\n![linkup-img](https://img.example.test/linkup.png)\n\nLinkup outro.",
       }),
+  ],
+  "api.linkup.so/v1/search": searchRoute("linkup", {
+    results: [{ name: "Linkup Search", url: TEST_PAGE_URL, content: "Linkup snippet" }],
+  }),
+  "api.linkup.so/v1/credits/balance": [
+    "quota:linkup",
+    () => json({ balance: 100 }),
   ],
 };
 

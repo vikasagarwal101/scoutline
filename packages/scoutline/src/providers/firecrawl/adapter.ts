@@ -270,17 +270,23 @@ function normalizeFirecrawlScrapeResult(
   request: ReaderFetchRequest,
 ): ReaderFetchResult {
   if (!isPlainObject(raw)) {
-    throw new ApiError("Firecrawl scrape returned a malformed response", 500);
+    throw new ApiError("Firecrawl scrape returned a malformed response", 500, {
+      retryable: false,
+    });
   }
   const data = raw.data;
   if (!isPlainObject(data)) {
-    throw new ApiError("Firecrawl scrape returned a malformed response", 500);
+    throw new ApiError("Firecrawl scrape returned a malformed response", 500, {
+      retryable: false,
+    });
   }
   const contentFormat: "markdown" | "text" = request.format ?? "markdown";
   const contentField = contentFormat === "text" ? "text" : "markdown";
   const content = data[contentField];
-  if (typeof content !== "string" || content.length === 0) {
-    throw new ApiError("Firecrawl scrape returned a malformed response", 500);
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new ApiError("Firecrawl scrape returned a malformed response", 500, {
+      retryable: false,
+    });
   }
   const metadata = isPlainObject(data.metadata) ? data.metadata : {};
   const sourceURL =
@@ -397,7 +403,8 @@ function normalizeFirecrawlError(error: unknown): Error {
   }
   if (error instanceof ApiError) {
     const statusCode = inferStatusCode(error.statusCode);
-    return new ApiError(firecrawlApiErrorMessage(statusCode), statusCode);
+    const apiOptions = error.retryableExplicit ? { retryable: error.retryable } : undefined;
+    return new ApiError(firecrawlApiErrorMessage(statusCode), statusCode, apiOptions);
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
@@ -590,7 +597,9 @@ function createFirecrawlReaderCapability(
                 env: { FIRECRAWL_TIMEOUT: String(Math.round(request.timeout * 1000)) },
               }
             : transport;
-        const raw = await fetchFirecrawlScrape(apiKey, request.url, params, requestDeps);
+        const raw = await fetchFirecrawlScrape(apiKey, request.url, params, requestDeps, {
+          nonRetryableMalformed: true,
+        });
         return normalizeFirecrawlScrapeResult(raw, request);
       } catch (error) {
         throw normalizeFirecrawlError(error);

@@ -184,6 +184,7 @@ async function postFirecrawlJson(
   body: Record<string, unknown>,
   deps: FirecrawlTransportDeps,
   endpointLabel: string,
+  nonRetryableMalformed = false,
 ): Promise<unknown> {
   const f = deps.fetch ?? getGlobalFetch<ProviderQuotaFetch>();
   const setT = deps.setTimeout ?? setTimeout;
@@ -213,8 +214,14 @@ async function postFirecrawlJson(
     let parsed: unknown;
     try {
       parsed = await res.json();
-    } catch {
-      throw new ApiError(`Firecrawl ${endpointLabel} returned a malformed response`, 500);
+    } catch (err) {
+      // Only confirmed JSON parse failures are non-retryable on the reader path;
+      // interrupted body reads keep their retry and sanitized error.
+      const options =
+        endpointLabel === "scrape" && nonRetryableMalformed && err instanceof SyntaxError
+          ? { retryable: false }
+          : undefined;
+      throw new ApiError(`Firecrawl ${endpointLabel} returned a malformed response`, 500, options);
     }
     // Dual-check: 200 with { success: false } is a business error (F-4).
     // 400 (Bad Request) — the only documented 422 is the narrow extraction-
@@ -276,6 +283,7 @@ export async function fetchFirecrawlScrape(
   url: string,
   params: FirecrawlScrapeParams,
   deps: FirecrawlTransportDeps = {},
+  options?: { readonly nonRetryableMalformed?: boolean },
 ): Promise<unknown> {
   const body: Record<string, unknown> = {
     url,
@@ -285,7 +293,14 @@ export async function fetchFirecrawlScrape(
   if (params.removeBase64Images !== undefined) {
     body.removeBase64Images = params.removeBase64Images;
   }
-  return postFirecrawlJson(apiKey, SCRAPE_PATH, body, deps, "scrape");
+  return postFirecrawlJson(
+    apiKey,
+    SCRAPE_PATH,
+    body,
+    deps,
+    "scrape",
+    options?.nonRetryableMalformed === true,
+  );
 }
 
 /**

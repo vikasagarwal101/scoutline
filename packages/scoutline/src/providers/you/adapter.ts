@@ -384,19 +384,33 @@ function normalizeYouContentsResult(
   request: ReaderFetchRequest,
 ): ReaderFetchResult {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new ApiError("You.com contents returned a malformed response", 500);
+    throw new ApiError("You.com contents returned a malformed response", 500, {
+      retryable: false,
+    });
   }
   const entry =
     raw.find(
       (r): r is Record<string, unknown> => isPlainObject(r) && r.url === request.url,
     ) ?? (isPlainObject(raw[0]) ? (raw[0] as Record<string, unknown>) : null);
   if (!entry) {
-    throw new ApiError("You.com contents returned a malformed response", 500);
+    throw new ApiError("You.com contents returned a malformed response", 500, {
+      retryable: false,
+    });
   }
   const content = entry.markdown;
-  if (typeof content !== "string" || content.length === 0) {
+  if (content === null) {
     // Per-URL failure: You.com returns HTTP 200 with `markdown: null`.
     throw new ApiError("You.com contents request failed", 500);
+  }
+  if (typeof content !== "string") {
+    throw new ApiError("You.com contents returned a malformed response", 500, {
+      retryable: false,
+    });
+  }
+  if (content.trim().length === 0) {
+    throw new ApiError("You.com contents request failed", 500, {
+      retryable: false,
+    });
   }
   const finalUrl =
     typeof entry.url === "string" && entry.url.length > 0 ? entry.url : request.url;

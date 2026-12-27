@@ -14,10 +14,11 @@
   messages while making a single provider request.
 
 - **Reader cache rejects whitespace-only content (#648):** cached reader
-  results whose `content` is whitespace only are now treated as misses for all
-  reader adapters without trimming non-blank content, and Parallel and DeepSeek
+  results whose `content` is whitespace only are now treated as misses in the
+  shared decoder without trimming non-blank content; Parallel and DeepSeek
   reader fetches reject whitespace-only content with a sanitized `API_ERROR`
-  before caching.
+  before caching; and Z.AI's `parseZaiReader` rejects whitespace-only content
+  with `API_ERROR` 502 on both fresh fetches and legacy cache entries.
 
 - **Help does not refresh provider quota (#639):** `doctor` and `quota` help
   invocations no longer make quota requests or write shared quota state.

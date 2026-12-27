@@ -460,6 +460,11 @@ for (const spec of BLANK_READER_CASES) {
     const seeded = await runCli(argv, { keys: spec.keys, ...spec.validOpts });
     assert.equal(seeded.code, 0, seeded.stderr);
     const cacheName = await rewriteOnlyCachedContent(seeded.home, "  \n");
+    const entries = await readdir(join(seeded.home, "cache"), { recursive: true, withFileTypes: true });
+    const staleFile = entries.find((entry) => entry.isFile() && entry.name === cacheName);
+    assert.ok(staleFile, "stale cache file must exist before refetch");
+    const staleFilePath = join(staleFile.parentPath, staleFile.name);
+    const staleBytesBefore = await readFile(staleFilePath);
 
     const res = await runCli(argv, {
       home: seeded.home,
@@ -477,6 +482,7 @@ for (const spec of BLANK_READER_CASES) {
     assert.equal(err.statusCode, spec.errorStatus);
     assert.equal(err.error, spec.errorMessage);
     assert.deepEqual(await cachedResponses(seeded.home), [cacheName]);
+    assert.deepEqual(await readFile(staleFilePath), staleBytesBefore, "stale cache entry bytes must stay unchanged");
   });
 
   test(`#648 ${spec.provider}: stale blank cache entry refreshes with real content and caches subsequent hit`, async () => {

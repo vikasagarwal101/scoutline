@@ -35,9 +35,14 @@ const json = (body, headers) => new Response(JSON.stringify(body), { headers });
 const ROUTES = {
   "api.parallel.ai/v1/extract": [
     "op:parallel:extract",
-    () => process.env.SCOUTLINE_TEST_FAIL_PARALLEL
-      ? new Response("synthetic reader failure", { status: 503 })
-      : json({
+    () => {
+      if (process.env.SCOUTLINE_TEST_FAIL_PARALLEL) {
+        return new Response("synthetic reader failure", { status: 503 });
+      }
+      if (process.env.SCOUTLINE_TEST_PARALLEL_BODY !== undefined) {
+        return json(JSON.parse(process.env.SCOUTLINE_TEST_PARALLEL_BODY));
+      }
+      return json({
         results: [
           {
             url: TEST_PAGE_URL,
@@ -46,7 +51,20 @@ const ROUTES = {
               "Parallel intro.\n\n![parallel-diagram](https://img.example.test/parallel.png)\n\nParallel outro.",
           },
         ],
-      }),
+      });
+    },
+  ],
+  "api.deepseek.com/v1/tools/fetch": [
+    "op:deepseek:read",
+    () => {
+      if (process.env.SCOUTLINE_TEST_DEEPSEEK_BODY !== undefined) {
+        return json(JSON.parse(process.env.SCOUTLINE_TEST_DEEPSEEK_BODY));
+      }
+      return json({
+        title: "DeepSeek Synthetic Page",
+        content: "DeepSeek intro.\n\nDeepSeek outro.",
+      });
+    },
   ],
   "api.spider.cloud/scrape": [
     "op:spider:scrape",

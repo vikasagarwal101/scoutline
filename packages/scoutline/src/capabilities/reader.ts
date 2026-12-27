@@ -281,8 +281,10 @@ export interface ReaderCapability {
 //   - reject primitives and arrays at the top level (results are objects);
 //   - reject schemaVersion other than the literal number 1;
 //   - reject missing or non-string `url`, `finalUrl`, `content`;
-//   - reject empty `url`, `finalUrl`, `content` (the Capability requires
-//     non-empty content; an empty fetch is a miss, not a degenerate hit);
+//   - reject empty or whitespace-only `content` (the Capability requires
+//     non-blank content; an empty or blank fetch is a miss, not a
+//     degenerate hit);
+//   - reject empty `url`, `finalUrl`;
 //   - reject `title` that is neither a string nor null;
 //   - reject `contentFormat` other than the literal strings "markdown"
 //     or "text";
@@ -315,7 +317,7 @@ export function decodeReaderFetchResult(value: unknown): ReaderFetchResult | nul
 
   if (!isNonEmptyString(value.url)) return null;
   if (!isNonEmptyString(value.finalUrl)) return null;
-  if (!isNonEmptyString(value.content)) return null;
+  if (!isNonEmptyString(value.content) || value.content.trim().length === 0) return null;
 
   const title = value.title;
   if (title !== null && typeof title !== "string") return null;

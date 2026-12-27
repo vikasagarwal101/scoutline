@@ -164,6 +164,22 @@ describe("DeepSeek provider", () => {
     assert.equal((await blank.reader.fetch.invoke({ url: "https://example.test" })).title, null);
   });
 
+  it("rejects whitespace-only reader content with sanitized ApiError (#648)", async () => {
+    const env = { DEEPSEEK_API_KEY: "k" };
+    for (const content of ["  ", "\n\t", " \n "]) {
+      const adapter = createDeepSeekDescriptor({
+        transport: { fetch: async () => Response.json({ title: "T", content }) },
+      }).create({ env });
+      await assert.rejects(
+        () => adapter.reader.fetch.invoke({ url: "https://example.test" }),
+        (err) =>
+          err.code === "API_ERROR" &&
+          err.statusCode === 502 &&
+          err.message === "DeepSeek returned a malformed fetch response",
+      );
+    }
+  });
+
   it("maps HTTP failures without leaking bodies and never retries inside the adapter", async () => {
     for (const [status, code] of [[400, "API_ERROR"], [401, "AUTH_ERROR"], [402, "QUOTA_ERROR"],
       [403, "API_ERROR"], [404, "API_ERROR"], [408, "TIMEOUT_ERROR"], [429, "API_ERROR"],

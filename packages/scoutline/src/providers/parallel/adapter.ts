@@ -810,7 +810,7 @@ export class ParallelAdapter implements ProviderAdapter {
             const content =
               request.retainImages === false ? stripImageMarkdown(rawContent) : rawContent;
 
-            if (content.length === 0) {
+            if (content.trim().length === 0) {
               throw new ApiError("Parallel AI extract returned no content", 422);
             }
 

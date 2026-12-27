@@ -134,10 +134,13 @@ function normalizeJinaError(error: unknown): Error {
   const hintOptions = retryHintOptionsFromError(error);
   if (error instanceof ApiError) {
     const statusCode = error.statusCode || 500;
+    const apiOptions = error.retryableExplicit
+      ? { ...hintOptions, retryable: error.retryable }
+      : hintOptions;
     if (statusCode === 429) {
-      return new ApiError("Jina AI rate limit exceeded", 429, hintOptions);
+      return new ApiError("Jina AI rate limit exceeded", 429, apiOptions);
     }
-    return new ApiError("Jina AI request failed", statusCode, hintOptions);
+    return new ApiError("Jina AI request failed", statusCode, apiOptions);
   }
   return new ApiError("Jina AI request failed", 500, hintOptions);
 }
@@ -280,7 +283,7 @@ export class JinaAdapter implements ProviderAdapter {
               ? (data.text?.trim() ? data.text : data.content || "")
               : (data.content || "");
             if (!content.trim()) {
-              throw new ApiError("Jina AI returned empty reader content", 500);
+              throw new ApiError("Jina AI returned empty reader content", 500, { retryable: false });
             }
 
             return {

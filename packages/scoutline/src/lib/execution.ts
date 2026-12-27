@@ -202,15 +202,16 @@ export function defaultRetryPolicy(operation: ProviderOperation): RetryPolicy {
  * 505, 599, etc.) retry exactly once, matching Design §18 and
  * FR-090. Other 4xx codes remain terminal.
  *
- * An explicit `retryable: true` on a `ScoutlineError` wins; an explicit
- * `retryable: false` overrides a code-based default. Non-Scoutline
- * errors never retry — Adapters must normalize failures before they
- * leave the Adapter boundary.
+ * An explicit `retryable` option (`retryableExplicit === true`) wins
+ * over the code-based default in both directions. Errors constructed
+ * without an explicit `retryable` option follow the code-based default
+ * below. Non-Scoutline errors never retry — Adapters must normalize
+ * failures before they leave the Adapter boundary.
  */
 function isOperationRetryableError(error: unknown): boolean {
   if (!(error instanceof ScoutlineError)) return false;
-  // Explicit retryable flag wins over code-based defaults.
-  if (error.retryable) return true;
+  // Explicit retryable option wins over code-based defaults in both directions.
+  if (error.retryableExplicit) return error.retryable;
   switch (error.code) {
     case "TIMEOUT_ERROR":
     case "NETWORK_ERROR":

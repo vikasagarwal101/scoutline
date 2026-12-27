@@ -79,7 +79,13 @@ export async function requestDeepSeek(
     }
     if (controller.signal.aborted) throw timeoutError();
     try { return JSON.parse(bytes.toString("utf8")); }
-    catch { throw new ApiError("DeepSeek returned malformed JSON", 502); }
+    catch {
+      throw new ApiError(
+        "DeepSeek returned malformed JSON",
+        502,
+        endpoint === "fetch" ? { retryable: false } : undefined,
+      );
+    }
   };
   try {
     const result = await Promise.race([run(), aborted]);

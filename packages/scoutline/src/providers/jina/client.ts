@@ -294,12 +294,12 @@ export async function fetchJinaReader(
     const data = json && typeof json === "object" && "data" in json ? json.data : undefined;
     const item: unknown = Array.isArray(data) ? data[0] : data;
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new ApiError("Jina AI returned malformed reader data", 500);
+      throw new ApiError("Jina AI returned malformed reader data", 500, { retryable: false });
     }
     const fields = item as Record<string, unknown>;
     for (const key of ["content", "text", "url", "title"]) {
       if (fields[key] !== undefined && typeof fields[key] !== "string") {
-        throw new ApiError("Jina AI returned malformed reader data", 500);
+        throw new ApiError("Jina AI returned malformed reader data", 500, { retryable: false });
       }
     }
     return item as JinaDataItem;
@@ -308,7 +308,7 @@ export async function fetchJinaReader(
       throw err;
     }
     if (err instanceof SyntaxError) {
-      throw new ApiError("Jina AI returned a malformed JSON response", 500);
+      throw new ApiError("Jina AI returned a malformed JSON response", 500, { retryable: false });
     }
     if (err instanceof Error && err.name === "AbortError") {
       throw new TimeoutError(clientTimeoutMs, TIMEOUT_HELP_TEXT);

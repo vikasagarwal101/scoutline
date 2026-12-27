@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **Malformed Jina and DeepSeek reader responses are not retried (#649):**
+  `ScoutlineError` now records whether `retryable` was passed explicitly,
+  `ZaiError` and `ApiError` accept and forward explicit `retryable`, and
+  `isOperationRetryableError` honours explicit `retryable` in both directions
+  while leaving unmarked errors unchanged. Malformed and blank Jina/DeepSeek
+  reader failures mark `retryable: false` (forwarded through
+  `normalizeJinaError`), keeping their existing `API_ERROR` status codes and
+  messages while making a single provider request.
+
 - **Reader cache rejects whitespace-only content (#648):** cached reader
   results whose `content` is whitespace only are now treated as misses in the
   shared decoder without trimming non-blank content; Parallel and DeepSeek

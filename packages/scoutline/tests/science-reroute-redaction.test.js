@@ -194,14 +194,23 @@ describe("science: reroute notices redact the invocation's literals (#600)", () 
   it("pinned search reroute (cache-served arm): the disclosed failure is redacted", async () => {
     await inTempDir(async (dir) => {
       const cache = createDecodingCache();
+      // #629: both reroute branches print the same notice, so one descriptor
+      // set across both runs is what lets the row see the cache-served second.
+      const { descriptors, byId } = scienceFive({
+        openalex: {
+          credentialEnvVars: ["OPENALEX_API_KEY"],
+          searchThrows: new ApiError(DIAGNOSTIC, 503),
+          getThrows: new ApiError(DIAGNOSTIC, 503),
+        },
+      });
       const first = await runMain(["science", "search", "q600", "--provider", "openalex"], {
-        descriptors: arms(),
+        descriptors,
         dir,
         scienceCache: cache,
       });
       assert.equal(first.status, 0, first.stderr);
       const second = await runMain(["science", "search", "q600", "--provider", "openalex"], {
-        descriptors: arms(),
+        descriptors,
         dir,
         scienceCache: cache,
       });
@@ -210,6 +219,11 @@ describe("science: reroute notices redact the invocation's literals (#600)", () 
         `scoutline: openalex search failed (${REDACTED}) — rerouting to arxiv.`,
       ]);
       assert.ok(!second.stderr.includes(LITERAL), "literal absent from stderr");
+      assert.equal(
+        byId.arxiv.calls.search.length,
+        1,
+        "arxiv invoked once across both runs: the second run was served from the cache",
+      );
     });
   });
 

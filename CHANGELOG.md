@@ -17,6 +17,13 @@
   signatures, `ProviderImageFetchResponse` (Brave), and existing no-signal
   `readBoundedResponseBody` callers are unchanged.
 
+- **Archive availability null body fails cleanly (#658):**
+  `archive get` now treats a Wayback availability HTTP 200 JSON `null` body the
+  same as a missing snapshot, returning `VALIDATION_ERROR` (400) with the
+  existing no-snapshot guidance after one request and no retries instead of a
+  raw `UNKNOWN_ERROR` TypeError. Valid envelopes, `{}` no-snapshot responses,
+  and retry policies are unchanged.
+
 - **You, Exa, Spider, Firecrawl, Linkup, and Tavily readers reject blank content and stop retrying malformed responses (#652):**
   Reader normalizers now reject whitespace-only content (including post-strip
   output on Exa `--no-images`/`--format text` and Tavily `--no-images`) with a

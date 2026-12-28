@@ -1679,7 +1679,7 @@ describe("archive metadata malformed JSON (#644)", () => {
     globalThis.fetch = async (input) => {
       requests.push(String(input));
       return typeof answer === "function"
-        ? answer()
+        ? answer(String(input))
         : new Response(answer, { headers: { "content-type": "application/json" } });
     };
     return {
@@ -1823,12 +1823,109 @@ describe("archive metadata malformed JSON (#644)", () => {
     assert.deepEqual([requests.length, sleeps], [6, []]);
   });
 
-  it("availability JSON null keeps its base handling: one request and the raw TypeError (a separate lead, outside #644)", async (t) => {
-    // `null` IS valid JSON; the availability consumer's own deref throws
-    // outside the backoff wrapper, so nothing retries. Pinned so the parse
-    // classification cannot change it by accident.
-    const { requests, sleeps, sleep } = transport(t, "null");
-    await assert.rejects(executeArchiveGet(PAGE, {}, { sleep }), TypeError);
-    assert.deepEqual([requests.length, sleeps], [1, []]);
+  describe("archive availability JSON null (#658)", () => {
+    const NO_SNAPSHOT_ERROR = `No archived snapshot found for "${PAGE}".`;
+    const NO_SNAPSHOT_HELP = "Use 'scoutline archive cdx <url>' to check if any captures exist.";
+    const AVAILABILITY_URL = `https://archive.org/wayback/available?url=${encodeURIComponent(PAGE)}`;
+
+    it("availability JSON null is the no-snapshot ValidationError: one request and no sleep (was the raw TypeError of #644)", async (t) => {
+      // `null` IS valid JSON; the availability consumer's deref used to
+      // throw a raw TypeError outside the backoff wrapper. The guard keeps
+      // it inside the no-snapshot ValidationError contract with no retry.
+      const { requests, sleeps, sleep } = transport(t, "null");
+      await assert.rejects(executeArchiveGet(PAGE, {}, { sleep }), (err) => {
+        assert.ok(err instanceof ValidationError);
+        assert.equal(err.code, "VALIDATION_ERROR");
+        assert.equal(err.statusCode, 400);
+        assert.equal(err.message, NO_SNAPSHOT_ERROR);
+        assert.equal(err.help, NO_SNAPSHOT_HELP);
+        return true;
+      });
+      assert.deepEqual([requests.length, sleeps], [1, []]);
+    });
+
+    it("archive get: availability JSON null exits 1 as VALIDATION_ERROR with empty stdout and no raw TypeError text", async (t) => {
+      const { requests } = transport(t, "null");
+      const { code, stdout, stderr } = await runMain(["get", PAGE]);
+      assert.equal(code, 1);
+      assert.equal(stdout, "");
+      assert.deepEqual(JSON.parse(stderr), {
+        success: false,
+        error: NO_SNAPSHOT_ERROR,
+        code: "VALIDATION_ERROR",
+        help: NO_SNAPSHOT_HELP,
+        statusCode: 400,
+      });
+      assert.doesNotMatch(stderr, /archived_snapshots|Cannot read properties/);
+      assert.deepEqual(requests, [AVAILABILITY_URL]);
+    });
+
+    it("archive get: availability {} exits 1 as VALIDATION_ERROR with empty stdout (one request control)", async (t) => {
+      const { requests } = transport(t, "{}");
+      const { code, stdout, stderr } = await runMain(["get", PAGE]);
+      assert.equal(code, 1);
+      assert.equal(stdout, "");
+      assert.deepEqual(JSON.parse(stderr), {
+        success: false,
+        error: NO_SNAPSHOT_ERROR,
+        code: "VALIDATION_ERROR",
+        help: NO_SNAPSHOT_HELP,
+        statusCode: 400,
+      });
+      assert.deepEqual(requests, [AVAILABILITY_URL]);
+    });
+
+    it("archive get: non-null JSON scalar availability bodies (true, 0) keep the no-snapshot ValidationError", async (t) => {
+      let body = "true";
+      const { requests, sleeps, sleep } = transport(
+        t,
+        () => new Response(body, { headers: { "content-type": "application/json" } }),
+      );
+      for (const next of ["true", "0"]) {
+        body = next;
+        await assert.rejects(executeArchiveGet(PAGE, {}, { sleep }), (err) => {
+          assert.ok(err instanceof ValidationError);
+          assert.equal(err.code, "VALIDATION_ERROR");
+          assert.equal(err.statusCode, 400);
+          assert.equal(err.message, NO_SNAPSHOT_ERROR);
+          return true;
+        });
+      }
+      assert.deepEqual([requests.length, sleeps], [2, []]);
+    });
+
+    it("archive get: valid availability envelope plus replay still exits 0 with 2 requests", async (t) => {
+      const capture = "20230101000000";
+      const { requests } = transport(t, (request) => {
+        if (request === AVAILABILITY_URL) {
+          return new Response(
+            JSON.stringify({
+              archived_snapshots: { closest: { available: true, timestamp: capture } },
+            }),
+            { headers: { "content-type": "application/json" } },
+          );
+        }
+        if (/^https:\/\/web\.archive\.org\/web\/\d{14}id_\//.test(request)) {
+          const response = new Response("<html><body>archived</body></html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+          Object.defineProperty(response, "url", { value: request });
+          return response;
+        }
+        throw new Error(`unexpected synthetic transport request: ${request}`);
+      });
+      const { code, stdout, stderr } = await runMain(["get", PAGE]);
+      assert.equal(code, 0);
+      assert.equal(stderr, "");
+      const report = JSON.parse(stdout);
+      assert.equal(report.snapshotTimestamp, capture);
+      assert.equal(report.statusCode, 200);
+      assert.match(report.content, /archived/);
+      assert.deepEqual(requests, [
+        AVAILABILITY_URL,
+        `https://web.archive.org/web/${capture}id_/${PAGE}`,
+      ]);
+    });
   });
 });

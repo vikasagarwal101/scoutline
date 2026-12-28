@@ -154,6 +154,11 @@ export async function boundedScienceGet({
         throw isTypedTransportError(err) ? err : new TimeoutError(timeoutMs);
       }
       if (err instanceof ApiError || err instanceof ValidationError) throw err;
+      if (err instanceof SyntaxError) {
+        throw new ApiError(`${supplier} returned a malformed response`, 500, {
+          retryable: false,
+        });
+      }
       throw new ApiError(`${supplier} returned a malformed response`, 500);
     }
   } catch (err) {

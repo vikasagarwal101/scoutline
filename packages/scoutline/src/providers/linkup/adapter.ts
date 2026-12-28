@@ -782,6 +782,40 @@ function createLinkupResearchCapability(
         timeoutLabel: "Linkup research",
       };
 
+      // Identity-guarded state removal: take the lock (no-wait, reap stale
+      // lock once), re-read state, and remove ONLY when requestId still
+      // matches this invocation's task id. Earned terminal outcomes must not
+      // wait behind a live lock holder (mirrors Tavily/Parallel).
+      const safeRemoveState = async (id: string, abortSignal?: AbortSignal): Promise<void> => {
+        await withAsyncFileLock(
+          researchStateDir,
+          identityHash,
+          async () => {
+            if (abortSignal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
+            const state = await researchStateFile.read(identityHash);
+            if (abortSignal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
+            if (state?.requestId === id) {
+              await researchStateFile.remove(identityHash);
+              if (abortSignal?.aborted) {
+                try {
+                  await researchStateFile.write(identityHash, state);
+                } catch (error) {
+                  if (!isEexistError(error)) throw error;
+                }
+                throw new TimeoutError(0, "Research polling aborted");
+              }
+            }
+          },
+          { ...lockOpts, noWait: true, reapStaleOnNoWait: true, signal: abortSignal },
+        ).catch((error: unknown) => {
+          if (abortSignal?.aborted) throw error;
+        });
+      };
+
       // 1. Check for an in-flight task (resume after Ctrl-C / crash) or
       //    create a fresh task under the concurrent-create lock.
       let taskId: string;
@@ -796,7 +830,13 @@ function createLinkupResearchCapability(
           researchStateDir,
           identityHash,
           async () => {
+            if (signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
             const state = await researchStateFile.read(identityHash);
+            if (signal?.aborted) {
+              throw new TimeoutError(0, "Research polling aborted");
+            }
             if (state !== null) {
               return state.requestId;
             }
@@ -833,21 +873,24 @@ function createLinkupResearchCapability(
 
         if (poll.status === "completed") {
           const result = normalizeLinkupResearchResult(poll, request);
-          await researchStateFile.remove(identityHash);
+          await safeRemoveState(taskId);
           return result;
         }
 
         if (poll.status === "failed") {
-          await researchStateFile.remove(identityHash);
+          await safeRemoveState(taskId);
           throw new ApiError("Linkup research task failed", 500);
         }
 
         if (poll.status === "not_found") {
+          if (signal?.aborted) {
+            throw new TimeoutError(0, "Research polling aborted");
+          }
           // 404 — server-side task expired/disappeared. Allow at most ONE
           // recreation; a second 404 terminates rather than risk unbounded
           // paid creations (Tavily/Parallel guard).
           if (recreatedAfterNotFound) {
-            await researchStateFile.remove(identityHash);
+            await safeRemoveState(taskId, signal);
             throw new ApiError("Linkup research task not found after recreation", 500);
           }
           recreatedAfterNotFound = true;
@@ -855,11 +898,27 @@ function createLinkupResearchCapability(
             researchStateDir,
             identityHash,
             async () => {
+              if (signal?.aborted) {
+                throw new TimeoutError(0, "Research polling aborted");
+              }
               const state = await researchStateFile.read(identityHash);
+              if (signal?.aborted) {
+                throw new TimeoutError(0, "Research polling aborted");
+              }
               if (state !== null && state.requestId !== taskId) {
                 return state.requestId;
               }
               await researchStateFile.remove(identityHash);
+              if (signal?.aborted) {
+                if (state !== null) {
+                  try {
+                    await researchStateFile.write(identityHash, state);
+                  } catch (error) {
+                    if (!isEexistError(error)) throw error;
+                  }
+                }
+                throw new TimeoutError(0, "Research polling aborted");
+              }
               return createResearchTask(
                 apiKey,
                 request,

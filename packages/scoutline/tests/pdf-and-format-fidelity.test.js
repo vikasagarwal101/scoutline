@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as zlib from "node:zlib";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
 
 import {
   isPdfBuffer,
@@ -9,6 +13,8 @@ import {
 } from "../dist/lib/pdf.js";
 import { read } from "../dist/commands/read.js";
 import { createFakeReaderCapability } from "./helpers/fake-adapter.js";
+import { runProcess } from "./helpers/run-process.js";
+import { withTempDir } from "./helpers/temp-dir.js";
 
 describe("PDF Text Extraction & Format Fidelity", () => {
   describe("isPdfBuffer", () => {
@@ -543,5 +549,232 @@ endobj
       assert.equal(envelope.contentFormat, "markdown");
       assert.equal(envelope.content, rawXml);
     });
+  });
+
+  describe("PDF indirect /Length object-header token boundary (#630)", () => {
+    const sectionContent =
+      "BT\n72 712 Td\n(Alpha Start) Tj\nendstream\nendobj\n0 -16 Td\n(Beta Tail) Tj\nET\n";
+    const otherContent = "BT\n(Other Page Text) Tj\nET\n";
+
+    function buildCollidingPdf({
+      collisionHeader = "15 0 obj",
+      includeCollision = true,
+      includeSecondStream = true,
+      leading = "",
+    } = {}) {
+      let body = `%PDF-1.4\n${leading}`;
+      if (includeCollision) {
+        body += `${collisionHeader}\n999999\nendobj\n`;
+      }
+      body += `1 0 obj\n<< /Length 5 0 R >>\nstream\n${sectionContent}endstream\nendobj\n`;
+      body += `5 0 obj\n${sectionContent.length}\nendobj\n`;
+      if (includeSecondStream) {
+        body += `2 0 obj\n<< /Length ${otherContent.length} >>\nstream\n${otherContent}endstream\nendobj\n`;
+      }
+      return Buffer.from(body, "latin1");
+    }
+
+    // Pin PATH to an empty directory so the host's real pdftotext can
+    // never mask a pure-Node extraction regression in the unit rows.
+    async function extractWithoutExternalTools(t, buffer) {
+      return withTempDir(t, async (emptyBinDir) => {
+        const previousPath = process.env.PATH;
+        process.env.PATH = emptyBinDir;
+        try {
+          return await extractPdfText(buffer);
+        } finally {
+          if (previousPath === undefined) delete process.env.PATH;
+          else process.env.PATH = previousPath;
+        }
+      });
+    }
+
+    for (const collisionHeader of ["15 0 obj", "55 0 obj", "105 0 obj"]) {
+      it(`matches the complete N G obj token when ${collisionHeader} precedes 5 0 obj`, async (t) => {
+        const text = await extractWithoutExternalTools(t, buildCollidingPdf({ collisionHeader }));
+        assert.match(text, /Alpha Start/);
+        assert.match(text, /Beta Tail/);
+        assert.match(text, /Other Page Text/);
+        assert.doesNotMatch(text, /no extractable text layer/);
+      });
+    }
+
+    it("extracts both embedded-boundary sections from the single-stream colliding variant", async (t) => {
+      const text = await extractWithoutExternalTools(
+        t,
+        buildCollidingPdf({ includeSecondStream: false }),
+      );
+      assert.match(text, /Alpha Start/);
+      assert.match(text, /Beta Tail/);
+      assert.doesNotMatch(text, /no extractable text layer/);
+    });
+
+    it("rejects a 5 0 obj header suffix inside a longer alphanumeric token (x5 0 obj)", async (t) => {
+      const text = await extractWithoutExternalTools(
+        t,
+        buildCollidingPdf({ includeCollision: false, leading: "x5 0 obj\n999999\nendobj\n" }),
+      );
+      assert.match(text, /Alpha Start/);
+      assert.match(text, /Beta Tail/);
+      assert.match(text, /Other Page Text/);
+    });
+
+    it("preserves full extraction when the longer colliding object is removed", async (t) => {
+      const text = await extractWithoutExternalTools(t, buildCollidingPdf({ includeCollision: false }));
+      assert.match(text, /Alpha Start/);
+      assert.match(text, /Beta Tail/);
+      assert.match(text, /Other Page Text/);
+    });
+
+    it("preserves extraction for healthy single-stream and multi-stream PDFs", async (t) => {
+      const single = "BT\n(Healthy Single) Tj\nET\n";
+      const multi1 = "BT\n(Healthy First) Tj\nET\n";
+      const multi2 = "BT\n(Healthy Second) Tj\nET\n";
+      const singlePdf = Buffer.from(
+        `%PDF-1.4\n1 0 obj\n<< /Length ${single.length} >>\nstream\n${single}endstream\nendobj\n`,
+        "latin1",
+      );
+      const multiPdf = Buffer.from(
+        `%PDF-1.4\n1 0 obj\n<< /Length ${multi1.length} >>\nstream\n${multi1}endstream\nendobj\n2 0 obj\n<< /Length ${multi2.length} >>\nstream\n${multi2}endstream\nendobj\n`,
+        "latin1",
+      );
+      const singleText = await extractWithoutExternalTools(t, singlePdf);
+      const multiText = await extractWithoutExternalTools(t, multiPdf);
+      assert.match(singleText, /Healthy Single/);
+      assert.match(multiText, /Healthy First/);
+      assert.match(multiText, /Healthy Second/);
+    });
+
+    const fakeStreamBody = "5 0 obj 999999\nendobj\n";
+    const lexicallyHiddenLookalikes = [
+      { label: "comment", leading: "% 5 0 obj 999999\n" },
+      {
+        label: "literal string",
+        leading: "9 0 obj\n(5 0 obj 999999)\nendobj\n",
+      },
+      {
+        label: "hex string",
+        leading: "9 0 obj\n<5 0 obj 999999>\nendobj\n",
+      },
+      {
+        label: "stream body",
+        leading: `9 0 obj\n<< /Length ${fakeStreamBody.length} >>\nstream\n${fakeStreamBody}endstream\nendobj\n`,
+      },
+    ];
+
+    for (const { label, leading } of lexicallyHiddenLookalikes) {
+      it(`ignores a 5 0 obj header lookalike inside a ${label}`, async (t) => {
+        const text = await extractWithoutExternalTools(
+          t,
+          buildCollidingPdf({ includeCollision: false, leading }),
+        );
+        assert.match(text, /Alpha Start/);
+        assert.match(text, /Beta Tail/);
+        assert.match(text, /Other Page Text/);
+      });
+    }
+
+    async function withLoopbackPdf(pdfBytes, run) {
+      const server = createServer((req, res) => {
+        res.writeHead(200, { "Content-Type": "application/pdf" });
+        res.end(pdfBytes);
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const url = `http://127.0.0.1:${server.address().port}/doc.pdf`;
+        return await run(url);
+      } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
+
+    async function withFakePdftotextObserver(t, run) {
+      return withTempDir(t, async (dir) => {
+        const binDir = join(dir, "bin");
+        await mkdir(binDir, { recursive: true });
+        const markerPath = join(dir, "pdftotext-invoked");
+        const observerPath = join(binDir, "pdftotext");
+        await writeFile(
+          observerPath,
+          "#!/bin/sh\nprintf 'invoked\\n' >> \"$PDTOTEXT_OBSERVER_MARKER\"\nexit 1\n",
+        );
+        await chmod(observerPath, 0o755);
+        return run({ binDir, markerPath });
+      });
+    }
+
+    function fetchPdfArgs(url) {
+      return ["fetch", url, "--pdf", "text", "-O", "json"];
+    }
+
+    const posixObserverTest = {
+      skip: process.platform === "win32" ? "requires a POSIX shell observer for pdftotext" : false,
+    };
+
+    it(
+      "fetch --pdf text extracts the colliding fixture through the compiled CLI without invoking pdftotext",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const result = await withLoopbackPdf(buildCollidingPdf(), (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          const parsed = JSON.parse(result.stdout);
+          assert.equal(parsed.success, true);
+          assert.match(parsed.data.content, /Alpha Start/);
+          assert.match(parsed.data.content, /Beta Tail/);
+          assert.match(parsed.data.content, /Other Page Text/);
+          assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
+        });
+      },
+    );
+
+    it(
+      "fetch --pdf text keeps the non-colliding removal control intact through the compiled CLI",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const result = await withLoopbackPdf(buildCollidingPdf({ includeCollision: false }), (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          const parsed = JSON.parse(result.stdout);
+          assert.equal(parsed.success, true);
+          assert.match(parsed.data.content, /Alpha Start/);
+          assert.match(parsed.data.content, /Beta Tail/);
+          assert.match(parsed.data.content, /Other Page Text/);
+          assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
+        });
+      },
+    );
+
+    it(
+      "fetch --pdf text invokes the observer on a low-confidence PDF (positive control)",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const lowConfidencePdf = Buffer.from(
+            "%PDF-1.4\n1 0 obj\n<< /Length 60 >>\nstream\nBT\n<90A190A2> Tj\nET\nendstream\nendobj\n",
+            "latin1",
+          );
+          const result = await withLoopbackPdf(lowConfidencePdf, (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          assert.equal(existsSync(markerPath), true, "observer must be invoked on a low-confidence PDF");
+        });
+      },
+    );
   });
 });

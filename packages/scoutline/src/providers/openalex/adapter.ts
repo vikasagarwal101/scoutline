@@ -47,6 +47,7 @@ import type {
   ScienceWork,
 } from "../../capabilities/science.js";
 import {
+  decodeScienceWork,
   parseScienceIdentifier,
   validateScienceGetRequest,
   validateScienceSearchRequest,
@@ -134,6 +135,16 @@ function toOpenalexWork(value: unknown): OpenalexWorkWire | undefined {
 }
 
 /**
+ * #642: a wrong-typed HTTP 200 field. The declared wire types are the
+ * supplier's promise, not a guarantee — reject with the sibling
+ * malformed-response ApiError, terminal: a wrong-typed body does not
+ * change on retry.
+ */
+function malformedResponse(): ApiError {
+  return new ApiError("OpenAlex returned a malformed response", 500, { retryable: false });
+}
+
+/**
  * Deterministic abstract reconstruction (PRD AC-7c): one word per
  * POSITION, token-entry-order independent. A repeated word occupying
  * positions [0, 4] fills both slots; two parses of the same index are
@@ -143,11 +154,14 @@ function reconstructAbstract(
   index: Record<string, number[]> | null | undefined,
 ): string | undefined {
   if (index === null || index === undefined) return undefined;
+  // #642: an array or scalar index carries no word positions to reconstruct.
+  if (!isRecord(index)) throw malformedResponse();
   // Positions are collected, never used as array indexes (review):
   // a hostile/huge position (e.g. 1e9) would allocate and scan a
   // sparse array of that length, pinning the process.
   const slots = new Map<number, string>();
   for (const [word, positions] of Object.entries(index)) {
+    if (!Array.isArray(positions)) throw malformedResponse();
     for (const position of positions) {
       if (Number.isSafeInteger(position) && position >= 0) slots.set(position, word);
     }
@@ -164,12 +178,16 @@ function reconstructAbstract(
 /** `https://doi.org/10.1038/...` → `10.1038/...`; null stays absent. */
 function bareDoi(doi: string | null | undefined): string | undefined {
   if (doi === null || doi === undefined || doi === "") return undefined;
+  // #642: a wrong-typed DOI is malformed, never coerced.
+  if (typeof doi !== "string") throw malformedResponse();
   return doi.replace(/^https?:\/\/doi\.org\//i, "");
 }
 
 /** Pubmed URL form `https://pubmed.ncbi.nlm.nih.gov/23903748/` → `23903748`. */
 function barePmid(pmid: string | null | undefined): string | undefined {
   if (pmid === null || pmid === undefined || pmid === "") return undefined;
+  // #642: a wrong-typed PMID is malformed, never stringified by the regex.
+  if (typeof pmid !== "string") throw malformedResponse();
   const m = /(\d+)\/?$/.exec(pmid);
   return m?.[1];
 }
@@ -181,6 +199,8 @@ function barePmid(pmid: string | null | undefined): string | undefined {
  * fabricated.
  */
 function mapWork(work: OpenalexWorkWire): ScienceWork {
+  // #642: a non-array authorships list is malformed, never a `.map` crash.
+  if (work.authorships != null && !Array.isArray(work.authorships)) throw malformedResponse();
   const identifiers: { doi?: string; pmid?: string } = {};
   const doi = bareDoi(work.doi ?? work.ids?.doi ?? null);
   const pmid = barePmid(work.ids?.pmid ?? null);
@@ -192,11 +212,22 @@ function mapWork(work: OpenalexWorkWire): ScienceWork {
     .map((a) => a?.author?.display_name)
     .filter((n): n is string => typeof n === "string" && n !== "");
   const summary = reconstructAbstract(work.abstract_inverted_index);
-  const pdfUrl = location?.pdf_url ?? undefined;
-  const venue = location?.source?.display_name ?? undefined;
-  const year = work.publication_year ?? undefined;
-  const citationCount = work.cited_by_count ?? undefined;
-  const openAccess = work.open_access?.is_oa ?? undefined;
+  // #642: optional fields arrive wrong-typed from time to time — such a
+  // field is omitted (absent, never emitted against the ScienceWork
+  // contract); the required title/url are checked before the work leaves.
+  const pdfUrl = typeof location?.pdf_url === "string" ? location.pdf_url : undefined;
+  const venueSource = location?.source?.display_name;
+  const venue = typeof venueSource === "string" ? venueSource : undefined;
+  const year =
+    typeof work.publication_year === "number" && Number.isFinite(work.publication_year)
+      ? work.publication_year
+      : undefined;
+  const citationCount =
+    typeof work.cited_by_count === "number" && Number.isFinite(work.cited_by_count)
+      ? work.cited_by_count
+      : undefined;
+  const openAccess =
+    typeof work.open_access?.is_oa === "boolean" ? work.open_access.is_oa : undefined;
 
   const out: ScienceWork = {
     title: work.title ?? "",
@@ -210,8 +241,11 @@ function mapWork(work: OpenalexWorkWire): ScienceWork {
   if (citationCount !== undefined) out.citationCount = citationCount;
   if (pdfUrl !== undefined && pdfUrl !== "") out.pdfUrl = pdfUrl;
   if (openAccess !== undefined) out.openAccess = openAccess;
-  if (work.type !== undefined && work.type !== null) out.type = work.type;
-  if (work.language !== undefined && work.language !== null) out.language = work.language;
+  if (typeof work.type === "string") out.type = work.type;
+  if (typeof work.language === "string") out.language = work.language;
+  // #642 backstop: a mapped work must satisfy the same shape guard the
+  // response cache reads through — a non-string title or url is malformed.
+  if (decodeScienceWork(out) === null) throw malformedResponse();
   return out;
 }
 
@@ -353,7 +387,13 @@ function createOpenalexScienceCapability(options: {
           throw new ApiError(`OpenAlex returned no work for ${request.identifier}`, 404);
         }
       }
-      return mapWork(first as OpenalexWorkWire);
+      const work = mapWork(first as OpenalexWorkWire);
+      // #642 (the #148 identity rule on the get path): an identity-less
+      // record — `{}`, or an error envelope read as the single work — is no work.
+      if (work.title === "" && work.url === "") {
+        throw new ApiError(`OpenAlex returned no work for ${request.identifier}`, 404);
+      }
+      return work;
     },
   };
 

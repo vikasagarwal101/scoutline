@@ -66,6 +66,7 @@ import {
   UnsupportedOptionError,
   ValidationError,
 } from "../dist/lib/errors.js";
+import { executeProviderOperation } from "../dist/lib/execution.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures — real-shape EuropePMC search JSON. Core fields are the PRD
@@ -1271,5 +1272,115 @@ describe("europepmc env seam — injected env reaches the client (#257)", () => 
       12345,
       "timeout must be armed from the injected env's EUROPEPMC_TIMEOUT (12345), not the ambient environment (default 30000)",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wrong-typed HTTP 200 fields (#642)
+//
+// GROUND: issue #642 — a numeric `firstPublicationDate` crashed `.slice`
+// with a raw TypeError (UNKNOWN_ERROR) and a wrong-typed `title` was emitted
+// as a non-string title. Same contract as the openalex block: the sibling
+// malformed-response ApiError, terminal. See tests/openalex-adapter.test.js
+// for the full rationale.
+// ---------------------------------------------------------------------------
+
+/** The sanitized rejection every wrong-typed field produces. */
+function isMalformedEuropepmcResponse(error) {
+  return (
+    error instanceof ApiError &&
+    error.code === "API_ERROR" &&
+    error.statusCode === 500 &&
+    error.retryable === false &&
+    error.retryableExplicit === true &&
+    error.message === "Europe PMC returned a malformed response"
+  );
+}
+
+/** A deep copy of the valid fixture work with `mutate` applied. */
+function workWith(mutate) {
+  const work = structuredClone(WORK_FULL);
+  mutate(work);
+  return work;
+}
+
+/** Search and get share one response shape (the search envelope). */
+const epmcResponse = (work) => ({
+  version: "6.9",
+  hitCount: 1,
+  resultList: { result: [work] },
+});
+
+/** Entry points: [name, invoke, response carrying one work]. */
+const EUROPEPMC_ENTRY_POINTS = [
+  [
+    "europepmc search",
+    (adapter) => adapter.science.search.invoke({ query: "attention" }),
+    epmcResponse,
+  ],
+  [
+    "europepmc get by PMID",
+    (adapter) => adapter.science.get.invoke({ identifier: "36959025" }),
+    epmcResponse,
+  ],
+];
+
+/** [label, mutate] — every wrong-typed field rejected nothing on the base. */
+const EUROPEPMC_WRONG_TYPED_FIELDS = [
+  ["firstPublicationDate as a number", (w) => { w.firstPublicationDate = 20230316; }],
+  ["title as a number", (w) => { w.title = 123; }],
+  ["title as an object", (w) => { w.title = {}; }],
+];
+
+describe("europepmc wrong-typed HTTP 200 fields reject with a sanitized ApiError (#642)", () => {
+  for (const [entry, invoke, response] of EUROPEPMC_ENTRY_POINTS) {
+    for (const [label, mutate] of EUROPEPMC_WRONG_TYPED_FIELDS) {
+      it(`${entry}: ${label} rejects with the malformed-response ApiError — never a raw TypeError or a non-string title`, async () => {
+        const { adapter, calls } = makeAdapter(response(workWith(mutate)));
+        await assert.rejects(invoke(adapter), isMalformedEuropepmcResponse);
+        assert.equal(calls.length, 1, "one wire call — the rejection is the normalizer's, after the single request");
+      });
+    }
+
+    it(`${entry}: a null and an empty firstPublicationDate are valid wire shapes — year stays absent`, async () => {
+      for (const firstPublicationDate of [null, ""]) {
+        const { adapter } = makeAdapter(response(workWith((w) => { w.firstPublicationDate = firstPublicationDate; })));
+        const result = await invoke(adapter);
+        const work = Array.isArray(result) ? result[0] : result;
+        assert.equal(Object.hasOwn(work, "year"), false, `firstPublicationDate ${JSON.stringify(firstPublicationDate)}`);
+      }
+    });
+
+    it(`${entry}: a null title is a valid wire shape — the work still maps with title ""`, async () => {
+      const { adapter } = makeAdapter(response(workWith((w) => { w.title = null; })));
+      const result = await invoke(adapter);
+      const work = Array.isArray(result) ? result[0] : result;
+      assert.equal(work.title, "");
+      assert.equal(work.url, "https://europepmc.org/article/MED/36959025");
+    });
+  }
+
+  it("europepmc: a wrong-typed HTTP 200 costs exactly one wire call through the shared retry seam — terminal, never retried", async () => {
+    const { adapter, calls } = makeAdapter(
+      epmcResponse(workWith((w) => { w.firstPublicationDate = 20230316; })),
+    );
+    let sleeps = 0;
+    await assert.rejects(
+      executeProviderOperation(
+        "science-search",
+        () => adapter.science.search.invoke({ query: "attention" }),
+        {
+          sleep: async () => { sleeps += 1; },
+          random: () => 0,
+        },
+      ),
+      // The error class only — the wire count below is this row's own assertion.
+      (error) =>
+        error instanceof ApiError &&
+        error.statusCode === 500 &&
+        error.message === "Europe PMC returned a malformed response",
+    );
+    assert.equal(calls.length, 1, "a deterministic wrong-typed body is not requested twice");
+    assert.equal(sleeps, 0, "no backoff before the rejection surfaces");
   });
 });

@@ -57,6 +57,7 @@ import {
   UnsupportedOptionError,
   ValidationError,
 } from "../dist/lib/errors.js";
+import { executeProviderOperation } from "../dist/lib/execution.js";
 
 // ---------------------------------------------------------------------------
 // Fixture — real-shape Crossref works JSON (PRD AC-7d verbatim wire
@@ -1292,5 +1293,134 @@ describe("crossref env seam — injected env reaches the client (#260)", () => {
       12345,
       "timeout must be armed from the injected env's CROSSREF_TIMEOUT (12345), not the ambient environment (default 30000) — the adapter destructured no env, so the client's deps.env ?? process.env fallback fell through to ambient",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wrong-typed HTTP 200 fields (#642)
+//
+// GROUND: issue #642 — `author` as a non-array crashed `.map` with a raw
+// TypeError (UNKNOWN_ERROR), a wrong-typed `title` silently became an empty
+// title, and a wrong-typed `URL` was emitted as a non-string url. Same
+// contract as the openalex block: the sibling malformed-response ApiError,
+// terminal. See tests/openalex-adapter.test.js for the full rationale.
+// ---------------------------------------------------------------------------
+
+/** The sanitized rejection every wrong-typed field produces. */
+function isMalformedCrossrefResponse(error) {
+  return (
+    error instanceof ApiError &&
+    error.code === "API_ERROR" &&
+    error.statusCode === 500 &&
+    error.retryable === false &&
+    error.retryableExplicit === true &&
+    error.message === "Crossref returned a malformed response"
+  );
+}
+
+/** A deep copy of the valid fixture work with `mutate` applied. */
+function workWith(mutate) {
+  const work = structuredClone(WORK_JOURNAL_ARTICLE);
+  mutate(work);
+  return work;
+}
+
+/** Entry points: [name, invoke, response carrying one work]. */
+const CROSSREF_ENTRY_POINTS = [
+  [
+    "crossref search",
+    (adapter) => adapter.science.search.invoke({ query: "deep learning" }),
+    (work) => ({
+      status: "ok",
+      "message-type": "work-list",
+      "message-version": "1.0.0",
+      message: { "total-results": 1, items: [work] },
+    }),
+  ],
+  [
+    "crossref get by DOI",
+    (adapter) => adapter.science.get.invoke({ identifier: "10.1038/nature12373" }),
+    (work) => ({ status: "ok", "message-type": "work", "message-version": "1.0.0", message: work }),
+  ],
+];
+
+/** [label, mutate] — every wrong-typed field rejected nothing on the base. */
+const CROSSREF_WRONG_TYPED_FIELDS = [
+  ["author as a string", (w) => { w.author = "Yann LeCun"; }],
+  ["author as an object", (w) => { w.author = { given: "Yann", family: "LeCun" }; }],
+  ["title as a number", (w) => { w.title = 123; }],
+  ["title as an object", (w) => { w.title = {}; }],
+  ["title as an array whose first entry is a number", (w) => { w.title = [123, "Deep learning"]; }],
+  ["URL as a number", (w) => { w.URL = 123; }],
+  ["URL as an object", (w) => { w.URL = {}; }],
+];
+
+/** Valid wire shapes the type guards must keep accepting: [label, mutate, title, url]. */
+const CROSSREF_VALID_SHAPES = [
+  [
+    "a plain-string title",
+    (w) => { w.title = "Deep learning"; },
+    "Deep learning",
+    "https://doi.org/10.1038/nature12373",
+  ],
+  ["an empty title array", (w) => { w.title = []; }, "", "https://doi.org/10.1038/nature12373"],
+  ["an absent URL", (w) => { delete w.URL; }, "Deep learning", ""],
+];
+
+describe("crossref wrong-typed HTTP 200 fields reject with a sanitized ApiError (#642)", () => {
+  for (const [entry, invoke, response] of CROSSREF_ENTRY_POINTS) {
+    for (const [label, mutate] of CROSSREF_WRONG_TYPED_FIELDS) {
+      it(`${entry}: ${label} rejects with the malformed-response ApiError — never a raw TypeError or a non-string field`, async () => {
+        const { adapter, calls } = makeAdapter(response(workWith(mutate)));
+        await assert.rejects(invoke(adapter), isMalformedCrossrefResponse);
+        assert.equal(calls.length, 1, "one wire call — the rejection is the normalizer's, after the single request");
+      });
+    }
+
+    for (const [label, mutate, title, url] of CROSSREF_VALID_SHAPES) {
+      it(`${entry}: ${label} is a valid wire shape — the work still maps (title ${JSON.stringify(title)}, url ${JSON.stringify(url)})`, async () => {
+        const { adapter } = makeAdapter(response(workWith(mutate)));
+        const result = await invoke(adapter);
+        const work = Array.isArray(result) ? result[0] : result;
+        assert.equal(work.title, title);
+        assert.equal(work.url, url);
+      });
+    }
+
+    it(`${entry}: null and empty author lists are valid wire shapes — authors stay absent`, async () => {
+      for (const author of [null, []]) {
+        const { adapter } = makeAdapter(response(workWith((w) => { w.author = author; })));
+        const result = await invoke(adapter);
+        const work = Array.isArray(result) ? result[0] : result;
+        assert.equal(Object.hasOwn(work, "authors"), false, `author ${JSON.stringify(author)}`);
+      }
+    });
+  }
+
+  it("crossref: a wrong-typed HTTP 200 costs exactly one wire call through the shared retry seam — terminal, never retried", async () => {
+    const { adapter, calls } = makeAdapter({
+      status: "ok",
+      "message-type": "work-list",
+      "message-version": "1.0.0",
+      message: { items: [workWith((w) => { w.author = "Yann LeCun"; })] },
+    });
+    let sleeps = 0;
+    await assert.rejects(
+      executeProviderOperation(
+        "science-search",
+        () => adapter.science.search.invoke({ query: "deep learning" }),
+        {
+          sleep: async () => { sleeps += 1; },
+          random: () => 0,
+        },
+      ),
+      // The error class only — the wire count below is this row's own assertion.
+      (error) =>
+        error instanceof ApiError &&
+        error.statusCode === 500 &&
+        error.message === "Crossref returned a malformed response",
+    );
+    assert.equal(calls.length, 1, "a deterministic wrong-typed body is not requested twice");
+    assert.equal(sleeps, 0, "no backoff before the rejection surfaces");
   });
 });

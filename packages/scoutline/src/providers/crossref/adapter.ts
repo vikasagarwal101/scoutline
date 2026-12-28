@@ -48,6 +48,7 @@ import type {
   ScienceWork,
 } from "../../capabilities/science.js";
 import {
+  decodeScienceWork,
   parseScienceIdentifier,
   validateScienceGetRequest,
   validateScienceSearchRequest,
@@ -134,6 +135,16 @@ function toCrossrefWork(value: unknown): CrossrefWorkWire | undefined {
   return isRecord(value) ? (value as CrossrefWorkWire) : undefined;
 }
 
+/**
+ * #642: a wrong-typed HTTP 200 field. The declared wire types are the
+ * supplier's promise, not a guarantee — reject with the sibling
+ * malformed-response ApiError, terminal: a wrong-typed body does not
+ * change on retry.
+ */
+function malformedResponse(): ApiError {
+  return new ApiError("Crossref returned a malformed response", 500, { retryable: false });
+}
+
 /** Crossref ships titles/container-titles as ARRAYS; take the first entry. */
 function firstString(value: unknown): string | undefined {
   const first = Array.isArray(value) ? value[0] : value;
@@ -154,6 +165,13 @@ function authorNames(authors: CrossrefWorkWire["author"]): string[] {
  * fabricated. `summary` is never set: Crossref carries no abstracts.
  */
 function mapWork(work: CrossrefWorkWire): ScienceWork {
+  // #642: a non-array author list is malformed, never a `.map` crash.
+  if (work.author != null && !Array.isArray(work.author)) throw malformedResponse();
+  // #642: `title` ships as an array (a bare string is tolerated); a
+  // wrong-typed title — scalar, or a non-string first array entry — is
+  // malformed, never an empty title.
+  const rawTitle = Array.isArray(work.title) ? work.title[0] : work.title;
+  if (rawTitle != null && typeof rawTitle !== "string") throw malformedResponse();
   const out: ScienceWork = {
     title: firstString(work.title) ?? "",
     url: work.URL ?? "",
@@ -172,6 +190,9 @@ function mapWork(work: CrossrefWorkWire): ScienceWork {
   if (typeof citationCount === "number") out.citationCount = citationCount;
   if (typeof work.type === "string" && work.type !== "") out.type = work.type;
   if (typeof work.language === "string" && work.language !== "") out.language = work.language;
+  // #642 backstop: a mapped work must satisfy the same shape guard the
+  // response cache reads through — a non-string title or url is malformed.
+  if (decodeScienceWork(out) === null) throw malformedResponse();
   return out;
 }
 

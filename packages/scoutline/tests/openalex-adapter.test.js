@@ -256,6 +256,39 @@ describe("openalex search validate/invoke — controls on the wire (TASKS T4; DE
     assert.ok(wire.includes("type:article"), "type control maps to type filter (D7)");
   });
 
+  it("comma inside author value stays in the search text unquoted (#620)", async () => {
+    // GROUND: #620 — OpenAlex search filters (incl. raw_author_name.search)
+    // are exempt from comma-quoting; asserting the decoded `filter` param
+    // accepts either `%2C` or a raw comma while rejecting added quotes.
+    const { adapter, calls } = makeAdapter();
+    await adapter.science.search.invoke({
+      query: "attention",
+      controls: { author: "Smith, John" },
+    });
+    assert.equal(calls.length, 1, "exactly one wire call per search invoke");
+    assert.equal(
+      new URL(calls[0].url).searchParams.get("filter"),
+      "raw_author_name.search:Smith, John",
+      "comma stays inside the search text without quotes",
+    );
+  });
+
+  it("comma inside author value with year and type stays unquoted inside one filter (#620)", async () => {
+    // GROUND: #620 — only the year and type boundaries introduce the other
+    // filters; the comma inside `author` must remain part of the search text.
+    const { adapter, calls } = makeAdapter();
+    await adapter.science.search.invoke({
+      query: "attention",
+      controls: { author: "Smith, John", year: "2020", type: "article" },
+    });
+    assert.equal(calls.length, 1, "exactly one wire call per search invoke");
+    assert.equal(
+      new URL(calls[0].url).searchParams.get("filter"),
+      "raw_author_name.search:Smith, John,from_publication_date:2020-01-01,to_publication_date:2020-12-31,type:article",
+      "only year and type introduce adjacent filters; author comma stays unquoted",
+    );
+  });
+
   it("single-year control maps to the same-year from/to pair", async () => {
     // GROUND: DESIGN D7 year row ("filter=from_publication_date + to");
     // PRD AC-7b single year "2020" is one of the two closed forms.

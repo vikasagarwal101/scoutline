@@ -300,6 +300,26 @@ function validateRegistry(candidate: {
   )) {
     throw new ValidationError("watch targets.json has invalid pending purges.");
   }
+  const seenIds = new Set<string>();
+  for (const target of targets) {
+    if (seenIds.has(target.id)) {
+      throw new ValidationError(
+        `watch targets.json has duplicate live target id "${target.id}".`,
+        "Fix or remove the malformed entry in the watch directory.",
+      );
+    }
+    seenIds.add(target.id);
+  }
+  const seenNames = new Set<string>();
+  for (const target of targets) {
+    if (seenNames.has(target.name)) {
+      throw new ValidationError(
+        `watch targets.json has duplicate live target name "${target.name}".`,
+        "Fix or remove the malformed entry in the watch directory.",
+      );
+    }
+    seenNames.add(target.name);
+  }
   return {
     targets,
     ...(retiredIds !== undefined ? { retiredIds } : {}),
@@ -826,6 +846,18 @@ export function parseChangeLogLine(file: string, line: string, index: number): P
       `Change log ${file} line ${index} is missing a valid "gen" (number or null).`,
       "The log is append-only evidence; repair it by hand or remove the file to reset.",
     );
+  }
+  for (const field of ["added", "removed", "changed"] as const) {
+    const value = parsed[field];
+    if (
+      value !== undefined &&
+      (!Array.isArray(value) || !value.every((entry) => typeof entry === "string"))
+    ) {
+      throw new ValidationError(
+        `Change log ${file} line ${index} has invalid "${field}" (expected an array of strings).`,
+        "The log is append-only evidence; repair it by hand or remove the file to reset.",
+      );
+    }
   }
   return {
     at: typeof parsed.at === "string" ? parsed.at : String(parsed.at),

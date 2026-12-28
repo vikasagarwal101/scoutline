@@ -62,6 +62,15 @@
   reader fields now cause a provider error instead of reporting a successful
   read or caching an invalid result. Valid Markdown and text reads are unchanged.
 
+- **Watch state readers reject malformed list fields and duplicate live targets (#606):**
+  `parseChangeLogLine` now rejects present `added`, `removed`, or `changed` values
+  that are not arrays of strings with `VALIDATION_ERROR` naming the log file,
+  line, and field across both `watch feed --format rss` and `--format jsonl`.
+  `validateRegistry` now rejects duplicate live target `id` and `name` entries in
+  `targets.json` with `VALIDATION_ERROR` (checking duplicate ids before names).
+  Valid records, empty diff arrays, moved entries, `retiredIds`, and
+  `pendingPurges` behave as before.
+
 - **Ambiguous bare tool names no longer pick the first match (#607):** a bare
   leaf name shared by several discovered MCP tools now fails as unknown, the
   way an ambiguous public name does, instead of resolving to the first one.

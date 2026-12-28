@@ -216,6 +216,14 @@ describe("fetch request headers on the wire", () => {
       { label: "DEL in value", operand: "X-Test: a\x7fb", malformed: true },
       { label: "emoji in value", operand: "X-Test: 🚀", malformed: true },
       { label: "code point above U+00FF", operand: "X-Test: ā", malformed: true },
+      { label: "trailing CRLF in value", operand: "X-Test: v\r\n", malformed: true },
+      { label: "leading LF in value", operand: "X-Test: \nv", malformed: true },
+      { label: "edge VT in value", operand: "X-Test: v\x0b", malformed: true },
+      { label: "edge FF in value", operand: "X-Test: v\x0c", malformed: true },
+      { label: "trailing Unicode whitespace above U+00FF", operand: "X-Test: v\u2003", malformed: true },
+      { label: "leading Unicode whitespace above U+00FF", operand: "X-Test: \u2003v", malformed: true },
+      { label: "CR in name before colon", operand: "X-Test\r: v", malformed: true },
+      { label: "Unicode whitespace in name", operand: "X-Test\u2003: v", malformed: true },
       // Well-formed controls: accepted and sent with the exact wire value.
       { label: "plain valid", operand: "X-Test: 1", malformed: false, header: ["x-test", "1"] },
       { label: "empty value", operand: "X-Test:", malformed: false, header: ["x-test", ""] },
@@ -226,6 +234,8 @@ describe("fetch request headers on the wire", () => {
       { label: "obs-text 0x80", operand: "X-Test: \u0080", malformed: false, header: ["x-test", "\u0080"] },
       { label: "obs-text 0xFF", operand: "X-Test: \u00ff", malformed: false, header: ["x-test", "\u00ff"] },
       { label: "padded name is trimmed", operand: " X-Test : v", malformed: false, header: ["x-test", "v"] },
+      { label: "tab padding around name", operand: "\tX-Test\t: v", malformed: false, header: ["x-test", "v"] },
+      { label: "trailing SP/HTAB value padding", operand: "X-Test: v \t", malformed: false, header: ["x-test", "v"] },
       {
         label: "case-insensitive override (#462)",
         operand: "user-agent: fixture-agent",

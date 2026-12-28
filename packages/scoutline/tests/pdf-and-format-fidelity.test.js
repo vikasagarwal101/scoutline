@@ -371,6 +371,34 @@ endobj`;
       assert.match(text, /Twelve Ref End/, "only the indirect resolution keeps text past the embedded boundary");
     });
 
+    for (const [label, delimiter] of [
+      ["raw NUL (\\x00)", "\x00"],
+      ["newline (control)", "\n"],
+    ]) {
+      it(`resolves indirect /Length when object header is preceded by ${label} (#669)`, async (t) => {
+        // The embedded `endstream\nendobj` lets the textual fallback
+        // truncate before ET, so only indirect /Length resolution via
+        // findObjectHeaderOffset preserves the stream text. Pin PATH to
+        // an empty dir so host pdftotext cannot mask a pure-Node failure.
+        const content = "BT\n(Before nul) Tj\nendstream\nendobj\n(After nul) Tj\nET\n";
+        const pdfString = `%PDF-1.4\n1 0 obj\n<< /Length 5 0 R >>\nstream\n${content}endstream\nendobj\n${delimiter}5 0 obj\n${content.length}\nendobj\n%%EOF\n`;
+        const buffer = Buffer.from(pdfString, "latin1");
+        const text = await withTempDir(t, async (emptyBinDir) => {
+          const previousPath = process.env.PATH;
+          process.env.PATH = emptyBinDir;
+          try {
+            return await extractPdfText(buffer);
+          } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+          }
+        });
+        assert.match(text, /Before nul/);
+        assert.match(text, /After nul/, "indirect /Length must resolve past the embedded endstream/endobj boundary");
+        assert.doesNotMatch(text, /no extractable text layer/);
+      });
+    }
+
     it("keeps best-effort text for non-ASCII literals when no external tool exists", async () => {
       const content = "BT\n(caf\\351 au lait) Tj\nET\n";
       const pdfString = `%PDF-1.4\n1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj`;

@@ -52,6 +52,9 @@
  *     `fallbackEnabled` flag and per-Provider records.
  */
 
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+
 import type {
   ConfigInspection,
   ProviderConfig,
@@ -70,6 +73,12 @@ import type { DiagnosticOptions, DiagnosticsCapability } from "../capabilities/d
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { PROVIDER_CAPABILITIES, PROVIDER_IDS } from "../providers/types.js";
 import { AuthError, ApiError, NetworkError } from "../lib/errors.js";
+import { assertTestSafeWrite, isTestIsolationViolation } from "../lib/test-isolation.js";
+import {
+  DEFAULT_LOCK_STALE_MS,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  withAsyncFileLock,
+} from "../lib/async-file-lock.js";
 import {
   JUDGE_ROUTE_MODELS,
   judgeDefaultModel,
@@ -495,6 +504,16 @@ export interface InitPrompts {
 export interface InitConfigStore {
   inspect(): Promise<ConfigInspection>;
   write(config: ScoutlineConfig, options?: WriteConfigOptions): Promise<void>;
+  /**
+   * Corrupt-config repair backup hook. The production default store
+   * rechecks the source under the shared config-write lock, rejects a
+   * symlink source (whose bytes are not independent of its target), moves
+   * the still-corrupt live file to `backupPath` via an atomic no-clobber
+   * hard-link plus source unlink, and returns `true` on success or `false`
+   * when another process already repaired the config, the source is a
+   * symlink, the target already exists, or the move fails.
+   */
+  backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
   mergeAgentRules?(
     tools: readonly string[],
     options?: WriteConfigOptions,
@@ -508,10 +527,10 @@ export interface InitConfigStore {
 }
 
 /**
- * Wrap the real `inspectConfig` / `writeConfig` pair as an
- * {@link InitConfigStore}. The default options object is captured per-call
- * so the wizard can pass a temp `filePath` / atomic options through
- * unchanged in tests.
+ * Wrap the real `inspectConfig` / `writeConfig` pair plus the corrupt-file
+ * backup rename as an {@link InitConfigStore}. The default options object
+ * is captured per-call so the wizard can pass a temp `filePath` / atomic
+ * options through unchanged in tests.
  */
 export function createDefaultConfigStore(options: WriteConfigOptions = {}): InitConfigStore {
   return {
@@ -526,6 +545,59 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
         ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
         : options;
       await writeConfig(config, merged);
+    },
+    async backupCorrupt(filePath, backupPath) {
+      assertTestSafeWrite(filePath, "init:backupCorrupt");
+      assertTestSafeWrite(backupPath, "init:backupCorrupt");
+      try {
+        return await withAsyncFileLock(
+          path.dirname(filePath),
+          "config-write",
+          async () => {
+            // Recheck under the shared config-write lock: another process
+            // may have repaired config.json while this terminal waited at
+            // the prompt. Never move a now-valid config aside as corrupt.
+            const inspection = await inspectConfig({ filePath });
+            if (inspection.status === "valid") return false;
+            // Moving a symlink would leave the backup pointing at mutable
+            // target bytes; require the explicit no-backup consent instead.
+            // A missing source falls through so the publish fails with ENOENT.
+            const sourceLstat = await fs.lstat(filePath).catch((err) => {
+              if (isTestIsolationViolation(err)) throw err;
+              return null;
+            });
+            if (sourceLstat?.isSymbolicLink()) return false;
+            try {
+              // Hard-link publish is an atomic no-clobber create on the
+              // destination (EEXIST if the target already exists), so a
+              // concurrent writer cannot be overwritten between a check and
+              // a replace-on-rename. Unlinking the source completes the move
+              // while keeping the backup's bytes and mode independent.
+              await fs.link(filePath, backupPath);
+            } catch (err) {
+              if (isTestIsolationViolation(err)) throw err;
+              return false;
+            }
+            try {
+              await fs.unlink(filePath);
+              return true;
+            } catch (err) {
+              if (isTestIsolationViolation(err)) throw err;
+              // Roll back the new link so a failed move leaves no stray backup.
+              await fs.unlink(backupPath).catch(() => {});
+              return false;
+            }
+          },
+          {
+            timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+            staleMs: DEFAULT_LOCK_STALE_MS,
+            timeoutLabel: "Config write",
+          },
+        );
+      } catch (err) {
+        if (isTestIsolationViolation(err)) throw err;
+        return false;
+      }
     },
     async mergeAgentRules(tools, writeOptions) {
       const merged = writeOptions
@@ -1135,6 +1207,23 @@ async function repairCorruptConfig(
   if (backedUp) {
     deps.writeStderr(`Backed up corrupt config to ${backupPath}.\n`);
   } else {
+    // Another process may have finished repairing the config while this
+    // terminal waited at the prompt. Re-inspect before offering to
+    // clobber: a now-valid config must stay live and must not be reported
+    // as a rename failure. An absent file still takes the rename-failure
+    // path below (today's behavior when the source disappears).
+    let recheck: ConfigInspection | undefined;
+    try {
+      recheck = await deps.configStore.inspect();
+    } catch {
+      recheck = undefined;
+    }
+    if (recheck?.status === "valid") {
+      deps.writeStderr(
+        "config.json is no longer corrupt (another process may have repaired it); aborting repair.\n",
+      );
+      return 1;
+    }
     // Rename failed — we did not create a backup. Re-ask the user so
     // the live file is never clobbered without explicit consent.
     deps.writeStderr("Could not create a backup (rename failed or unsupported by the store).");
@@ -1159,24 +1248,25 @@ async function repairCorruptConfig(
 }
 
 /**
- * Try to rename the corrupt file to the backup path. Returns `true` on
- * success. The implementation prefers a store-supplied rename hook
- * (tests can inject a fake); in production the real store delegates to
- * `fs.rename`. A thrown rename is swallowed and reported as `false` so
- * the caller can re-ask the user.
+ * Try to move the corrupt file to the backup path. Returns `true` on
+ * success. The implementation uses the optional store-supplied
+ * `backupCorrupt` hook (the production default store implements it via an
+ * atomic no-clobber hard-link plus source unlink; tests can inject a fake).
+ * A thrown move is swallowed and reported as `false` so the caller can
+ * re-ask the user, except a test-isolation violation, which is always
+ * rethrown.
  */
 async function backupCorruptFile(
   deps: InitDependencies,
   filePath: string,
   backupPath: string,
 ): Promise<boolean> {
-  const store = deps.configStore as InitConfigStore & {
-    backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
-  };
+  const store = deps.configStore;
   if (typeof store.backupCorrupt === "function") {
     try {
       return await store.backupCorrupt(filePath, backupPath);
-    } catch {
+    } catch (error) {
+      if (isTestIsolationViolation(error)) throw error;
       return false;
     }
   }

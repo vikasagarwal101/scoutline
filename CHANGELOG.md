@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-28
+
 ### Fixed
 
 - **Fallback switch notices name a provider that will run (#608):** when a

@@ -4,6 +4,19 @@
 
 ### Fixed
 
+- **MiniMax and Z.AI vision URL prefetches bound and cancel response streams (#640):**
+  `fetchHttpImageAsDataUri` and `fetchUrlToTempPath` now stream response bodies
+  through `readBoundedResponseBody` (which accepts an optional `AbortSignal`,
+  cancels the reader at most once, and releases the reader lock in `finally`),
+  cancelling immediately on limit breach and removing `arrayBuffer()` size
+  checks. Missing or non-stream bodies fail closed with `VALIDATION_ERROR`,
+  mid-body non-abort read failures map to `NETWORK_ERROR`, abort timers remain
+  armed across the full body read and clear once in `finally` (mapping aborts
+  to `TIMEOUT_ERROR`), and Z.AI writes temp files only after size and format
+  validation. Public size limits (5/8/50 MiB), `fetchImageSource`/`fetchVideoSource`
+  signatures, `ProviderImageFetchResponse` (Brave), and existing no-signal
+  `readBoundedResponseBody` callers are unchanged.
+
 - **You, Exa, Spider, Firecrawl, Linkup, and Tavily readers reject blank content and stop retrying malformed responses (#652):**
   Reader normalizers now reject whitespace-only content (including post-strip
   output on Exa `--no-images`/`--format text` and Tavily `--no-images`) with a

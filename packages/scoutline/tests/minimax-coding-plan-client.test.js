@@ -47,6 +47,21 @@ const TEST_CONFIG = { apiKey: TEST_API_KEY, region: "global", baseUrl: TEST_BASE
 // minimax-adapter.test.js — `makeFetchSequence`/`makeResponse`).
 // ---------------------------------------------------------------------------
 
+function toBodyStream(bytes = new Uint8Array(0)) {
+  const view =
+    bytes instanceof Uint8Array
+      ? bytes
+      : bytes instanceof ArrayBuffer
+        ? new Uint8Array(bytes)
+        : new Uint8Array(0);
+  return new ReadableStream({
+    start(controller) {
+      if (view.byteLength > 0) controller.enqueue(view);
+      controller.close();
+    },
+  });
+}
+
 function makeResponse({ ok = true, status = 200, json, body = "", contentType, arrayBuffer } = {}) {
   return {
     ok,
@@ -60,6 +75,7 @@ function makeResponse({ ok = true, status = 200, json, body = "", contentType, a
       },
     },
     arrayBuffer: arrayBuffer ?? (async () => new ArrayBuffer(0)),
+    ...(body && typeof body === "object" && typeof body.getReader === "function" ? { body } : {}),
   };
 }
 
@@ -872,6 +888,7 @@ describe("convertToDataUri — HTTP source", () => {
         ok: true,
         status: 200,
         contentType: "image/png",
+        body: toBodyStream(bytes),
         arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
       },
     ]);
@@ -889,6 +906,7 @@ describe("convertToDataUri — HTTP source", () => {
         ok: true,
         status: 200,
         contentType: "image/png; charset=utf-8",
+        body: toBodyStream(bytes),
         arrayBuffer: async () => bytes.buffer,
       },
     ]);
@@ -903,6 +921,7 @@ describe("convertToDataUri — HTTP source", () => {
         ok: true,
         status: 200,
         contentType: undefined,
+        body: toBodyStream(bytes),
         arrayBuffer: async () => bytes.buffer,
       },
     ]);
@@ -917,6 +936,7 @@ describe("convertToDataUri — HTTP source", () => {
         ok: true,
         status: 200,
         contentType: "application/octet-stream",
+        body: toBodyStream(bytes),
         arrayBuffer: async () => bytes.buffer,
       },
     ]);
@@ -941,6 +961,7 @@ describe("convertToDataUri — HTTP source", () => {
           ok: true,
           status: 200,
           contentType: sent,
+          body: toBodyStream(bytes),
           arrayBuffer: async () => bytes.buffer,
         },
       ]);
@@ -953,15 +974,36 @@ describe("convertToDataUri — HTTP source", () => {
   });
 
   it("HTTP source larger than 50 MiB → ValidationError with format help", async () => {
-    // 50 MiB + 1 byte. We don't materialize the full buffer — fake
-    // fetch returns an ArrayBuffer that reports its byteLength.
-    const oversized = new ArrayBuffer(50 * 1024 * 1024 + 1);
+    // 50 MiB + 1 byte streamed using a single reusable 64 KiB chunk so the
+    // test exercises incremental byte counting without allocating 50 MiB.
+    const chunk = new Uint8Array(64 * 1024);
+    const targetBytes = 50 * 1024 * 1024 + 1;
+    let emitted = 0;
+    let cancelled = false;
+    const oversizedStream = new ReadableStream({
+      pull(controller) {
+        if (cancelled || emitted >= targetBytes) {
+          controller.close();
+          return;
+        }
+        const remaining = targetBytes - emitted;
+        const next = remaining >= chunk.byteLength ? chunk : chunk.subarray(0, remaining);
+        emitted += next.byteLength;
+        controller.enqueue(next);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
     const { fn } = makeFetchSequence([
       {
         ok: true,
         status: 200,
         contentType: "image/png",
-        arrayBuffer: async () => oversized,
+        body: oversizedStream,
+        arrayBuffer: async () => {
+          throw new Error("arrayBuffer() must not be called for streaming image fetch");
+        },
       },
     ]);
     await assert.rejects(

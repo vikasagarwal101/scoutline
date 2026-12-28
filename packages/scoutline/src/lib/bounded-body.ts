@@ -96,7 +96,7 @@ export async function readBoundedResponseBody(
       if (value) {
         totalBytes += value.byteLength;
         if (totalBytes > maxBytes) {
-          await cancelOnce();
+          void cancelOnce();
           throw new ValidationError(
             `${label} (${totalBytes} bytes) exceeds in-memory ceiling (${Math.round(maxBytes / (1024 * 1024))}MB).`,
             "Use --out <file> to stream large responses directly to disk.",
@@ -119,12 +119,8 @@ export async function readBoundedResponseBody(
     if (signal?.aborted) {
       aborting = true;
     }
-    if (aborting) {
-      // Do not wait on a potentially pending cancel() promise (e.g. tee() branch) during abort.
-      void cancelOnce(signal?.reason);
-    } else {
-      await cancelOnce(signal?.reason);
-    }
+    // Start cancellation without blocking on a pending cancel() promise (e.g. tee()/clone() branch).
+    void cancelOnce(signal?.reason);
     throw err;
   } finally {
     if (signal !== undefined && onAbort !== undefined) {

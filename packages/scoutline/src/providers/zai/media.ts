@@ -307,7 +307,7 @@ async function fetchUrlToTempPath(
       throw new NetworkError("Z.AI vision URL fetch failed");
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       throw new ApiError("Z.AI vision URL fetch failed", response.status);
     }
 
@@ -315,7 +315,7 @@ async function fetchUrlToTempPath(
     if (declaredLength) {
       const n = Number.parseInt(declaredLength, 10);
       if (Number.isFinite(n) && n > maxBytes) {
-        await response.body?.cancel().catch(() => {});
+        void response.body?.cancel().catch(() => {});
         throw new ValidationError(
           `URL exceeds the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB limit`,
           formatHelp,

@@ -635,6 +635,18 @@ describe("MiniMax convertToDataUri — streaming bounds and timer (#640)", () =>
     assert.strictEqual(spy.arrayBufferCalls, 0);
     assert.strictEqual(state.cancelled, true, "must cancel non-2xx response body");
   });
+
+  it("non-2xx cloned Response returns ApiError promptly without blocking on sibling branch cancel", async () => {
+    const original = new Response("error body", { status: 502 });
+    const cloned = original.clone();
+    const start = Date.now();
+    await assert.rejects(
+      () => convertToDataUri("https://example.test/cloned-error.png", { fetch: async () => cloned }),
+      (err) => err instanceof ApiError && err.statusCode === 502,
+    );
+    assert.ok(Date.now() - start < 1000, "non-2xx error must not block on cloned Response cancel()");
+    await original.body?.cancel().catch(() => {});
+  });
 });
 
 // ===========================================================================

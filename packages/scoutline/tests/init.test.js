@@ -3357,6 +3357,46 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
     });
   });
 
+  it("cancel after backup with an empty agentRules object discloses the minimal config state", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{empty-agent-rules\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const minimalConfig = { version: 1, providers: {}, agentRules: {} };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        await fs.writeFile(filePath, JSON.stringify(minimalConfig, null, 2), "utf8");
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /minimal config with no providers/);
+      assert.ok(
+        !/partial agentRules settings/.test(result.stderr),
+        "an empty agentRules object has no recorded choices and is not partial settings",
+      );
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
   it("cancel after backup with a corrupt live config discloses the undetermined state", async (t) => {
     await withTempDir(t, async (dir) => {
       const filePath = path.join(dir, "config.json");

@@ -1271,7 +1271,7 @@ async function repairCorruptConfig(
             stateLine =
               `A populated config.json now exists at ${filePath} (written by this flow or another process); ` +
               `it was left untouched. The backup remains at ${backupPath}.`;
-          } else if (Boolean(config.agentRules)) {
+          } else if (config.agentRules !== undefined && Object.keys(config.agentRules).length > 0) {
             stateLine =
               `config.json currently holds only partial agentRules settings at ${filePath} ` +
               `(not a full provider config). The backup remains at ${backupPath}.`;

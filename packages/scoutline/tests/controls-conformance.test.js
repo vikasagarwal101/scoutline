@@ -3378,6 +3378,17 @@ const ROWS = [
   {
     provider: "openalex",
     capability: "science",
+    control: "author",
+    input: { author: "Smith, John" },
+    expect: "consumed",
+    on: "query",
+    path: "filter",
+    includes: "raw_author_name.search:Smith, John",
+    note: "comma inside search-filter value stays unquoted (#620)",
+  },
+  {
+    provider: "openalex",
+    capability: "science",
     control: "year",
     input: { year: "2018:2022" },
     expect: "consumed",

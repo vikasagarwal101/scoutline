@@ -708,57 +708,73 @@ endobj
       return ["fetch", url, "--pdf", "text", "-O", "json"];
     }
 
-    it("fetch --pdf text extracts the colliding fixture through the compiled CLI without invoking pdftotext", async (t) => {
-      await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
-        const result = await withLoopbackPdf(buildCollidingPdf(), (url) =>
-          runProcess(fetchPdfArgs(url), {
-            env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
-            timeoutMs: 15000,
-          }),
-        );
-        assert.equal(result.code, 0, result.stderr);
-        const parsed = JSON.parse(result.stdout);
-        assert.equal(parsed.success, true);
-        assert.match(parsed.data.content, /Alpha Start/);
-        assert.match(parsed.data.content, /Beta Tail/);
-        assert.match(parsed.data.content, /Other Page Text/);
-        assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
-      });
-    });
+    const posixObserverTest = {
+      skip: process.platform === "win32" ? "requires a POSIX shell observer for pdftotext" : false,
+    };
 
-    it("fetch --pdf text keeps the non-colliding removal control intact through the compiled CLI", async (t) => {
-      await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
-        const result = await withLoopbackPdf(buildCollidingPdf({ includeCollision: false }), (url) =>
-          runProcess(fetchPdfArgs(url), {
-            env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
-            timeoutMs: 15000,
-          }),
-        );
-        assert.equal(result.code, 0, result.stderr);
-        const parsed = JSON.parse(result.stdout);
-        assert.equal(parsed.success, true);
-        assert.match(parsed.data.content, /Alpha Start/);
-        assert.match(parsed.data.content, /Beta Tail/);
-        assert.match(parsed.data.content, /Other Page Text/);
-        assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
-      });
-    });
+    it(
+      "fetch --pdf text extracts the colliding fixture through the compiled CLI without invoking pdftotext",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const result = await withLoopbackPdf(buildCollidingPdf(), (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          const parsed = JSON.parse(result.stdout);
+          assert.equal(parsed.success, true);
+          assert.match(parsed.data.content, /Alpha Start/);
+          assert.match(parsed.data.content, /Beta Tail/);
+          assert.match(parsed.data.content, /Other Page Text/);
+          assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
+        });
+      },
+    );
 
-    it("fetch --pdf text invokes the observer on a low-confidence PDF (positive control)", async (t) => {
-      await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
-        const lowConfidencePdf = Buffer.from(
-          "%PDF-1.4\n1 0 obj\n<< /Length 60 >>\nstream\nBT\n<90A190A2> Tj\nET\nendstream\nendobj\n",
-          "latin1",
-        );
-        const result = await withLoopbackPdf(lowConfidencePdf, (url) =>
-          runProcess(fetchPdfArgs(url), {
-            env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
-            timeoutMs: 15000,
-          }),
-        );
-        assert.equal(result.code, 0, result.stderr);
-        assert.equal(existsSync(markerPath), true, "observer must be invoked on a low-confidence PDF");
-      });
-    });
+    it(
+      "fetch --pdf text keeps the non-colliding removal control intact through the compiled CLI",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const result = await withLoopbackPdf(buildCollidingPdf({ includeCollision: false }), (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          const parsed = JSON.parse(result.stdout);
+          assert.equal(parsed.success, true);
+          assert.match(parsed.data.content, /Alpha Start/);
+          assert.match(parsed.data.content, /Beta Tail/);
+          assert.match(parsed.data.content, /Other Page Text/);
+          assert.equal(existsSync(markerPath), false, "pure Node path must not invoke pdftotext");
+        });
+      },
+    );
+
+    it(
+      "fetch --pdf text invokes the observer on a low-confidence PDF (positive control)",
+      posixObserverTest,
+      async (t) => {
+        await withFakePdftotextObserver(t, async ({ binDir, markerPath }) => {
+          const lowConfidencePdf = Buffer.from(
+            "%PDF-1.4\n1 0 obj\n<< /Length 60 >>\nstream\nBT\n<90A190A2> Tj\nET\nendstream\nendobj\n",
+            "latin1",
+          );
+          const result = await withLoopbackPdf(lowConfidencePdf, (url) =>
+            runProcess(fetchPdfArgs(url), {
+              env: { PATH: binDir, PDTOTEXT_OBSERVER_MARKER: markerPath },
+              timeoutMs: 15000,
+            }),
+          );
+          assert.equal(result.code, 0, result.stderr);
+          assert.equal(existsSync(markerPath), true, "observer must be invoked on a low-confidence PDF");
+        });
+      },
+    );
   });
 });

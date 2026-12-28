@@ -49,6 +49,7 @@ import {
     readSnapshot,
     appendChangeLog,
     publishWatchCapture,
+    parseChangeLogLine,
     readChangeLog,
     WATCH_REGISTRY_FILENAME,
 } from "../dist/lib/watch-store.js";
@@ -983,6 +984,214 @@ describe("watch capture publication validation", () => {
             assert.deepEqual(await listSnapshots(root, target.id), []);
             assert.deepEqual(await readChangeLog(root, target.id), []);
             await assert.rejects(fs.access(path.join(root, target.id, "pending-capture.json")), { code: "ENOENT" });
+        });
+    });
+});
+
+describe("watch state reader validation (#606)", () => {
+    const LIST_FIELDS = ["added", "removed", "changed"];
+    const NON_ARRAY_CASES = [
+        ["null", null],
+        ["string", "just-a-string"],
+        ["number", 0],
+        ["boolean", true],
+        ["object", {}],
+    ];
+    const BAD_ELEMENT_CASES = [
+        ["num_array", [1]],
+        ["mixed_array", ["ok", 2]],
+    ];
+    const TARGET_A = {
+        id: "20260905T120000Z-aaaa",
+        name: "alpha",
+        type: "page",
+        url: "https://example.com/a",
+        keep: 5,
+        createdAt: "2026-09-05T12:00:00.000Z",
+    };
+    const TARGET_B = {
+        id: "20260905T120001Z-bbbb",
+        name: "beta",
+        type: "page",
+        url: "https://example.com/b",
+        keep: 5,
+        createdAt: "2026-09-05T12:00:01.000Z",
+    };
+    const TARGET_RETIRED = {
+        id: "20260904T120000Z-cccc",
+        name: "gamma",
+        type: "page",
+        url: "https://example.com/c",
+        keep: 5,
+        createdAt: "2026-09-04T12:00:00.000Z",
+    };
+
+    function assertListValidationError(err, file, line, field) {
+        assert.ok(err instanceof ValidationError, `expected ValidationError, got ${err}`);
+        assert.equal(err.code, "VALIDATION_ERROR");
+        assert.equal(err.statusCode, 400);
+        assert.equal(err.exitCode, 1);
+        assert.ok(err.message.includes(file), `expected file path in ${err.message}`);
+        assert.ok(err.message.includes(`line ${line}`), `expected line ${line} in ${err.message}`);
+        assert.ok(err.message.includes(field), `expected field "${field}" in ${err.message}`);
+        assert.doesNotMatch(err.message, /TypeError|is not a function/i);
+        return true;
+    }
+
+    it("rejects non-array added/removed/changed values in parseChangeLogLine and readChangeLog", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/a", name: "alpha", now: NOW_1 });
+            const file = path.join(root, target.id, "change-log.jsonl");
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify({ at: NOW_1.toISOString(), kind: "baseline", exit: 0, gen: 1 });
+            for (const field of LIST_FIELDS) {
+                for (const [label, value] of NON_ARRAY_CASES) {
+                    const line = JSON.stringify({
+                        at: NOW_2.toISOString(),
+                        kind: "change",
+                        exit: 1,
+                        gen: 2,
+                        [field]: value,
+                    });
+                    assert.throws(
+                        () => parseChangeLogLine(file, line, 2),
+                        (err) => assertListValidationError(err, file, 2, field),
+                        `parseChangeLogLine ${field}=${label}`,
+                    );
+                    await fs.writeFile(file, `${baseline}\n${line}\n`);
+                    await assert.rejects(
+                        () => readChangeLog(root, target.id),
+                        (err) => assertListValidationError(err, file, 2, field),
+                        `readChangeLog ${field}=${label}`,
+                    );
+                }
+            }
+        });
+    });
+
+    it("rejects arrays containing non-string elements in added/removed/changed", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/a", name: "alpha", now: NOW_1 });
+            const file = path.join(root, target.id, "change-log.jsonl");
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify({ at: NOW_1.toISOString(), kind: "baseline", exit: 0, gen: 1 });
+            for (const field of LIST_FIELDS) {
+                for (const [label, value] of BAD_ELEMENT_CASES) {
+                    const line = JSON.stringify({
+                        at: NOW_2.toISOString(),
+                        kind: "change",
+                        exit: 1,
+                        gen: 2,
+                        [field]: value,
+                    });
+                    assert.throws(
+                        () => parseChangeLogLine(file, line, 2),
+                        (err) => assertListValidationError(err, file, 2, field),
+                        `parseChangeLogLine ${field}=${label}`,
+                    );
+                    await fs.writeFile(file, `${baseline}\n${line}\n`);
+                    await assert.rejects(
+                        () => readChangeLog(root, target.id),
+                        (err) => assertListValidationError(err, file, 2, field),
+                        `readChangeLog ${field}=${label}`,
+                    );
+                }
+            }
+        });
+    });
+
+    it("rejects duplicate live target names on registry read", async (t) => {
+        await withTempDir(t, async (root) => {
+            await fs.writeFile(
+                path.join(root, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({ targets: [TARGET_A, { ...TARGET_B, name: TARGET_A.name }] }),
+            );
+            for (const [label, op] of [
+                ["listTargets", () => listTargets(root)],
+                ["getTarget", () => getTarget(root, TARGET_A.id)],
+                ["findTargetById", () => findTargetById(root, TARGET_A.id)],
+            ]) {
+                await assert.rejects(
+                    op,
+                    (err) => {
+                        assert.ok(err instanceof ValidationError, `${label}: expected ValidationError`);
+                        assert.equal(err.code, "VALIDATION_ERROR");
+                        assert.equal(err.statusCode, 400);
+                        assert.equal(err.exitCode, 1);
+                        assert.ok(err.message.includes(TARGET_A.name), `${label}: message should name "${TARGET_A.name}", got: ${err.message}`);
+                        assert.match(err.message, /duplicate/i);
+                        return true;
+                    },
+                );
+            }
+        });
+    });
+
+    it("rejects duplicate live target ids on registry read", async (t) => {
+        await withTempDir(t, async (root) => {
+            await fs.writeFile(
+                path.join(root, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({ targets: [TARGET_A, { ...TARGET_B, id: TARGET_A.id }] }),
+            );
+            for (const [label, op] of [
+                ["listTargets", () => listTargets(root)],
+                ["getTarget", () => getTarget(root, TARGET_A.name)],
+                ["findTargetById", () => findTargetById(root, TARGET_A.id)],
+            ]) {
+                await assert.rejects(
+                    op,
+                    (err) => {
+                        assert.ok(err instanceof ValidationError, `${label}: expected ValidationError`);
+                        assert.equal(err.code, "VALIDATION_ERROR");
+                        assert.equal(err.statusCode, 400);
+                        assert.equal(err.exitCode, 1);
+                        assert.ok(err.message.includes(TARGET_A.id), `${label}: message should name "${TARGET_A.id}", got: ${err.message}`);
+                        assert.match(err.message, /duplicate/i);
+                        return true;
+                    },
+                );
+            }
+        });
+    });
+
+    it("preserves valid list fields, moved entries, and valid registries with retiredIds/pendingPurges", async (t) => {
+        await withTempDir(t, async (root) => {
+            await fs.writeFile(
+                path.join(root, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({
+                    targets: [TARGET_A, TARGET_B],
+                    retiredIds: [TARGET_RETIRED.id],
+                    pendingPurges: [TARGET_RETIRED],
+                }),
+            );
+            const listed = await listTargets(root);
+            assert.deepEqual(listed, [TARGET_A, TARGET_B]);
+            assert.deepEqual(await getTarget(root, TARGET_A.name), TARGET_A);
+            assert.deepEqual(await findTargetById(root, TARGET_B.id), TARGET_B);
+
+            const file = path.join(root, TARGET_A.id, "change-log.jsonl");
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const lines = [
+                { at: NOW_1.toISOString(), kind: "change", exit: 1, gen: 1 },
+                { at: NOW_1.toISOString(), kind: "change", exit: 1, gen: 2, added: [], removed: [], changed: [] },
+                { at: NOW_2.toISOString(), kind: "change", exit: 1, gen: 3, added: ["a", "b"], removed: ["c"], changed: ["d"] },
+                { at: NOW_2.toISOString(), kind: "moved", exit: 1, gen: 4, finalUrl: "https://example.com/moved", added: [], removed: [], changed: [] },
+                // Out-of-scope controls: invalid date string and truthy non-boolean hashOnly remain accepted.
+                { at: "not a date", kind: "change", exit: 1, gen: 5, hashOnly: "yes", changed: ["(hash)"] },
+            ];
+            await fs.writeFile(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+            const entries = await readChangeLog(root, TARGET_A.id);
+            assert.equal(entries.length, 5);
+            assert.equal(entries[0].added, undefined);
+            assert.deepEqual(entries[1].added, []);
+            assert.deepEqual(entries[2].added, ["a", "b"]);
+            assert.deepEqual(entries[2].removed, ["c"]);
+            assert.deepEqual(entries[2].changed, ["d"]);
+            assert.equal(entries[3].kind, "moved");
+            assert.equal(entries[3].finalUrl, "https://example.com/moved");
+            assert.deepEqual(entries[3].added, []);
+            assert.equal(entries[4].at, "not a date");
+            assert.equal(entries[4].hashOnly, true);
         });
     });
 });

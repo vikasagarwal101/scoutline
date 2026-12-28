@@ -27,6 +27,7 @@ import * as path from "node:path";
 import { main } from "../dist/index.js";
 import { WATCH_HELP, parseWatchArgs } from "../dist/commands/watch.js";
 import { useTempConfigDir } from "./helpers/config-dir-pin.js";
+import { withTempDir } from "./helpers/temp-dir.js";
 
 useTempConfigDir();
 import {
@@ -1439,5 +1440,168 @@ describe("watch review round 3", () => {
         } finally {
             await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
         }
+    });
+});
+
+describe("watch state validation (#606)", () => {
+    const TARGET_A = {
+        id: "20260905T120000Z-aaaa",
+        name: "alpha",
+        type: "page",
+        url: "https://example.com/a",
+        keep: 5,
+        createdAt: "2026-09-05T12:00:00.000Z",
+    };
+    const TARGET_B = {
+        id: "20260905T120001Z-bbbb",
+        name: "beta",
+        type: "page",
+        url: "https://example.com/b",
+        keep: 5,
+        createdAt: "2026-09-05T12:00:01.000Z",
+    };
+    const TARGET_RETIRED = {
+        id: "20260904T120000Z-cccc",
+        name: "gamma",
+        type: "page",
+        url: "https://example.com/c",
+        keep: 5,
+        createdAt: "2026-09-04T12:00:00.000Z",
+    };
+    const LIST_FIELDS = ["added", "removed", "changed"];
+    const NON_ARRAY_CASES = [
+        ["null", null],
+        ["string", "just-a-string"],
+        ["number", 0],
+        ["boolean", true],
+        ["object", {}],
+    ];
+    const BAD_ELEMENT_CASES = [
+        ["num_array", [1]],
+        ["mixed_array", ["ok", 2]],
+    ];
+
+    function assertValidationEnvelope(res, checks, label) {
+        assert.equal(res.code, 1, `${label}: expected exit 1`);
+        assert.equal(res.stdout, "", `${label}: stdout must remain empty`);
+        const env = JSON.parse(res.stderr);
+        assert.equal(env.success, false, `${label}: success must be false`);
+        assert.equal(env.code, "VALIDATION_ERROR", `${label}: expected VALIDATION_ERROR, got ${env.code}`);
+        assert.equal(env.statusCode, 400, `${label}: expected statusCode 400`);
+        assert.equal(typeof env.error, "string", `${label}: error must be a string`);
+        assert.doesNotMatch(env.error, /UNKNOWN_ERROR|TypeError|is not a function|\n\s+at /i, `${label}: unexpected error text: ${env.error}`);
+        for (const needle of checks) {
+            assert.ok(env.error.includes(needle), `${label}: expected "${needle}" in "${env.error}"`);
+        }
+    }
+
+    it("watch feed rejects non-array added/removed/changed for both rss and jsonl", async (t) => {
+        await withTempDir(t, async (dir) => {
+            await fs.writeFile(path.join(dir, WATCH_REGISTRY_FILENAME), JSON.stringify({ targets: [TARGET_A] }));
+            const file = path.join(dir, TARGET_A.id, WATCH_CHANGELOG_FILENAME);
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify({ at: "2026-09-05T12:00:00.000Z", kind: "baseline", exit: 0, gen: 1 });
+            const run = makeRunner(dir);
+            for (const field of LIST_FIELDS) {
+                for (const [label, value] of NON_ARRAY_CASES) {
+                    const bad = JSON.stringify({
+                        at: "2026-09-06T08:05:00.000Z",
+                        kind: "change",
+                        exit: 1,
+                        gen: 2,
+                        [field]: value,
+                    });
+                    await fs.writeFile(file, `${baseline}\n${bad}\n`);
+                    for (const format of ["rss", "jsonl"]) {
+                        const r = await run(["watch", "feed", TARGET_A.id, "--format", format]);
+                        assertValidationEnvelope(r, [file, "line 2", field], `${format} ${field}=${label}`);
+                    }
+                }
+            }
+        });
+    });
+
+    it("watch feed rejects non-string list elements in added/removed/changed for both rss and jsonl", async (t) => {
+        await withTempDir(t, async (dir) => {
+            await fs.writeFile(path.join(dir, WATCH_REGISTRY_FILENAME), JSON.stringify({ targets: [TARGET_A] }));
+            const file = path.join(dir, TARGET_A.id, WATCH_CHANGELOG_FILENAME);
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify({ at: "2026-09-05T12:00:00.000Z", kind: "baseline", exit: 0, gen: 1 });
+            const run = makeRunner(dir);
+            for (const field of LIST_FIELDS) {
+                for (const [label, value] of BAD_ELEMENT_CASES) {
+                    const bad = JSON.stringify({
+                        at: "2026-09-06T08:05:00.000Z",
+                        kind: "change",
+                        exit: 1,
+                        gen: 2,
+                        [field]: value,
+                    });
+                    await fs.writeFile(file, `${baseline}\n${bad}\n`);
+                    for (const format of ["rss", "jsonl"]) {
+                        const r = await run(["watch", "feed", TARGET_A.id, "--format", format]);
+                        assertValidationEnvelope(r, [file, "line 2", field], `${format} ${field}=${label}`);
+                    }
+                }
+            }
+        });
+    });
+
+    it("watch list rejects duplicate live target names", async (t) => {
+        await withTempDir(t, async (dir) => {
+            await fs.writeFile(
+                path.join(dir, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({ targets: [TARGET_A, { ...TARGET_B, name: TARGET_A.name }] }),
+            );
+            const r = await makeRunner(dir)(["watch", "list"]);
+            assertValidationEnvelope(r, ["duplicate", TARGET_A.name], "watch list dup name");
+        });
+    });
+
+    it("watch list rejects duplicate live target ids", async (t) => {
+        await withTempDir(t, async (dir) => {
+            await fs.writeFile(
+                path.join(dir, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({ targets: [TARGET_A, { ...TARGET_B, id: TARGET_A.id }] }),
+            );
+            const r = await makeRunner(dir)(["watch", "list"]);
+            assertValidationEnvelope(r, ["duplicate", TARGET_A.id], "watch list dup id");
+        });
+    });
+
+    it("preserves valid feed entries (omitted, empty, string arrays, moved) and valid registries", async (t) => {
+        await withTempDir(t, async (dir) => {
+            await fs.writeFile(
+                path.join(dir, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({
+                    targets: [TARGET_A, TARGET_B],
+                    retiredIds: [TARGET_RETIRED.id],
+                    pendingPurges: [TARGET_RETIRED],
+                }),
+            );
+            const run = makeRunner(dir);
+            const list = await run(["watch", "list"]);
+            assert.equal(list.code, 0, list.stderr);
+            assert.equal(JSON.parse(list.stdout).total, 2);
+
+            const file = path.join(dir, TARGET_A.id, WATCH_CHANGELOG_FILENAME);
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const logText = [
+                { at: "2026-09-05T12:00:00.000Z", kind: "change", exit: 1, gen: 1 },
+                { at: "2026-09-05T12:01:00.000Z", kind: "change", exit: 1, gen: 2, added: ["a", "b"], removed: ["c"], changed: ["d"] },
+                { at: "2026-09-06T08:05:00.000Z", kind: "moved", exit: 1, gen: 3, finalUrl: "https://example.com/moved", added: [], removed: [], changed: [] },
+            ].map((l) => JSON.stringify(l)).join("\n") + "\n";
+            await fs.writeFile(file, logText);
+
+            const jsonl = await run(["watch", "feed", TARGET_A.id, "--format", "jsonl"]);
+            assert.equal(jsonl.code, 0, jsonl.stderr);
+            assert.equal(jsonl.stdout, logText);
+
+            const rss = await run(["watch", "feed", TARGET_A.id, "--format", "rss"]);
+            assert.equal(rss.code, 0, rss.stderr);
+            assert.match(rss.stdout, /<title>changed: \(content only\)<\/title>/);
+            assert.match(rss.stdout, /<description>added: a, b; removed: c; changed: d<\/description>/);
+            assert.match(rss.stdout, /<title>moved: https:\/\/example\.com\/moved<\/title>/);
+        });
     });
 });

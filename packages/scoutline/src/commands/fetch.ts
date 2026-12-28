@@ -57,6 +57,31 @@ const REQUEST_BODY_HEADERS = new Set([
   "content-type",
 ]);
 
+/**
+ * Issue #601: RFC 9110 HTTP field syntax. A field name is a non-empty
+ * `token`; a field value may contain visible ASCII (0x21-0x7E), space,
+ * horizontal tab, and obs-text (0x80-0xFF). CR, LF, NUL and other C0
+ * controls, DEL (0x7F), and code points above 0xFF are rejected before
+ * transport — undici either raises on them or fails at fetch time.
+ */
+const HTTP_FIELD_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HTTP_FIELD_VALUE = /^[\t\u0020-\u007e\u0080-\u00ff]*$/;
+
+function assertValidHeaderOperand(operand: string, name: string, value: string): void {
+  if (!HTTP_FIELD_NAME.test(name)) {
+    throw new ValidationError(
+      `Invalid --header operand ${JSON.stringify(operand)}: field name ${JSON.stringify(name)} is not valid HTTP field syntax.`,
+      'Use "Name: value" with an RFC 9110 token name and a value containing visible ASCII, space, tab, or obs-text (U+0080–U+00FF).',
+    );
+  }
+  if (!HTTP_FIELD_VALUE.test(value)) {
+    throw new ValidationError(
+      `Invalid --header operand ${JSON.stringify(operand)}: field value is not valid HTTP field syntax.`,
+      'Use "Name: value" with an RFC 9110 token name and a value containing visible ASCII, space, tab, or obs-text (U+0080–U+00FF).',
+    );
+  }
+}
+
 export const FETCH_HELP = `
 scoutline fetch <url> [options] - Direct, binary-safe HTTP client
 
@@ -316,17 +341,32 @@ export async function executeFetch(
 
   if (options.headers) {
     for (const h of options.headers) {
-      const colonIdx = h.indexOf(":");
-      if (colonIdx > 0) {
-        const k = h.slice(0, colonIdx).trim();
-        const v = h.slice(colonIdx + 1).trim();
-        // Issue #462: field names are case-insensitive (RFC 9110 §5.1), so
-        // an override replaces the default it names whatever its spelling.
-        // Two spellings in one record are one field to fetch, which would
-        // send the default and the override as a single joined value.
-        const existing = Object.keys(reqHeaders).find((key) => key.toLowerCase() === k.toLowerCase());
-        reqHeaders[existing ?? k] = v;
+      if (typeof h !== "string") {
+        throw new ValidationError(
+          `Invalid --header operand ${JSON.stringify(h) ?? String(h)}: expected a "Header: Value" string.`,
+          'Use "Name: value" with an RFC 9110 token name and a value containing visible ASCII, space, tab, or obs-text (U+0080–U+00FF).',
+        );
       }
+      const colonIdx = h.indexOf(":");
+      if (colonIdx < 0) {
+        throw new ValidationError(
+          `Invalid --header operand ${JSON.stringify(h)}: expected "Header: Value".`,
+          'Example: -H "Authorization: Bearer token"',
+        );
+      }
+      const k = h.slice(0, colonIdx).trim();
+      const v = h.slice(colonIdx + 1).trim();
+      // Issue #601: reject invalid HTTP field syntax before transport so it
+      // is VALIDATION_ERROR naming the operand, never a silent drop or a
+      // NETWORK_ERROR from undici. The #462 case-insensitive override below
+      // runs only after both the name and value are proven well-formed.
+      assertValidHeaderOperand(h, k, v);
+      // Issue #462: field names are case-insensitive (RFC 9110 §5.1), so
+      // an override replaces the default it names whatever its spelling.
+      // Two spellings in one record are one field to fetch, which would
+      // send the default and the override as a single joined value.
+      const existing = Object.keys(reqHeaders).find((key) => key.toLowerCase() === k.toLowerCase());
+      reqHeaders[existing ?? k] = v;
     }
   }
 

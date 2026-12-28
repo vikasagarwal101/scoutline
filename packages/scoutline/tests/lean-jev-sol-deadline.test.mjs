@@ -39,9 +39,32 @@ const candidateInput = {
   depBindings: {},
 };
 
+// Capture host scheduling primitives at module load, before any row replaces
+// globalThis timers with recording fakes. Fixture-owned deadlines must still
+// fire when the mocked production timers are never armed or never settle.
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
+const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
+const FIXTURE_DEADLINE_MS = 1_500;
+
+class FixtureDeadlineError extends Error {}
+
+function boundedAwait(operation, description, timeoutMs = FIXTURE_DEADLINE_MS) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = REAL_SET_TIMEOUT(() => {
+      reject(
+        new FixtureDeadlineError(
+          `fixture-owned deadline (${timeoutMs}ms) expired while waiting for ${description}`,
+        ),
+      );
+    }, timeoutMs);
+  });
+  return Promise.race([operation, deadline]).finally(() => {
+    REAL_CLEAR_TIMEOUT(timer);
+  });
+}
+
 async function controlledDeadline(method, budget, configured, expire, expectedDelay) {
-  const originalSet = globalThis.setTimeout;
-  const originalClear = globalThis.clearTimeout;
   const active = new Set();
   const scheduled = [];
   const caller = new AbortController();
@@ -50,14 +73,14 @@ async function controlledDeadline(method, budget, configured, expire, expectedDe
   let admissions = 0;
   let settled;
   const events = [];
-  globalThis.setTimeout = (callback, delay) => {
-    const timer = { callback, delay };
-    active.add(timer);
-    scheduled.push(timer);
-    return timer;
-  };
-  globalThis.clearTimeout = (timer) => active.delete(timer);
   try {
+    globalThis.setTimeout = (callback, delay) => {
+      const timer = { callback, delay };
+      active.add(timer);
+      scheduled.push(timer);
+      return timer;
+    };
+    globalThis.clearTimeout = (timer) => active.delete(timer);
     const profile = tsr.createTypesafeJudge({
       apiKey: CONFIG.apiKey,
       now: () => 0,
@@ -82,7 +105,10 @@ async function controlledDeadline(method, budget, configured, expire, expectedDe
     } else {
       caller.abort();
     }
-    const error = await settled;
+    const error = await boundedAwait(
+      settled,
+      `${method} ${expire ? "timeout" : "cancellation"} settlement (budget=${String(budget)})`,
+    );
     assert.equal(error.code, expire ? "TYPESAFE_TIMEOUT" : "TYPESAFE_CANCELLED");
     assert.equal(error.remoteWorkUncertain, true);
     assert.equal(ownedSignal.aborted, true);
@@ -92,10 +118,22 @@ async function controlledDeadline(method, budget, configured, expire, expectedDe
     assert.equal(events[0].outcome, error.code);
     assert.equal(active.size, 0, "every owned timer is disposed");
   } finally {
+    // Restore the real host timers first, even when settlement was withheld;
+    // a leaked recording fake would stall or poison later rows.
+    globalThis.setTimeout = REAL_SET_TIMEOUT;
+    globalThis.clearTimeout = REAL_CLEAR_TIMEOUT;
     caller.abort();
-    await settled;
-    globalThis.setTimeout = originalSet;
-    globalThis.clearTimeout = originalClear;
+    if (settled !== undefined) {
+      try {
+        await boundedAwait(
+          settled,
+          `${method} cleanup settlement (budget=${String(budget)})`,
+        );
+      } catch {
+        // Cleanup is bounded too: never let a still-pending operation replace
+        // the primary failure or stall the row.
+      }
+    }
   }
 }
 
@@ -185,8 +223,9 @@ test("late header response after timeout disposes its unread body", async () => 
   });
   let result;
   try {
-    await profile.judge(INPUT);
+    await boundedAwait(profile.judge(INPUT), "late header response timeout settlement");
   } catch (error) {
+    if (error instanceof FixtureDeadlineError) throw error;
     result = error;
   }
   assert.equal(result.code, "TYPESAFE_TIMEOUT");
@@ -225,8 +264,12 @@ async function clampedDispatch(runBudgetMs, stalledBody = true) {
   const started = performance.now();
   let error;
   try {
-    await profile.judge(INPUT, { timeoutMs: runBudgetMs });
+    await boundedAwait(
+      profile.judge(INPUT, { timeoutMs: runBudgetMs }),
+      `stalled-body judge dispatch settlement (runBudgetMs=${String(runBudgetMs)}, stalledBody=${String(stalledBody)})`,
+    );
   } catch (caught) {
+    if (caught instanceof FixtureDeadlineError) throw caught;
     error = caught;
   }
   return { elapsed: performance.now() - started, error, cancelled };
@@ -282,4 +325,24 @@ test("expired dispatch clock preempts both valid payload and malformed usage", a
     assert.equal(calls, 1);
     assert.equal(ownedSignal.aborted, true);
   }
+});
+
+test("fixture deadlines restore host timers between rows", async () => {
+  assert.equal(
+    globalThis.setTimeout,
+    REAL_SET_TIMEOUT,
+    "global setTimeout must be restored to the host implementation after fixture rows",
+  );
+  assert.equal(
+    globalThis.clearTimeout,
+    REAL_CLEAR_TIMEOUT,
+    "global clearTimeout must be restored to the host implementation after fixture rows",
+  );
+  const fired = await boundedAwait(
+    new Promise((resolve) => {
+      globalThis.setTimeout(() => resolve(true), 1);
+    }),
+    "host scheduler timer after fixture cleanup",
+  );
+  assert.equal(fired, true);
 });

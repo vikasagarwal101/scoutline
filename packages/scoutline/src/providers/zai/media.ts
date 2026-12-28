@@ -26,6 +26,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { readBoundedResponseBody } from "../../lib/bounded-body.js";
 import {
   ApiError,
   FileError,
@@ -291,60 +292,84 @@ async function fetchUrlToTempPath(
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ZAI_FETCH_TIMEOUT_MS);
-  let response: Response;
   try {
-    response = await fetch(url, {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: { "User-Agent": ZAI_FETCH_USER_AGENT },
-    });
-  } catch (error) {
-    clearTimeout(timer);
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new TimeoutError(ZAI_FETCH_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        signal: controller.signal,
+        redirect: "follow",
+        headers: { "User-Agent": ZAI_FETCH_USER_AGENT },
+      });
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+        throw new TimeoutError(ZAI_FETCH_TIMEOUT_MS);
+      }
+      throw new NetworkError("Z.AI vision URL fetch failed");
     }
-    throw new NetworkError("Z.AI vision URL fetch failed");
-  }
-  clearTimeout(timer);
-  if (!response.ok) {
-    throw new ApiError("Z.AI vision URL fetch failed", response.status);
-  }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new ApiError("Z.AI vision URL fetch failed", response.status);
+    }
 
-  const declaredLength = response.headers.get("content-length");
-  if (declaredLength) {
-    const n = Number.parseInt(declaredLength, 10);
-    if (Number.isFinite(n) && n > maxBytes) {
+    const declaredLength = response.headers.get("content-length");
+    if (declaredLength) {
+      const n = Number.parseInt(declaredLength, 10);
+      if (Number.isFinite(n) && n > maxBytes) {
+        void response.body?.cancel().catch(() => {});
+        throw new ValidationError(
+          `URL exceeds the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB limit`,
+          formatHelp,
+        );
+      }
+    }
+
+    if (!response.body || typeof response.body.getReader !== "function") {
       throw new ValidationError(
-        `URL exceeds the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB limit`,
+        "Z.AI vision URL fetch response provides no bounded-readable body stream.",
         formatHelp,
       );
     }
-  }
 
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > maxBytes) {
-    throw new ValidationError(
-      `URL exceeds the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB limit`,
-      formatHelp,
+    let buffer: Buffer;
+    try {
+      buffer = await readBoundedResponseBody(
+        response.body,
+        maxBytes,
+        "URL prefetch size",
+        controller.signal,
+      );
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw new TimeoutError(ZAI_FETCH_TIMEOUT_MS);
+      }
+      if (err instanceof ValidationError) {
+        throw new ValidationError(
+          `URL exceeds the ${(maxBytes / 1024 / 1024).toFixed(0)} MiB limit`,
+          formatHelp,
+        );
+      }
+      throw new NetworkError("Z.AI vision URL fetch failed");
+    }
+
+    const ext =
+      contentTypeToExtension(response.headers.get("content-type")) ??
+      path.extname(new URL(url).pathname).toLowerCase();
+    if (!ext || !extensions.includes(ext)) {
+      throw new ValidationError(
+        `Unsupported media format from URL: ${ext || "(no extension)"}`,
+        formatHelp,
+      );
+    }
+
+    const tempPath = path.join(
+      os.tmpdir(),
+      `scoutline-vision-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`,
     );
+    await fs.promises.writeFile(tempPath, buffer);
+    return tempPath;
+  } finally {
+    clearTimeout(timer);
   }
-
-  const ext =
-    contentTypeToExtension(response.headers.get("content-type")) ??
-    path.extname(new URL(url).pathname).toLowerCase();
-  if (!ext || !extensions.includes(ext)) {
-    throw new ValidationError(
-      `Unsupported media format from URL: ${ext || "(no extension)"}`,
-      formatHelp,
-    );
-  }
-
-  const tempPath = path.join(
-    os.tmpdir(),
-    `scoutline-vision-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`,
-  );
-  await fs.promises.writeFile(tempPath, buffer);
-  return tempPath;
 }
 
 /**

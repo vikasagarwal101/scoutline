@@ -447,14 +447,20 @@ function makeMiniMaxVisionCapability(rawResult) {
     const which = i++;
     if (which === 0) {
       // Image fetch (PNG bytes).
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       return {
         ok: true,
         status: 200,
         text: async () => "",
         json: async () => ({}),
         headers: { get: (name) => (name.toLowerCase() === "content-type" ? "image/png" : null) },
-        arrayBuffer: async () =>
-          new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(pngBytes);
+            controller.close();
+          },
+        }),
+        arrayBuffer: async () => pngBytes.buffer,
       };
     }
     // VLM response.

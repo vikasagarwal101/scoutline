@@ -33,6 +33,7 @@ import * as fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
+import { readBoundedResponseBody } from "../../lib/bounded-body.js";
 import {
   ApiError,
   FileError,
@@ -40,7 +41,7 @@ import {
   TimeoutError,
   ValidationError,
 } from "../../lib/errors.js";
-import type { ProviderImageFetch } from "../types.js";
+import type { ProviderQuotaFetchResponse } from "../types.js";
 import { getGlobalFetch } from "../types.js";
 
 // ---------------------------------------------------------------------------
@@ -182,13 +183,30 @@ function detectMimeFromContentType(contentType: string | null): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * MiniMax-local fetch response interface for HTTP image prefetch.
+ * Keeps shared `ProviderImageFetchResponse` (also used by Brave) untouched
+ * while exposing optional `body` so missing/non-stream bodies fail closed at
+ * runtime without breaking unrelated provider test doubles.
+ */
+export interface MiniMaxImageFetchResponse extends ProviderQuotaFetchResponse {
+  readonly headers: { get(name: string): string | null };
+  readonly body?: ReadableStream<Uint8Array> | null;
+  arrayBuffer?(): Promise<ArrayBuffer>;
+}
+
+export type MiniMaxImageFetch = (
+  input: string | URL,
+  init: Record<string, unknown>,
+) => Promise<MiniMaxImageFetchResponse>;
+
+/**
  * Injectable dependencies for `convertToDataUri`. Fetch and timer
  * injection mirror the `MiniMaxQuotaClientDeps` pattern in
  * `quota-client.ts` so a unit test can drive the HTTP branch
  * deterministically without real network I/O.
  */
 export interface ConvertToDataUriDeps {
-  readonly fetch?: ProviderImageFetch;
+  readonly fetch?: MiniMaxImageFetch;
   readonly setTimeout?: typeof setTimeout;
   readonly clearTimeout?: typeof clearTimeout;
 }
@@ -234,7 +252,7 @@ async function fetchHttpImageAsDataUri(
   source: string,
   deps: ConvertToDataUriDeps,
 ): Promise<string> {
-  const f = deps.fetch ?? getGlobalFetch<ProviderImageFetch>();
+  const f = deps.fetch ?? getGlobalFetch<MiniMaxImageFetch>();
   const setT = deps.setTimeout ?? setTimeout;
   const clearT = deps.clearTimeout ?? clearTimeout;
   const timeoutMs = MINIMAX_IMAGE_FETCH_TIMEOUT_MS;
@@ -246,29 +264,57 @@ async function fetchHttpImageAsDataUri(
       method: "GET",
       signal: controller.signal,
     });
-    clearT(timeoutId);
     if (!res.ok) {
-      await res.text().catch(() => {});
+      void res.body?.cancel().catch(() => {});
       throw new ApiError(`Failed to download image: HTTP ${res.status}`, res.status);
     }
     const contentType = res.headers.get("content-type");
     const mime = detectMimeFromContentType(contentType);
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength > MINIMAX_MAX_IMAGE_BYTES) {
+    if (!res.body || typeof res.body.getReader !== "function") {
       throw new ValidationError(
-        `Image too large (${(buf.byteLength / 1024 / 1024).toFixed(2)} MiB). ` +
-          `Maximum is ${(MINIMAX_MAX_IMAGE_BYTES / 1024 / 1024).toFixed(0)} MiB.`,
+        "Image fetch response provides no bounded-readable body stream.",
         MINIMAX_IMAGE_FORMAT_HELP,
       );
     }
-    return `data:${mime};base64,${Buffer.from(buf).toString("base64")}`;
-  } catch (err) {
-    clearT(timeoutId);
-    if (err instanceof ValidationError || err instanceof ApiError) throw err;
-    if (err instanceof Error) {
-      if (err.name === "AbortError") {
+    let buf: Buffer;
+    try {
+      buf = await readBoundedResponseBody(
+        res.body,
+        MINIMAX_MAX_IMAGE_BYTES,
+        "Image size",
+        controller.signal,
+      );
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         throw new TimeoutError(timeoutMs);
       }
+      if (err instanceof ValidationError) {
+        const bytesMatch = /\((\d+) bytes\)/.exec(err.message);
+        const detail = bytesMatch
+          ? `${(Number(bytesMatch[1]) / 1024 / 1024).toFixed(2)} MiB`
+          : `exceeds ${(MINIMAX_MAX_IMAGE_BYTES / 1024 / 1024).toFixed(0)} MiB`;
+        throw new ValidationError(
+          `Image too large (${detail}). ` +
+            `Maximum is ${(MINIMAX_MAX_IMAGE_BYTES / 1024 / 1024).toFixed(0)} MiB.`,
+          MINIMAX_IMAGE_FORMAT_HELP,
+        );
+      }
+      throw new NetworkError("MiniMax image fetch network error");
+    }
+    return `data:${mime};base64,${buf.toString("base64")}`;
+  } catch (err) {
+    if (
+      err instanceof ValidationError ||
+      err instanceof ApiError ||
+      err instanceof TimeoutError ||
+      err instanceof NetworkError
+    ) {
+      throw err;
+    }
+    if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw new TimeoutError(timeoutMs);
+    }
+    if (err instanceof Error) {
       const lower = err.message.toLowerCase();
       if (
         lower.includes("fetch") ||
@@ -281,6 +327,8 @@ async function fetchHttpImageAsDataUri(
       }
     }
     throw err;
+  } finally {
+    clearT(timeoutId);
   }
 }
 

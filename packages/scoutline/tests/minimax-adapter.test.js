@@ -52,6 +52,21 @@ const VISION_REQUEST = {
 // Response-shaped objects in sequence.
 // ---------------------------------------------------------------------------
 
+function toBodyStream(bytes = new Uint8Array(0)) {
+  const view =
+    bytes instanceof Uint8Array
+      ? bytes
+      : bytes instanceof ArrayBuffer
+        ? new Uint8Array(bytes)
+        : new Uint8Array(0);
+  return new ReadableStream({
+    start(controller) {
+      if (view.byteLength > 0) controller.enqueue(view);
+      controller.close();
+    },
+  });
+}
+
 function makeResponse({
   ok = true,
   status = 200,
@@ -73,6 +88,7 @@ function makeResponse({
       },
     },
     arrayBuffer: arrayBuffer ?? (async () => new ArrayBuffer(0)),
+    ...(body && typeof body === "object" && typeof body.getReader === "function" ? { body } : {}),
   };
 }
 
@@ -717,7 +733,7 @@ describe("MiniMax Vision Adapter — interpret-image mapping (P3-03)", () => {
         status: 200,
         headers: { get: (name) => (name.toLowerCase() === "content-type" ? "image/png" : null) },
         arrayBuffer: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47]).buffer,
-        body: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        body: toBodyStream(Buffer.from([0x89, 0x50, 0x4e, 0x47])),
       },
     });
     const out = await adapter.vision.invoke(VISION_REQUEST);
@@ -771,7 +787,7 @@ describe("MiniMax Vision Adapter — response normalization (P3-03)", () => {
         ? { ...visionResult, ...envelope }
         : { ...envelope };
     const { fn } = makeFetchSequence([
-      { ok: true, status: 200, contentType: "image/png" },
+      { ok: true, status: 200, contentType: "image/png", body: toBodyStream() },
       { ok: true, status: 200, json: vlmPayload, body: "" },
     ]);
     const descriptor = createMiniMaxDescriptor({ transport: { fetch: fn } });
@@ -810,7 +826,7 @@ describe("MiniMax Vision Adapter — failure normalization (P3-03)", () => {
     // transport's typed-error pathway).
     const status = error instanceof AuthError ? 401 : 500;
     const responses = [
-      { ok: true, status: 200, contentType: "image/png" },
+      { ok: true, status: 200, contentType: "image/png", body: toBodyStream() },
       { ok: false, status, body: "" },
     ];
     const { fn } = makeFetchSequence(responses);
@@ -849,7 +865,7 @@ describe("MiniMax Vision Adapter — cache bypass (P3-03, FR-022)", () => {
     };
     const { adapter } = makeAdapter({
       vision: { content: "text" },
-      image: { ok: true, status: 200, contentType: "image/png" },
+      image: { ok: true, status: 200, contentType: "image/png", body: toBodyStream() },
     });
     const sleeps = [];
     const out = await executeProviderOperation(
@@ -864,7 +880,7 @@ describe("MiniMax Vision Adapter — cache bypass (P3-03, FR-022)", () => {
 });
 
 describe("MiniMax Vision Adapter — shared execution owns retries (P3-03)", () => {
-  const imageResp = { ok: true, status: 200, contentType: "image/png" };
+  const imageResp = { ok: true, status: 200, contentType: "image/png", body: toBodyStream() };
 
   it("transient-then-success: exactly two transport attempts, one injected delay", async () => {
     // Each retry performs an HTTP image fetch before the VLM call. The
@@ -1012,7 +1028,7 @@ describe("MiniMax Vision Adapter — specialized mapping routing (P5-04)", () =>
       // payload must include `base_resp: { status_code: 0 }` to satisfy
       // the direct transport's envelope validation.
       const responses = [
-        { ok: true, status: 200, contentType: "image/png" },
+        { ok: true, status: 200, contentType: "image/png", body: toBodyStream() },
         {
           ok: true,
           status: 200,

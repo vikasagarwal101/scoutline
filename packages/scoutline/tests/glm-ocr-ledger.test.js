@@ -358,6 +358,16 @@ describe("glm-ocr T4 — minimax extract-text byte-identity (pin)", () => {
         text: async () => "",
         json: async () => resp.json,
         headers: { get: () => resp.contentType ?? null },
+        ...(resp.arrayBuffer
+          ? {
+              body: new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new Uint8Array(resp.arrayBuffer));
+                  controller.close();
+                },
+              }),
+            }
+          : {}),
         arrayBuffer: async () => resp.arrayBuffer ?? new ArrayBuffer(0),
       };
     };

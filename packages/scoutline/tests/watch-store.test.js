@@ -1154,6 +1154,42 @@ describe("watch state reader validation (#606)", () => {
         });
     });
 
+    it("reports duplicate live target id before an earlier duplicate live target name", async (t) => {
+        await withTempDir(t, async (root) => {
+            await fs.writeFile(
+                path.join(root, WATCH_REGISTRY_FILENAME),
+                JSON.stringify({
+                    targets: [
+                        TARGET_A,
+                        { ...TARGET_B, name: TARGET_A.name },
+                        { ...TARGET_RETIRED, id: TARGET_A.id },
+                    ],
+                }),
+            );
+            for (const [label, op] of [
+                ["listTargets", () => listTargets(root)],
+                ["getTarget", () => getTarget(root, TARGET_A.name)],
+                ["findTargetById", () => findTargetById(root, TARGET_A.id)],
+            ]) {
+                await assert.rejects(
+                    op,
+                    (err) => {
+                        assert.ok(err instanceof ValidationError, `${label}: expected ValidationError`);
+                        assert.equal(err.code, "VALIDATION_ERROR");
+                        assert.equal(err.statusCode, 400);
+                        assert.equal(err.exitCode, 1);
+                        assert.equal(
+                            err.message,
+                            `watch targets.json has duplicate live target id "${TARGET_A.id}".`,
+                            `${label}: expected duplicate-id error before earlier duplicate name`,
+                        );
+                        return true;
+                    },
+                );
+            }
+        });
+    });
+
     it("preserves valid list fields, moved entries, and valid registries with retiredIds/pendingPurges", async (t) => {
         await withTempDir(t, async (root) => {
             await fs.writeFile(

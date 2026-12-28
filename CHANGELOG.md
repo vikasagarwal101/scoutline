@@ -74,6 +74,20 @@
 - **Help does not refresh provider quota (#639):** `doctor` and `quota` help
   invocations no longer make quota requests or write shared quota state.
 
+- **Science suppliers reject wrong-typed HTTP 200 fields (#642):** the
+  OpenAlex, Crossref, and Europe PMC normalizers now reject a wrong-typed
+  required field or container (OpenAlex `authorships`, `title`, `doi`,
+  `ids.pmid`, `abstract_inverted_index`, and `id` or `ids.doi` when either is
+  the value that supplies the work's url or DOI; Crossref `author`, `title`,
+  `URL`; Europe PMC `firstPublicationDate`, `title`) with a sanitized
+  `API_ERROR` (`<supplier> returned a malformed response`, `retryable: false`,
+  one request) instead of a raw `UNKNOWN_ERROR` crash or a non-string title or
+  url. A wrong-typed OpenAlex optional field is omitted while the rest of
+  the work is still returned, and an OpenAlex `science get` response that
+  carries no work identity (an empty object or an error envelope) is the
+  existing 404 no-work error instead of an empty `{title:"",url:""}` work.
+  Valid responses and identifier normalization are unchanged.
+
 - **Jina Reader rejects malformed responses (#641):** empty content or wrong-typed
   reader fields now cause a provider error instead of reporting a successful
   read or caching an invalid result. Valid Markdown and text reads are unchanged.

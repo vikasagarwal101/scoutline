@@ -47,6 +47,7 @@ import { MAX_BUFFERED_RESPONSE_BYTES } from "../dist/lib/bounded-body.js";
 import { createOpenalexDescriptor } from "../dist/providers/openalex/adapter.js";
 import { BUILT_IN_PROVIDER_DESCRIPTORS } from "../dist/providers/registry.js";
 import { ApiError, AuthError, QuotaError, TimeoutError, UnsupportedOptionError, ValidationError } from "../dist/lib/errors.js";
+import { executeProviderOperation } from "../dist/lib/execution.js";
 
 // ---------------------------------------------------------------------------
 // Fixture — real-shape OpenAlex works JSON (PRD AC-7d verbatim wire
@@ -1418,5 +1419,267 @@ describe("openalex abort signal threading and honest cancellation (#151)", () =>
         return true;
       },
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wrong-typed HTTP 200 fields (#642)
+//
+// GROUND: issue #642 — the normalizer trusted the declared wire types, so a
+// wrong-typed HTTP 200 field either crashed with a raw TypeError (surfacing
+// as UNKNOWN_ERROR) or emitted a contract-violating ScienceWork (a
+// non-string title/url, a fabricated identifier). Required identity fields
+// and containers reject with the established sibling malformed-response
+// ApiError — the shared science transport boundary's wording — and the
+// rejection is terminal: a wrong-typed body does not change on retry. An
+// OPTIONAL field with a wrong wire type is omitted; the rest of the work is
+// still emitted.
+// ---------------------------------------------------------------------------
+
+/** The sanitized rejection every wrong-typed required field produces. */
+function isMalformedOpenalexResponse(error) {
+  return (
+    error instanceof ApiError &&
+    error.code === "API_ERROR" &&
+    error.statusCode === 500 &&
+    error.retryable === false &&
+    error.retryableExplicit === true &&
+    error.message === "OpenAlex returned a malformed response"
+  );
+}
+
+/** A deep copy of the valid fixture work with `mutate` applied. */
+function workWith(mutate) {
+  const work = structuredClone(WORK_DEEP_LEARNING);
+  mutate(work);
+  return work;
+}
+
+/** One OpenAlex search carrying `work`; returns the single mapped work. */
+async function searchWork(work) {
+  const { adapter } = makeAdapter({ meta: { count: 1 }, results: [work] });
+  const [first] = await adapter.science.search.invoke({ query: "deep learning" });
+  return first;
+}
+
+/** Entry points: [name, invoke, response carrying one work]. */
+const OPENALEX_ENTRY_POINTS = [
+  [
+    "openalex search",
+    (adapter) => adapter.science.search.invoke({ query: "deep learning" }),
+    (work) => ({ meta: { count: 1 }, results: [work] }),
+  ],
+  [
+    "openalex get by DOI",
+    (adapter) => adapter.science.get.invoke({ identifier: "10.1038/nature12373" }),
+    (work) => work,
+  ],
+];
+
+/** Required identity, identifier and container fields: [label, mutate]. */
+const OPENALEX_WRONG_TYPED_FIELDS = [
+  ["authorships as a string", (w) => { w.authorships = "Ada Lovelace"; }],
+  [
+    "authorships as an object",
+    (w) => { w.authorships = { author: { display_name: "Ada Lovelace" } }; },
+  ],
+  ["title as a number", (w) => { w.title = 123; }],
+  ["title as an object", (w) => { w.title = { display_name: "Deep learning" }; }],
+  ["id as a number (the url fallback)", (w) => { w.id = 123; w.primary_location = null; }],
+  [
+    "landing_page_url as a number (the url source)",
+    (w) => { w.primary_location.landing_page_url = 123; },
+  ],
+  ["doi as a number", (w) => { w.doi = 123; }],
+  ["ids.doi as a number", (w) => { w.doi = null; w.ids = { doi: 123, pmid: null }; }],
+  ["ids.pmid as a number", (w) => { w.ids = { pmid: 23903748 }; }],
+  ["ids.pmid as an object", (w) => { w.ids = { pmid: { id: 23903748 } }; }],
+  [
+    "abstract_inverted_index holding non-array positions",
+    (w) => { w.abstract_inverted_index = { Attention: 5 }; },
+  ],
+  ["abstract_inverted_index as an array", (w) => { w.abstract_inverted_index = [0, 1]; }],
+  ["abstract_inverted_index as a number", (w) => { w.abstract_inverted_index = 2024; }],
+];
+
+/** Optional output fields: [label, mutate, mapped key that must stay absent]. */
+const OPENALEX_WRONG_TYPED_OPTIONAL_FIELDS = [
+  ["publication_year as a string", (w) => { w.publication_year = "2015"; }, "year"],
+  ["cited_by_count as a string", (w) => { w.cited_by_count = "44913"; }, "citationCount"],
+  ["open_access.is_oa as a string", (w) => { w.open_access.is_oa = "true"; }, "openAccess"],
+  ["type as a number", (w) => { w.type = 123; }, "type"],
+  ["language as a number", (w) => { w.language = 123; }, "language"],
+  ["pdf_url as a number", (w) => { w.primary_location.pdf_url = 123; }, "pdfUrl"],
+  [
+    "primary_location.source.display_name as a number",
+    (w) => { w.primary_location.source.display_name = 123; },
+    "venue",
+  ],
+];
+
+/** Valid wire shapes the type guards must keep accepting: [label, mutate, title, url]. */
+const OPENALEX_VALID_SHAPES = [
+  ["a null title", (w) => { w.title = null; }, "", "https://doi.org/10.1038/nature12373"],
+  ["an absent title", (w) => { delete w.title; }, "", "https://doi.org/10.1038/nature12373"],
+  [
+    "a titled work without landing identity",
+    (w) => { delete w.id; w.primary_location = null; },
+    "Deep learning",
+    "",
+  ],
+];
+
+/** Non-work documents the base mapped into a phantom `{title:"",url:""}` work. */
+const OPENALEX_NON_WORK_ENVELOPES = [
+  ["an empty object", {}],
+  ["an error envelope", { error: "Not found", message: "Work not found", status: 404 }],
+];
+
+describe("openalex wrong-typed HTTP 200 fields reject with a sanitized ApiError (#642)", () => {
+  for (const [entry, invoke, response] of OPENALEX_ENTRY_POINTS) {
+    for (const [label, mutate] of OPENALEX_WRONG_TYPED_FIELDS) {
+      it(`${entry}: ${label} rejects with the malformed-response ApiError — never a raw TypeError or a non-string field`, async () => {
+        const { adapter, calls } = makeAdapter(response(workWith(mutate)));
+        await assert.rejects(invoke(adapter), isMalformedOpenalexResponse);
+        assert.equal(calls.length, 1, "one wire call — the rejection is the normalizer's, after the single request");
+      });
+    }
+
+    for (const [label, mutate, title, url] of OPENALEX_VALID_SHAPES) {
+      it(`${entry}: ${label} is a valid wire shape — the work still maps (title ${JSON.stringify(title)}, url ${JSON.stringify(url)})`, async () => {
+        const { adapter } = makeAdapter(response(workWith(mutate)));
+        const result = await invoke(adapter);
+        const work = Array.isArray(result) ? result[0] : result;
+        assert.equal(work.title, title);
+        assert.equal(work.url, url);
+      });
+    }
+
+    it(`${entry}: null and empty authorships are valid wire shapes — authors stay absent`, async () => {
+      for (const authorships of [null, []]) {
+        const { adapter } = makeAdapter(response(workWith((w) => { w.authorships = authorships; })));
+        const result = await invoke(adapter);
+        const work = Array.isArray(result) ? result[0] : result;
+        assert.equal(Object.hasOwn(work, "authors"), false, `authorships ${JSON.stringify(authorships)}`);
+      }
+    });
+  }
+
+  for (const [label, mutate, omitted] of OPENALEX_WRONG_TYPED_OPTIONAL_FIELDS) {
+    it(`openalex search: a wrong-typed optional field is omitted while the valid work is still emitted — ${label}`, async () => {
+      const valid = await searchWork(workWith(() => {}));
+      const { adapter, calls } = makeAdapter({ meta: { count: 1 }, results: [workWith(mutate)] });
+      const [work] = await adapter.science.search.invoke({ query: "deep learning" });
+      assert.equal(calls.length, 1, "one wire call — the work is returned, not rejected");
+      // Everything but the wrong-typed field maps exactly as on the valid work.
+      const expected = structuredClone(valid);
+      delete expected[omitted];
+      assert.deepEqual(work, expected);
+      assert.equal(Object.hasOwn(work, omitted), false, `${label} → ${omitted} stays absent`);
+    });
+  }
+
+  it("openalex search: empty-string type and language map to \"\" exactly as before (valid wire values are untouched)", async () => {
+    const work = await searchWork(workWith((w) => { w.type = ""; w.language = ""; }));
+    assert.equal(work.type, "");
+    assert.equal(work.language, "");
+  });
+
+  // The guards validate the value the mapper reads: `id` supplies the url only
+  // without a landing page, and `ids.doi` the DOI only without a top-level
+  // `doi`. A wrong-typed value hidden behind a valid one is never read, so the
+  // work stays accepted exactly as before (#642 AC4).
+  for (const [field, source, mutate] of [
+    ["id", "landing_page_url", (w) => { w.id = 123; }],
+    ["ids.doi", "top-level doi", (w) => { w.ids = { doi: 123, pmid: null }; }],
+  ]) {
+    it(`openalex search: a wrong-typed ${field} shadowed by a valid ${source} is never read — the work maps exactly as the valid one`, async () => {
+      const valid = await searchWork(workWith(() => {}));
+      assert.deepEqual(await searchWork(workWith(mutate)), valid);
+    });
+  }
+
+  it("openalex search: one wrong-typed record among valid ones rejects the whole response — never silently dropped, never partially served", async () => {
+    const { adapter } = makeAdapter({
+      meta: { count: 2 },
+      results: [WORK_DEEP_LEARNING, workWith((w) => { w.title = 123; })],
+    });
+    await assert.rejects(
+      adapter.science.search.invoke({ query: "deep learning" }),
+      isMalformedOpenalexResponse,
+    );
+  });
+
+  it("openalex search: a top-level array payload carrying one wrong-typed entry rejects with the malformed-response ApiError", async () => {
+    // The 165 top-level-array shape: valid arrays still parse (pinned above);
+    // a wrong-typed entry takes the same rejection as a `results[]` entry.
+    const { adapter } = makeAdapter([
+      WORK_DEEP_LEARNING,
+      workWith((w) => { w.authorships = "Ada Lovelace"; }),
+    ]);
+    await assert.rejects(
+      adapter.science.search.invoke({ query: "deep learning" }),
+      isMalformedOpenalexResponse,
+    );
+  });
+
+  it("openalex search: a non-work envelope yields no work — never a phantom {title:\"\",url:\"\"} row", async () => {
+    const { adapter } = makeAdapter({ error: "Not found", message: "Work not found" });
+    const works = await adapter.science.search.invoke({ query: "deep learning" });
+    assert.deepEqual(works, []);
+  });
+
+  for (const [route, identifier] of [
+    ["openalex get by DOI", "10.1038/nature12373"],
+    ["openalex get by PMID", "23903748"],
+  ]) {
+    const isNoWork = (error) => error instanceof ApiError && error.statusCode === 404;
+
+    for (const [label, doc] of OPENALEX_NON_WORK_ENVELOPES) {
+      it(`${route}: ${label} is no work — the 404 ApiError, never a phantom {title:"",url:""} work`, async () => {
+        const { adapter } = makeAdapter(doc);
+        await assert.rejects(adapter.science.get.invoke({ identifier }), isNoWork);
+      });
+    }
+
+    it(`${route}: a null payload and a scalar payload stay the 404 no-work ApiError`, async () => {
+      for (const doc of [null, "scalar"]) {
+        const { adapter } = makeAdapter(doc);
+        await assert.rejects(adapter.science.get.invoke({ identifier }), isNoWork);
+      }
+    });
+  }
+
+  it("openalex get by PMID: an identity-less first record (results:[{}]) is no work — the 404 ApiError, never a phantom work", async () => {
+    const { adapter } = makeAdapter({ meta: { count: 1 }, results: [{}] });
+    await assert.rejects(
+      adapter.science.get.invoke({ identifier: "23903748" }),
+      (error) => error instanceof ApiError && error.statusCode === 404,
+    );
+  });
+
+  it("openalex: a wrong-typed HTTP 200 costs exactly one wire call through the shared retry seam — terminal, never retried", async () => {
+    const { adapter, calls } = makeAdapter({
+      meta: { count: 1 },
+      results: [workWith((w) => { w.authorships = "Ada Lovelace"; })],
+    });
+    let sleeps = 0;
+    await assert.rejects(
+      executeProviderOperation(
+        "science-search",
+        () => adapter.science.search.invoke({ query: "deep learning" }),
+        {
+          sleep: async () => { sleeps += 1; },
+          random: () => 0,
+        },
+      ),
+      // The error class only — the wire count below is this row's own assertion.
+      (error) =>
+        error instanceof ApiError &&
+        error.statusCode === 500 &&
+        error.message === "OpenAlex returned a malformed response",
+    );
+    assert.equal(calls.length, 1, "a deterministic wrong-typed body is not requested twice");
+    assert.equal(sleeps, 0, "no backoff before the rejection surfaces");
   });
 });

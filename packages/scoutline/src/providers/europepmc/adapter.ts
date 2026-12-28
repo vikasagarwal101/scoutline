@@ -45,6 +45,7 @@ import type {
   ScienceWork,
 } from "../../capabilities/science.js";
 import {
+  decodeScienceWork,
   parseScienceIdentifier,
   validateScienceGetRequest,
   validateScienceSearchRequest,
@@ -135,6 +136,16 @@ function toEuropepmcWork(value: unknown): EuropepmcWorkWire | undefined {
   return isRecord(value) ? (value as EuropepmcWorkWire) : undefined;
 }
 
+/**
+ * #642: a wrong-typed HTTP 200 field. The declared wire types are the
+ * supplier's promise, not a guarantee — reject with the sibling
+ * malformed-response ApiError, terminal: a wrong-typed body does not
+ * change on retry.
+ */
+function malformedResponse(): ApiError {
+  return new ApiError("Europe PMC returned a malformed response", 500, { retryable: false });
+}
+
 /** `authorString` "Croitoru DO, Piguet V;" → ["Croitoru DO", "Piguet V"]. */
 function authorNames(authorString: EuropepmcWorkWire["authorString"]): string[] {
   if (typeof authorString !== "string" || authorString === "") return [];
@@ -185,7 +196,10 @@ function mapWork(work: EuropepmcWorkWire): ScienceWork {
   const authors = authorNames(work.authorString);
   if (authors.length > 0) out.authors = authors;
   // TASKS T5 pin: firstPublicationDate is authoritative, NOT pubYear.
-  const year = Number((work.firstPublicationDate ?? "").slice(0, 4));
+  // #642: a wrong-typed date is malformed, never a `.slice` crash.
+  const firstPublicationDate = work.firstPublicationDate ?? "";
+  if (typeof firstPublicationDate !== "string") throw malformedResponse();
+  const year = Number(firstPublicationDate.slice(0, 4));
   if (Number.isFinite(year) && year > 0) out.year = year;
   if (typeof work.journalTitle === "string" && work.journalTitle !== "") {
     out.venue = work.journalTitle;
@@ -200,6 +214,9 @@ function mapWork(work: EuropepmcWorkWire): ScienceWork {
     out.openAccess = work.isOpenAccess === "Y";
   }
   if (typeof work.language === "string" && work.language !== "") out.language = work.language;
+  // #642 backstop: a mapped work must satisfy the same shape guard the
+  // response cache reads through — a non-string title or url is malformed.
+  if (decodeScienceWork(out) === null) throw malformedResponse();
   return out;
 }
 

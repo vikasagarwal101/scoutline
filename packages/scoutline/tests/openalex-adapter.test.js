@@ -1585,6 +1585,20 @@ describe("openalex wrong-typed HTTP 200 fields reject with a sanitized ApiError 
     assert.equal(work.language, "");
   });
 
+  // The guards validate the value the mapper reads: `id` supplies the url only
+  // without a landing page, and `ids.doi` the DOI only without a top-level
+  // `doi`. A wrong-typed value hidden behind a valid one is never read, so the
+  // work stays accepted exactly as before (#642 AC4).
+  for (const [field, source, mutate] of [
+    ["id", "landing_page_url", (w) => { w.id = 123; }],
+    ["ids.doi", "top-level doi", (w) => { w.ids = { doi: 123, pmid: null }; }],
+  ]) {
+    it(`openalex search: a wrong-typed ${field} shadowed by a valid ${source} is never read — the work maps exactly as the valid one`, async () => {
+      const valid = await searchWork(workWith(() => {}));
+      assert.deepEqual(await searchWork(workWith(mutate)), valid);
+    });
+  }
+
   it("openalex search: one wrong-typed record among valid ones rejects the whole response — never silently dropped, never partially served", async () => {
     const { adapter } = makeAdapter({
       meta: { count: 2 },

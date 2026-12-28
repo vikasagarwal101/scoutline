@@ -38,11 +38,12 @@
 
 - **Science suppliers reject wrong-typed HTTP 200 fields (#642):** the
   OpenAlex, Crossref, and Europe PMC normalizers now reject a wrong-typed
-  required field or container (OpenAlex `authorships`, `title`, `id`, `doi`,
-  `ids.pmid`, `abstract_inverted_index`; Crossref `author`, `title`, `URL`;
-  Europe PMC `firstPublicationDate`, `title`) with a sanitized `API_ERROR`
-  (`<supplier> returned a malformed response`, `retryable: false`, one
-  request) instead of a raw `UNKNOWN_ERROR` crash or a non-string title or
+  required field or container (OpenAlex `authorships`, `title`, `doi`,
+  `ids.pmid`, `abstract_inverted_index`, and `id` or `ids.doi` when either is
+  the value that supplies the work's url or DOI; Crossref `author`, `title`,
+  `URL`; Europe PMC `firstPublicationDate`, `title`) with a sanitized
+  `API_ERROR` (`<supplier> returned a malformed response`, `retryable: false`,
+  one request) instead of a raw `UNKNOWN_ERROR` crash or a non-string title or
   url. A wrong-typed OpenAlex optional field is omitted while the rest of
   the work is still returned, and an OpenAlex `science get` response that
   carries no work identity (an empty object or an error envelope) is the

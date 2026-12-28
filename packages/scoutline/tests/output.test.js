@@ -400,16 +400,30 @@ describe("formatErrorOutput — error code allowlist (#596)", () => {
   });
 
   it("maps real non-fs Node system errors (ECONNREFUSED, ECONNRESET, ENOTFOUND) to UNKNOWN_ERROR", async () => {
+    const closedSrv = net.createServer();
+    let refusedPort;
+    try {
+      await new Promise((resolve) => closedSrv.listen(0, "127.0.0.1", resolve));
+      refusedPort = closedSrv.address().port;
+    } finally {
+      if (closedSrv.listening) {
+        await new Promise((resolve) => closedSrv.close(resolve));
+      }
+    }
     let refused;
+    let refusedSock;
     try {
       await new Promise((resolve, reject) => {
-        const sock = net.connect(1, "127.0.0.1");
-        sock.on("error", reject);
-        sock.on("connect", resolve);
+        refusedSock = net.connect(refusedPort, "127.0.0.1");
+        refusedSock.on("error", reject);
+        refusedSock.on("connect", resolve);
       });
     } catch (err) {
       refused = err;
+    } finally {
+      refusedSock?.destroy();
     }
+    assert.ok(refused !== undefined, "expected ECONNREFUSED from closed ephemeral port");
     assert.strictEqual(refused.code, "ECONNREFUSED");
     assert.strictEqual(JSON.parse(formatErrorOutput(refused, "data")).code, "UNKNOWN_ERROR");
 

@@ -101,6 +101,15 @@
   Valid records, empty diff arrays, moved entries, `retiredIds`, and
   `pendingPurges` behave as before.
 
+- **Watch change-log `null` lines fail closed as `VALIDATION_ERROR` (#659):**
+  `parseChangeLogLine` now rejects JSON `null` lines with the existing
+  malformed-JSON `ValidationError` naming the log file and 1-based line number
+  (and append-only help text) instead of dereferencing `null.kind` and surfacing
+  a raw `TypeError` as `UNKNOWN_ERROR` across `readChangeLog`, `watch feed`
+  (`rss` and `jsonl`), and `pendingCapture`. Non-null primitives, arrays, empty
+  objects, malformed JSON syntax, and valid entries keep their existing messages
+  and behavior.
+
 - **Ambiguous bare tool names no longer pick the first match (#607):** a bare
   leaf name shared by several discovered MCP tools now fails as unknown, the
   way an ambiguous public name does, instead of resolving to the first one.

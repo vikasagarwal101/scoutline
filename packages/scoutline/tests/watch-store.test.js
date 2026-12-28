@@ -1231,3 +1231,94 @@ describe("watch state reader validation (#606)", () => {
         });
     });
 });
+
+describe("watch change-log null line validation (#659)", () => {
+    const APPEND_ONLY_HELP = "The log is append-only evidence; repair it by hand or remove the file to reset.";
+    const BASELINE_ENTRY = { at: NOW_1.toISOString(), kind: "baseline", exit: 0, gen: 1 };
+
+    function assertValidationContract(err, file, line, expectedMessage) {
+        assert.ok(err instanceof ValidationError, `expected ValidationError, got ${err}`);
+        assert.equal(err.code, "VALIDATION_ERROR");
+        assert.equal(err.statusCode, 400);
+        assert.equal(err.exitCode, 1);
+        assert.equal(err.help, APPEND_ONLY_HELP);
+        assert.ok(err.message.includes(file), `expected file path in ${err.message}`);
+        assert.ok(err.message.includes(`line ${line}`), `expected line ${line} in ${err.message}`);
+        assert.doesNotMatch(err.message, /TypeError|Cannot read properties of null|UNKNOWN_ERROR/i);
+        if (expectedMessage !== undefined) {
+            assert.equal(err.message, expectedMessage);
+        }
+        return true;
+    }
+
+    it("rejects JSON null lines with VALIDATION_ERROR naming file and 1-based line", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/a", name: "alpha", now: NOW_1 });
+            const file = path.join(root, target.id, "change-log.jsonl");
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify(BASELINE_ENTRY);
+            const cases = [
+                ["line_1_null", "null", 1, "null\n"],
+                ["line_2_null", "null", 2, `${baseline}\nnull\n`],
+                ["line_2_padded_null", " null ", 2, `${baseline}\n null \n`],
+            ];
+            for (const [label, line, lineNumber, contents] of cases) {
+                assert.throws(
+                    () => parseChangeLogLine(file, line, lineNumber),
+                    (err) => assertValidationContract(
+                        err,
+                        file,
+                        lineNumber,
+                        `Change log ${file} line ${lineNumber} is malformed JSON.`,
+                    ),
+                    `parseChangeLogLine ${label}`,
+                );
+                await fs.writeFile(file, contents);
+                await assert.rejects(
+                    () => readChangeLog(root, target.id),
+                    (err) => assertValidationContract(
+                        err,
+                        file,
+                        lineNumber,
+                        `Change log ${file} line ${lineNumber} is malformed JSON.`,
+                    ),
+                    `readChangeLog ${label}`,
+                );
+            }
+        });
+    });
+
+    it("preserves existing messages and valid-line parsing for non-null controls", async (t) => {
+        await withTempDir(t, async (root) => {
+            const target = await addTarget(root, { url: "https://example.com/a", name: "alpha", now: NOW_1 });
+            const file = path.join(root, target.id, "change-log.jsonl");
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            const baseline = JSON.stringify(BASELINE_ENTRY);
+            const invalidControls = [
+                ["malformed_json", "{not json", (f, n) => `Change log ${f} line ${n} is malformed JSON.`],
+                ["empty_object", "{}", (f, n) => `Change log ${f} line ${n} has unknown kind undefined.`],
+                ["number_primitive", "123", (f, n) => `Change log ${f} line ${n} has unknown kind undefined.`],
+                ["string_primitive", "\"str\"", (f, n) => `Change log ${f} line ${n} has unknown kind undefined.`],
+                ["boolean_primitive", "true", (f, n) => `Change log ${f} line ${n} has unknown kind undefined.`],
+                ["array_value", "[]", (f, n) => `Change log ${f} line ${n} has unknown kind undefined.`],
+            ];
+            for (const [label, line, expectedMsg] of invalidControls) {
+                assert.throws(
+                    () => parseChangeLogLine(file, line, 2),
+                    (err) => assertValidationContract(err, file, 2, expectedMsg(file, 2)),
+                    `parseChangeLogLine ${label}`,
+                );
+                await fs.writeFile(file, `${baseline}\n${line}\n`);
+                await assert.rejects(
+                    () => readChangeLog(root, target.id),
+                    (err) => assertValidationContract(err, file, 2, expectedMsg(file, 2)),
+                    `readChangeLog ${label}`,
+                );
+            }
+            const parsed = parseChangeLogLine(file, baseline, 1);
+            assert.deepEqual(parsed, BASELINE_ENTRY);
+            await fs.writeFile(file, `${baseline}\n`);
+            assert.deepEqual(await readChangeLog(root, target.id), [BASELINE_ENTRY]);
+        });
+    });
+});

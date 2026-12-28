@@ -810,10 +810,16 @@ function validateKind(kind: string): asserts kind is ChangeLogKind {
  * fail-open reads).
  */
 export function parseChangeLogLine(file: string, line: string, index: number): ParsedChangeLogEntry {
-  let parsed: Record<string, unknown>;
+  let parsed: Record<string, unknown> | null;
   try {
-    parsed = JSON.parse(line) as Record<string, unknown>;
+    parsed = JSON.parse(line) as Record<string, unknown> | null;
   } catch {
+    throw new ValidationError(
+      `Change log ${file} line ${index} is malformed JSON.`,
+      "The log is append-only evidence; repair it by hand or remove the file to reset.",
+    );
+  }
+  if (parsed === null) {
     throw new ValidationError(
       `Change log ${file} line ${index} is malformed JSON.`,
       "The log is append-only evidence; repair it by hand or remove the file to reset.",

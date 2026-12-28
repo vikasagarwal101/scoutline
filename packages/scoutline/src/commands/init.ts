@@ -1252,6 +1252,8 @@ async function repairCorruptConfig(
   // actual state from a fresh inspect and names the preserved backup path.
   deps.writeStderr("Running the fresh-onboarding flow. The corrupt file has been set aside.\n");
 
+  const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+
   const disclosePostBackupState = async (): Promise<void> => {
     if (!backedUp) return;
     try {
@@ -1261,7 +1263,7 @@ async function repairCorruptConfig(
         if (inspection.status === "absent") {
           stateLine =
             `config.json is currently absent at ${filePath}; scoutline is unconfigured. ` +
-            `Restore the original file with: cp ${backupPath} ${filePath} (or re-run \`scoutline init\`).`;
+            `Restore the original file with: cp ${shellQuote(backupPath)} ${shellQuote(filePath)} (or re-run \`scoutline init\`).`;
         } else if (inspection.status === "valid") {
           const config = inspection.config;
           const hasProviders = Object.keys(config.providers ?? {}).length > 0;

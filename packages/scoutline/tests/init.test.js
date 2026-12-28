@@ -3109,8 +3109,88 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       assert.match(result.stderr, /scoutline is unconfigured/);
       assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
       assert.ok(
-        result.stderr.includes(`cp ${backupPath} ${filePath}`),
-        "stderr gives the exact restore command from the .bak path",
+        result.stderr.includes(`cp '${backupPath}' '${filePath}'`),
+        "stderr gives the exact shell-quoted restore command from the .bak path",
+      );
+    });
+  });
+
+  it("absent-config restore command quotes config paths containing spaces", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const spacedDir = path.join(dir, "My Config");
+      await fs.mkdir(spacedDir, { recursive: true });
+      const filePath = path.join(spacedDir, "config.json");
+      const corruptBytes = "{cancel-with-spaced-path\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      assert.ok(
+        result.stderr.includes(`cp '${backupPath}' '${filePath}'`),
+        "restore command shell-quotes both spaced paths",
+      );
+      assert.ok(
+        !result.stderr.includes(`cp ${backupPath} ${filePath}`),
+        "restore command must not emit unquoted spaced paths",
+      );
+    });
+  });
+
+  it("absent-config restore command escapes single quotes in config paths", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const quotedDir = path.join(dir, "Alice's Config");
+      await fs.mkdir(quotedDir, { recursive: true });
+      const filePath = path.join(quotedDir, "config.json");
+      const corruptBytes = "{cancel-with-quoted-path\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const shellQuoted = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.ok(
+        result.stderr.includes(`cp ${shellQuoted(backupPath)} ${shellQuoted(filePath)}`),
+        "restore command escapes single quotes with POSIX shell quoting",
       );
     });
   });

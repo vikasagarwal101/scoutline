@@ -30,6 +30,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   cacheStatsCommand,
@@ -947,7 +948,7 @@ describe("CLI: scoutline cache prune (Ticket 5)", () => {
 // ---------------------------------------------------------------------------
 
 describe("CLI: cache eviction and prune regular-file contract (#628)", () => {
-  const CLI_ENTRY = new URL("../bin/scoutline.js", import.meta.url).pathname;
+  const CLI_ENTRY = fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
   // Chosen so the serialized v2 Z.AI reader cache entry is ~1,046,468 bytes:
   // within the 1,048,576-byte (1 MB) cap alone, over cap with a 4,096-byte dir.
   const SYNTHETIC_CONTENT_LEN = "1046300";

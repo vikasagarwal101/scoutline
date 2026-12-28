@@ -74,6 +74,16 @@
 - **Help does not refresh provider quota (#639):** `doctor` and `quota` help
   invocations no longer make quota requests or write shared quota state.
 
+- **Linkup and Exa preserve the research recreation budget on lock adopt (#670):**
+  Linkup and Exa no longer set `recreatedAfterNotFound` before checking whether
+  another caller already published a replacement task under the state lock.
+  Adopting a peer task now leaves the one-recreation budget intact (matching
+  Tavily and Parallel), so a `not_found` on the adopted task can still create a
+  replacement instead of terminating with zero replacement POSTs or (on Linkup)
+  deleting the adopted peer's state on the terminal error path. On Exa,
+  returning after `createResearchTask` runs (including post-POST `EEXIST`
+  adoption) still consumes the one-recreation cap.
+
 - **Science suppliers reject wrong-typed HTTP 200 fields (#642):** the
   OpenAlex, Crossref, and Europe PMC normalizers now reject a wrong-typed
   required field or container (OpenAlex `authorships`, `title`, `doi`,

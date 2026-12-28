@@ -1436,3 +1436,150 @@ describe("Linkup Research state ownership and abort guards (#595)", () => {
     }, { prefix: "linkup-595-" });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Research not_found adopt vs recreation budget (#670)
+// ---------------------------------------------------------------------------
+
+describe("Linkup Research not_found adopt vs recreation budget (#670)", () => {
+  // Local inline wrapper models peer publishing between poll 404 and lock
+  // read; no shared helper in tests/helpers/ wraps AsyncJobStateFile swaps.
+  function makeLinkupAdoptScenario(dir, { swapOn = {}, notFoundIds = new Set() } = {}) {
+    const inner = createInMemoryAsyncJobStateFile();
+    const removedIds = [];
+    const pendingSwaps = [];
+    const stateFile = {
+      async read(h) {
+        const s = await inner.read(h);
+        if (pendingSwaps.length > 0 && s !== null) {
+          const nextId = pendingSwaps.shift();
+          const swapped = { ...s, requestId: nextId };
+          await inner.replace(h, swapped);
+          return swapped;
+        }
+        return s;
+      },
+      write: (h, s) => inner.write(h, s),
+      remove: async (h) => {
+        const cur = await inner.read(h);
+        removedIds.push(cur?.requestId ?? null);
+        return inner.remove(h);
+      },
+    };
+    const posts = [];
+    const gets = [];
+    const adapter = createLinkupDescriptor({
+      researchStateDir: dir,
+      researchStateFile: stateFile,
+      transport: {
+        setTimeout: (cb) => {
+          setImmediate(cb);
+          return 0;
+        },
+        clearTimeout: () => {},
+        env: { LINKUP_TIMEOUT: "5000", LINKUP_RESEARCH_POLL_INTERVAL_MS: "0" },
+        fetch: async (url, init) => {
+          const method = init?.method ?? "GET";
+          const u = String(url);
+          if (method === "POST" && u.endsWith("/research")) {
+            const n = posts.length + 1;
+            const id = n === 1 ? "task-A" : `task-C${n}`;
+            posts.push(id);
+            return jsonRes({ id, status: "pending" });
+          }
+          const id = u.split("/research/")[1];
+          gets.push(id);
+          if (swapOn[id]) pendingSwaps.push(swapOn[id]);
+          if (notFoundIds.has(id)) return new Response("nf", { status: 404 });
+          return jsonRes({
+            status: "completed",
+            output: { answer: `report-for-${id}`, sources: [] },
+          });
+        },
+      },
+    }).create({ env: { LINKUP_API_KEY: "k" } });
+    const identity = adapter.research.run.cacheIdentity({ query: "q" });
+    const hash = computeAsyncJobStateHash({
+      provider: identity.provider,
+      capability: identity.capability,
+      credentialFingerprint: identity.credentialFingerprint,
+      request: identity.request,
+    });
+    return { adapter, inner, hash, posts, gets, removedIds };
+  }
+
+  it("adopt-then-404 creates one replacement task C2 and resolves C2's report", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const s = makeLinkupAdoptScenario(dir, {
+        swapOn: { "task-A": "task-B" },
+        notFoundIds: new Set(["task-A", "task-B"]),
+      });
+      const result = await s.adapter.research.run.invoke({ query: "q" });
+      assert.equal(result.report, "report-for-task-C2");
+      assert.deepEqual(s.posts, ["task-A", "task-C2"]);
+      assert.deepEqual(s.gets, ["task-A", "task-B", "task-C2"]);
+      assert.equal(await s.inner.read(s.hash), null);
+    }, { prefix: "linkup-670-" });
+  });
+
+  it("adopt-then-404 followed by second adopt D does not delete peer state or POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const s = makeLinkupAdoptScenario(dir, {
+        swapOn: { "task-A": "task-B", "task-B": "task-D" },
+        notFoundIds: new Set(["task-A", "task-B"]),
+      });
+      const result = await s.adapter.research.run.invoke({ query: "q" });
+      assert.equal(result.report, "report-for-task-D");
+      assert.deepEqual(s.posts, ["task-A"]);
+      assert.deepEqual(s.gets, ["task-A", "task-B", "task-D"]);
+      assert.deepEqual(s.removedIds, ["task-D"]);
+    }, { prefix: "linkup-670-" });
+  });
+
+  it("adopt-then-404 then own-recreated C2 also 404s terminates after one replacement POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const s = makeLinkupAdoptScenario(dir, {
+        swapOn: { "task-A": "task-B" },
+        notFoundIds: new Set(["task-A", "task-B", "task-C2"]),
+      });
+      await assert.rejects(
+        () => s.adapter.research.run.invoke({ query: "q" }),
+        (e) =>
+          e instanceof ApiError &&
+          e.statusCode === 500 &&
+          e.retryable === false &&
+          /not found after recreation/i.test(e.message),
+      );
+      assert.deepEqual(s.posts, ["task-A", "task-C2"]);
+      assert.deepEqual(s.gets, ["task-A", "task-B", "task-C2"]);
+      assert.equal(await s.inner.read(s.hash), null);
+    }, { prefix: "linkup-670-" });
+  });
+
+  it("adopt-then-completed resolves B's report without replacement POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const s = makeLinkupAdoptScenario(dir, {
+        swapOn: { "task-A": "task-B" },
+        notFoundIds: new Set(["task-A"]),
+      });
+      const result = await s.adapter.research.run.invoke({ query: "q" });
+      assert.equal(result.report, "report-for-task-B");
+      assert.deepEqual(s.posts, ["task-A"]);
+      assert.deepEqual(s.gets, ["task-A", "task-B"]);
+      assert.deepEqual(s.removedIds, ["task-B"]);
+    }, { prefix: "linkup-670-" });
+  });
+
+  it("own-recreate-baseline creates one replacement task C2 and resolves C2's report", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const s = makeLinkupAdoptScenario(dir, {
+        notFoundIds: new Set(["task-A"]),
+      });
+      const result = await s.adapter.research.run.invoke({ query: "q" });
+      assert.equal(result.report, "report-for-task-C2");
+      assert.deepEqual(s.posts, ["task-A", "task-C2"]);
+      assert.deepEqual(s.gets, ["task-A", "task-C2"]);
+      assert.deepEqual(s.removedIds, ["task-A", "task-C2"]);
+    }, { prefix: "linkup-670-" });
+  });
+});

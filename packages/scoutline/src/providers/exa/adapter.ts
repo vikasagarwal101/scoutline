@@ -1223,7 +1223,9 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             }
             throw error;
           });
-        const getOrCreate = async (staleId?: string): Promise<string> => {
+        const getOrCreate = async (
+          staleId?: string,
+        ): Promise<{ id: string; created: boolean }> => {
           const current = await withAttemptLock(async () => {
             const state = await reconcile();
             if (state && state.requestId === staleId && !signal?.aborted) {
@@ -1232,7 +1234,9 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             return state;
           });
           if (signal?.aborted) throw new TimeoutError(0, "Research polling aborted");
-          if (current && current.requestId !== staleId) return current.requestId;
+          if (current && current.requestId !== staleId) {
+            return { id: current.requestId, created: false };
+          }
 
           const created = await createResearchTask(apiKey, normalized, identityHash, transport);
           if (current) {
@@ -1240,7 +1244,7 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             // lock. If that wait expires, a later admission can publish it.
             await receipts.stage(current, created);
             const latest = await withAttemptLock(reconcile);
-            return latest?.requestId ?? created.requestId;
+            return { id: latest?.requestId ?? created.requestId, created: true };
           }
 
           // A fresh accepted run can publish without a second lock. The
@@ -1250,12 +1254,12 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
           } catch (error) {
             if (!isEexistError(error)) throw error;
             const existing = await readState();
-            if (existing) return existing.requestId;
+            if (existing) return { id: existing.requestId, created: true };
           }
-          return created.requestId;
+          return { id: created.requestId, created: true };
         };
 
-        let runId = await getOrCreate();
+        let { id: runId } = await getOrCreate();
 
         // Poll until terminal status.
         //    The zero-retry policy wraps the whole invoke() and protects
@@ -1308,8 +1312,9 @@ function createExaResearchCapability(options: ExaResearchCapabilityOptions): Res
             if (recreatedAfterNotFound) {
               throw new ApiError("Exa research task not found after recreation", 500);
             }
-            recreatedAfterNotFound = true;
-            runId = await getOrCreate(runId);
+            const next = await getOrCreate(runId);
+            recreatedAfterNotFound = next.created;
+            runId = next.id;
             continue;
           }
 

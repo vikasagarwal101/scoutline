@@ -2402,3 +2402,253 @@ describe("cacheStats + pruneCaches — science entries bucketed and selectable (
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// #628 — Eviction and prune count/remove only regular non-symlink entries
+// ---------------------------------------------------------------------------
+
+describe("eviction and prune ignore non-regular entries and failed unlinks (#628)", () => {
+  const ONE_MB = 1024 * 1024;
+  // Leaves 2,048 bytes of headroom under the 1 MB cap: fits alone, but a
+  // single 4,096-byte foreign directory pushes totalBytes over the cap.
+  const WITHIN_CAP_FILE_BYTES = ONE_MB - 2048;
+
+  function payloadForExactEntryBytes(targetBytes) {
+    const emptyLen = Buffer.byteLength(JSON.stringify({ ts: Date.now(), data: { body: "" } }));
+    return { body: "x".repeat(targetBytes - emptyLen) };
+  }
+
+  it("eviction ignores a foreign directory beside a real entry within the cap (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      process.env.SCOUTLINE_CACHE_SIZE_MB = "1";
+      try {
+        const cacheDir = path.join(dir, "cache");
+        const strayDir = path.join(cacheDir, "stray-dir");
+        await fs.mkdir(strayDir, { recursive: true });
+        await fs.utimes(strayDir, new Date(1000), new Date(1000));
+
+        await writeCache("within-cap.json", payloadForExactEntryBytes(WITHIN_CAP_FILE_BYTES));
+
+        const cached = await readCache("within-cap.json");
+        assert.ok(cached !== null, "real entry within the 1 MB cap must survive eviction");
+        assert.strictEqual((await fs.lstat(strayDir)).isDirectory(), true, "foreign dir stays intact");
+        assert.strictEqual((await cacheStats()).responseCache.entries, 1);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+        delete process.env.SCOUTLINE_CACHE_SIZE_MB;
+      }
+    });
+  });
+
+  it("eviction ignores a symlink to a large file outside the cache (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      process.env.SCOUTLINE_CACHE_SIZE_MB = "1";
+      try {
+        const cacheDir = path.join(dir, "cache");
+        const outsideDir = path.join(dir, "outside");
+        await fs.mkdir(cacheDir, { recursive: true });
+        await fs.mkdir(outsideDir, { recursive: true });
+
+        const outsideTarget = path.join(outsideDir, "large.bin");
+        const outsideBytes = Buffer.alloc(2 * ONE_MB, 0x61);
+        await fs.writeFile(outsideTarget, outsideBytes);
+        const linkPath = path.join(cacheDir, "large-link.json");
+        await fs.symlink(outsideTarget, linkPath);
+        await fs.lutimes(linkPath, new Date(1000), new Date(1000));
+
+        await writeCache("within-cap.json", payloadForExactEntryBytes(WITHIN_CAP_FILE_BYTES));
+
+        assert.ok((await readCache("within-cap.json")) !== null, "real entry must survive");
+        assert.strictEqual((await fs.lstat(linkPath)).isSymbolicLink(), true, "symlink stays intact");
+        assert.strictEqual((await fs.stat(outsideTarget)).size, outsideBytes.length);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+        delete process.env.SCOUTLINE_CACHE_SIZE_MB;
+      }
+    });
+  });
+
+  it("eviction does not credit bytes when unlinking an entry fails (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const { spawn } = await import("node:child_process");
+      const cacheDir = path.join(dir, "cache");
+      await fs.mkdir(cacheDir, { recursive: true });
+      // Cap = 1,048,576 B; 80% target = 838,860.8 B.
+      // a.json (600 KB, unlink fails EACCES) + b.json (480 KB, removable)
+      // + c.json (~100 KB, newest) ≈ 1,180 KB > cap.
+      // Crediting failed a.json would drop bytes to ~580 KB <= 80% and stop
+      // without removing b.json; accurate accounting must proceed to unlink b.json.
+      const failTarget = path.join(cacheDir, "a.json");
+      const secondTarget = path.join(cacheDir, "b.json");
+      await fs.writeFile(failTarget, "a".repeat(600_000));
+      await fs.utimes(failTarget, new Date(1000), new Date(1000));
+      await fs.writeFile(secondTarget, "b".repeat(480_000));
+      await fs.utimes(secondTarget, new Date(2000), new Date(2000));
+
+      const cacheModuleUrl = new URL("../dist/lib/cache.js", import.meta.url).href;
+      const script = `
+        import fsp from "node:fs/promises";
+        import { syncBuiltinESMExports } from "node:module";
+        const failPath = process.argv[3];
+        const origUnlink = fsp.unlink;
+        const attempted = [];
+        fsp.unlink = async (p, ...args) => {
+          const s = String(p);
+          attempted.push(s);
+          if (s === failPath) {
+            const err = new Error("injected EACCES");
+            err.code = "EACCES";
+            throw err;
+          }
+          return origUnlink(p, ...args);
+        };
+        syncBuiltinESMExports();
+        const { writeCacheInDir } = await import(process.argv[1]);
+        await writeCacheInDir(process.argv[2], "c.json", "c".repeat(100_000));
+        process.stdout.write(JSON.stringify({ attempted }));
+      `;
+      const env = {
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LANG: "C.UTF-8",
+        SCOUTLINE_CACHE_DIR: dir,
+        SCOUTLINE_CACHE_SIZE_MB: "1",
+        SCOUTLINE_CACHE: "1",
+      };
+      const outcome = await new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          ["--input-type=module", "-e", script, cacheModuleUrl, cacheDir, failTarget],
+          { env, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => { stdout += chunk; });
+        child.stderr.on("data", (chunk) => { stderr += chunk; });
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+      assert.strictEqual(outcome.code, 0, outcome.stderr);
+      const { attempted } = JSON.parse(outcome.stdout);
+      const evictedAttempts = attempted.filter(
+        (p) => p === failTarget || p === secondTarget || p === path.join(cacheDir, "c.json"),
+      );
+      assert.deepStrictEqual(
+        evictedAttempts,
+        [failTarget, secondTarget],
+        "after a.json unlink fails, eviction must continue and remove b.json",
+      );
+      assert.strictEqual(await fileExists(failTarget), true, "a.json stays because unlink failed");
+      assert.strictEqual(await fileExists(secondTarget), false, "b.json must be removed");
+      assert.strictEqual(await fileExists(path.join(cacheDir, "c.json")), true, "c.json survives");
+    });
+  });
+
+  it("eviction preserves oldest-first order and 80% target for regular files (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      process.env.SCOUTLINE_CACHE_SIZE_MB = "1";
+      try {
+        const cacheDir = path.join(dir, "cache");
+        await fs.mkdir(cacheDir, { recursive: true });
+        // 3 × 300 KB seeded oldest-first + 1 × 300 KB write = ~1,200 KB.
+        // Removing k0 leaves ~900 KB (> 838.9 KB); removing k1 leaves ~600 KB (<= 838.9 KB).
+        for (let i = 0; i < 3; i++) {
+          const p = path.join(cacheDir, `k${i}.json`);
+          await fs.writeFile(p, JSON.stringify({ ts: Date.now(), data: { body: String(i).repeat(300_000) } }));
+          await fs.utimes(p, new Date(1000 * (i + 1)), new Date(1000 * (i + 1)));
+        }
+        await writeCache("k3.json", { body: "3".repeat(300_000) });
+
+        assert.strictEqual(await readCache("k0.json"), null, "oldest entry evicted first");
+        assert.strictEqual(await readCache("k1.json"), null, "second-oldest evicted to reach 80%");
+        assert.ok((await readCache("k2.json")) !== null, "newer entry survives");
+        assert.ok((await readCache("k3.json")) !== null, "newest entry survives");
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+        delete process.env.SCOUTLINE_CACHE_SIZE_MB;
+      }
+    });
+  });
+
+  it("prune skips symlinks to expired entries in response and tool caches so stats and prune agree (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        const cacheDir = path.join(dir, "cache");
+        const toolsDir = path.join(dir, "tools");
+        const outsideDir = path.join(dir, "outside");
+        await fs.mkdir(cacheDir, { recursive: true });
+        await fs.mkdir(toolsDir, { recursive: true });
+        await fs.mkdir(outsideDir, { recursive: true });
+
+        const respRaw = JSON.stringify({ ts: 1, data: { old: true } });
+        const toolRaw = JSON.stringify({ version: 1, timestamp: 1, tools: [] });
+        const respTarget = path.join(outsideDir, "expired-resp.json");
+        const toolTarget = path.join(outsideDir, "expired-tool.json");
+        await fs.writeFile(respTarget, respRaw);
+        await fs.writeFile(toolTarget, toolRaw);
+
+        const respLink = path.join(cacheDir, "expired-resp-link.json");
+        const toolLink = path.join(toolsDir, "expired-tool-link.json");
+        await fs.symlink(respTarget, respLink);
+        await fs.symlink(toolTarget, toolLink);
+        await fs.mkdir(path.join(cacheDir, "stray-dir"));
+        await fs.mkdir(path.join(toolsDir, "stray-dir"));
+
+        const stats = await cacheStats();
+        assert.strictEqual(stats.responseCache.entries, 0);
+        assert.strictEqual(stats.toolCache.entries, 0);
+
+        const pruned = await pruneCaches({ olderThanMs: 60_000 });
+        assert.deepStrictEqual(pruned, { prunedResponses: 0, prunedTools: 0, bytesFreed: 0 });
+        assert.strictEqual((await fs.lstat(respLink)).isSymbolicLink(), true, "response symlink preserved");
+        assert.strictEqual((await fs.lstat(toolLink)).isSymbolicLink(), true, "tool symlink preserved");
+        assert.strictEqual(await fs.readFile(respTarget, "utf8"), respRaw);
+        assert.strictEqual(await fs.readFile(toolTarget, "utf8"), toolRaw);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+
+  it("prune revalidation uses lstat so a mid-window swap to a symlink pointing at the same inode is not unlinked (#628)", async (t) => {
+    await withTempDir(t, async (dir) => {
+      process.env.SCOUTLINE_CACHE_DIR = dir;
+      try {
+        const toolsDir = path.join(dir, "tools");
+        const outsideDir = path.join(dir, "outside");
+        await fs.mkdir(toolsDir, { recursive: true });
+        await fs.mkdir(outsideDir, { recursive: true });
+
+        const raw = JSON.stringify({ version: 1, timestamp: 1, tools: [] });
+        const entryPath = path.join(toolsDir, "tools-swap.json");
+        const movedPath = path.join(outsideDir, "moved-same-inode.json");
+        await fs.writeFile(entryPath, raw);
+
+        // Moving the same file outside and replacing the original name with a
+        // symlink gives `fs.stat` the EXACT same ino and size, so only
+        // `fs.lstat` detects the swap and preserves the symlink.
+        const pruned = await pruneCaches(
+          { olderThanMs: 60_000 },
+          {
+            beforeUnlink: async (p) => {
+              if (p !== entryPath) return;
+              await fs.rename(entryPath, movedPath);
+              await fs.symlink(movedPath, entryPath);
+            },
+          },
+        );
+
+        assert.deepStrictEqual(pruned, { prunedResponses: 0, prunedTools: 0, bytesFreed: 0 });
+        assert.strictEqual((await fs.lstat(entryPath)).isSymbolicLink(), true, "swapped symlink must not be unlinked");
+        assert.strictEqual(await fs.readFile(movedPath, "utf8"), raw);
+      } finally {
+        delete process.env.SCOUTLINE_CACHE_DIR;
+      }
+    });
+  });
+});

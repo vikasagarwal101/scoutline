@@ -591,16 +591,18 @@ export async function executeWithFallback<T>(
       }
       // Continue: remember the effective's own error for
       // exhaustion, the last eligible error for the skipped-
-      // effective case, then emit a switch notice if there is a
-      // next candidate. Notices are stderr-only and only
-      // emitted when fallback is enabled.
+      // effective case, then emit a switch notice naming the next
+      // ELIGIBLE candidate. The next plan slot may be skipped as
+      // incapable / unconfigured, and when no eligible candidate
+      // remains no notice is printed (#608). Notices are
+      // stderr-only and only emitted when fallback is enabled.
       lastEligibleError = err;
       if (entry.descriptor.id === opts.effectiveProvider) {
         effectiveError = err;
         effectiveRan = true;
       }
-      if (opts.fallbackEnabled && i < plan.length - 1) {
-        const next = plan[i + 1]?.descriptor;
+      if (opts.fallbackEnabled) {
+        const next = plan.slice(i + 1).find((p) => p.status.kind === "eligible")?.descriptor;
         if (next) {
           opts.writeStderr(switchNotice(entry, err, opts.capabilityId, opts.commandLabel, next.id));
         }

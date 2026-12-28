@@ -380,7 +380,7 @@ async function resolveAvailableSnapshot(
   );
 
 
-  const closest = data.archived_snapshots?.closest;
+  const closest = data?.archived_snapshots?.closest;
   if (!closest || !closest.available || !closest.timestamp) {
     throw new ValidationError(
       `No archived snapshot found for "${url}".`,

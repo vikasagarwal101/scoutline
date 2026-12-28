@@ -506,10 +506,12 @@ export interface InitConfigStore {
   write(config: ScoutlineConfig, options?: WriteConfigOptions): Promise<void>;
   /**
    * Corrupt-config repair backup hook. The production default store
-   * rechecks the source under the shared config-write lock, renames the
-   * still-corrupt live file to `backupPath` via `fs.rename`, and returns
-   * `true` on success or `false` when another process already repaired
-   * the config, the target already exists, or the rename fails.
+   * rechecks the source under the shared config-write lock, rejects a
+   * symlink source (whose bytes are not independent of its target), moves
+   * the still-corrupt live file to `backupPath` via an atomic no-clobber
+   * hard-link plus source unlink, and returns `true` on success or `false`
+   * when another process already repaired the config, the source is a
+   * symlink, the target already exists, or the move fails.
    */
   backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
   mergeAgentRules?(
@@ -557,19 +559,32 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
             // the prompt. Never move a now-valid config aside as corrupt.
             const inspection = await inspectConfig({ filePath });
             if (inspection.status === "valid") return false;
+            // Moving a symlink would leave the backup pointing at mutable
+            // target bytes; require the explicit no-backup consent instead.
+            // A missing source falls through so the publish fails with ENOENT.
+            const sourceLstat = await fs.lstat(filePath).catch((err) => {
+              if (isTestIsolationViolation(err)) throw err;
+              return null;
+            });
+            if (sourceLstat?.isSymbolicLink()) return false;
             try {
-              await fs.stat(backupPath);
-              return false; // target already exists — never clobber an earlier backup
+              // Hard-link publish is an atomic no-clobber create on the
+              // destination (EEXIST if the target already exists), so a
+              // concurrent writer cannot be overwritten between a check and
+              // a replace-on-rename. Unlinking the source completes the move
+              // while keeping the backup's bytes and mode independent.
+              await fs.link(filePath, backupPath);
             } catch (err) {
               if (isTestIsolationViolation(err)) throw err;
-              const code = (err as NodeJS.ErrnoException | undefined)?.code;
-              if (code !== "ENOENT") return false;
+              return false;
             }
             try {
-              await fs.rename(filePath, backupPath);
+              await fs.unlink(filePath);
               return true;
             } catch (err) {
               if (isTestIsolationViolation(err)) throw err;
+              // Roll back the new link so a failed move leaves no stray backup.
+              await fs.unlink(backupPath).catch(() => {});
               return false;
             }
           },
@@ -1233,12 +1248,13 @@ async function repairCorruptConfig(
 }
 
 /**
- * Try to rename the corrupt file to the backup path. Returns `true` on
+ * Try to move the corrupt file to the backup path. Returns `true` on
  * success. The implementation uses the optional store-supplied
- * `backupCorrupt` hook (the production default store implements it via
- * `fs.rename`; tests can inject a fake). A thrown rename is swallowed and
- * reported as `false` so the caller can re-ask the user, except a
- * test-isolation violation, which is always rethrown.
+ * `backupCorrupt` hook (the production default store implements it via an
+ * atomic no-clobber hard-link plus source unlink; tests can inject a fake).
+ * A thrown move is swallowed and reported as `false` so the caller can
+ * re-ask the user, except a test-isolation violation, which is always
+ * rethrown.
  */
 async function backupCorruptFile(
   deps: InitDependencies,

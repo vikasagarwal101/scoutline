@@ -2925,6 +2925,34 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
     });
   });
 
+  it("default store rejects a symlink source and returns false for a missing source rename", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const target = path.join(dir, "real-corrupt.json");
+      const link = path.join(dir, "config.json");
+      const corruptBytes = "{corrupt-target\n";
+      await fs.writeFile(target, corruptBytes, "utf8");
+      await fs.symlink(target, link);
+      const backupPath = `${link}.corrupt-${FIXED_NOW}.bak`;
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const store = createDefaultConfigStore({ filePath: link });
+
+      assert.equal(
+        await store.backupCorrupt(link, backupPath),
+        false,
+        "a symlink source must not be reported as a successful byte-preserving backup",
+      );
+      assert.equal((await fs.lstat(link)).isSymbolicLink(), true);
+      assert.equal(await fs.readFile(target, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(backupPath), { code: "ENOENT" });
+
+      // Direct default-store rename-failure coverage: missing source, missing target.
+      const missingSource = path.join(dir, "missing.json");
+      const missingBackup = path.join(dir, "missing.json.corrupt-1.bak");
+      assert.equal(await store.backupCorrupt(missingSource, missingBackup), false);
+      await assert.rejects(() => fs.stat(missingBackup), { code: "ENOENT" });
+    });
+  });
+
   it("default store stops repair when another process already repaired the config", async (t) => {
     await withTempDir(t, async (dir) => {
       const filePath = path.join(dir, "config.json");
@@ -2932,9 +2960,10 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       const home = path.join(dir, "home");
       await fs.mkdir(home, { recursive: true });
       const configRoot = path.join(dir, "config-root");
+      const otherTerminalValue = ["other", "terminal", "fixture"].join("-");
       const repaired = {
         version: 1,
-        providers: { zai: { apiKey: "other-terminal-key", onboarded: true } },
+        providers: { zai: { apiKey: otherTerminalValue, onboarded: true } },
       };
 
       const recorded = createRepairPrompts({
@@ -2964,7 +2993,7 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       const live = JSON.parse(await fs.readFile(filePath, "utf8"));
       assert.equal(
         live.providers.zai.apiKey,
-        "other-terminal-key",
+        otherTerminalValue,
         "the repaired config must stay live",
       );
       const corruptBackups = (await fs.readdir(dir)).filter((e) =>

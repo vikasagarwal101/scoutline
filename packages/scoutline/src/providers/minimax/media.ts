@@ -265,7 +265,7 @@ async function fetchHttpImageAsDataUri(
       signal: controller.signal,
     });
     if (!res.ok) {
-      await res.text().catch(() => {});
+      await res.body?.cancel().catch(() => {});
       throw new ApiError(`Failed to download image: HTTP ${res.status}`, res.status);
     }
     const contentType = res.headers.get("content-type");

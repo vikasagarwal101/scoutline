@@ -412,6 +412,33 @@ describe("readBoundedResponseBody — optional signal (#640)", () => {
     assert.deepEqual(out, expected);
     assert.strictEqual(stream.locked, false);
   });
+
+  it("abort returns promptly even when stream cancel() promise never settles", async () => {
+    const abortController = new AbortController();
+    let cancelCalls = 0;
+    const stream = new ReadableStream({
+      pull() {
+        // Never yields data.
+      },
+      cancel() {
+        cancelCalls += 1;
+        return new Promise(() => {});
+      },
+    });
+    const timer = setTimeout(() => abortController.abort(), 5);
+    const start = Date.now();
+    try {
+      await assert.rejects(
+        () => readBoundedResponseBody(stream, 1024, "HangingCancel", abortController.signal),
+        (err) => err?.name === "AbortError",
+      );
+      assert.ok(Date.now() - start < 1000, "abort must not block on a pending cancel() promise");
+      assert.strictEqual(cancelCalls, 1, "cancel must be initiated exactly once");
+      assert.strictEqual(stream.locked, false, "reader lock must be released");
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 });
 
 // ===========================================================================
@@ -585,6 +612,28 @@ describe("MiniMax convertToDataUri — streaming bounds and timer (#640)", () =>
       assert.strictEqual(spy.arrayBufferCalls, 0);
     }
     assert.strictEqual(timer.state.clearCalls, 3, "timer cleared once per fetch");
+  });
+
+  it("non-2xx response cancels body stream without calling text() or arrayBuffer()", async () => {
+    const { stream, state } = makeCountingChunkStream({ totalChunks: 4 });
+    let textCalls = 0;
+    const { response, spy } = makeStreamResponse({
+      ok: false,
+      status: 500,
+      headers: { "content-type": "text/plain" },
+      body: stream,
+      text: async () => {
+        textCalls += 1;
+        throw new Error("UNBOUNDED_TEXT_CALLED");
+      },
+    });
+    await assert.rejects(
+      () => convertToDataUri("https://example.test/error.png", { fetch: async () => response }),
+      (err) => err instanceof ApiError && err.statusCode === 500,
+    );
+    assert.strictEqual(textCalls, 0, "must not buffer non-2xx body with text()");
+    assert.strictEqual(spy.arrayBufferCalls, 0);
+    assert.strictEqual(state.cancelled, true, "must cancel non-2xx response body");
   });
 });
 
@@ -1129,7 +1178,7 @@ globalThis.fetch = async (url, init = {}) => {
 `;
     await fs.writeFile(preloadPath, preloadSource, "utf8");
 
-    const result = await new Promise((resolve) => {
+    const result = await new Promise((resolve, reject) => {
       const child = spawn(
         process.execPath,
         [
@@ -1162,13 +1211,31 @@ globalThis.fetch = async (url, init = {}) => {
       );
       let stdout = "";
       let stderr = "";
+      let settled = false;
+      const deadline = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill("SIGKILL");
+        reject(new Error(`CLI child timed out after 10000ms (mode=${mode}); stderr=${stderr}; stdout=${stdout}`));
+      }, 10_000);
       child.stdout.on("data", (chunk) => {
         stdout += chunk;
       });
       child.stderr.on("data", (chunk) => {
         stderr += chunk;
       });
-      child.on("close", (code) => resolve({ code, stdout, stderr }));
+      child.on("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        reject(err);
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        resolve({ code, stdout, stderr });
+      });
     });
     const receipt = JSON.parse(await fs.readFile(receiptPath, "utf8"));
     return { ...result, receipt };

@@ -54,7 +54,7 @@ export async function readBoundedResponseBody(
   if (signal !== undefined) {
     if (signal.aborted) {
       try {
-        await cancelOnce(signal.reason);
+        void cancelOnce(signal.reason);
         throw createAbortError();
       } finally {
         try {
@@ -76,28 +76,22 @@ export async function readBoundedResponseBody(
     abortPromise.catch(() => {});
   }
 
-  try {
+  const runReadLoop = async (): Promise<Buffer> => {
     while (true) {
       if (signal?.aborted) {
         aborting = true;
-        await cancelOnce(signal.reason);
+        void cancelOnce(signal.reason);
         throw createAbortError();
       }
-      let result: Awaited<ReturnType<typeof reader.read>>;
-      if (abortPromise !== undefined) {
-        const readPromise = reader.read();
-        // Attach handler immediately so a late stream rejection after abort never goes unhandled.
-        readPromise.catch(() => {});
-        result = await Promise.race([readPromise, abortPromise]);
-      } else {
-        result = await reader.read();
-      }
+      const readPromise = reader.read();
+      // Attach handler immediately so a late stream rejection after abort never goes unhandled.
+      readPromise.catch(() => {});
+      const { done, value } = await readPromise;
       if (signal?.aborted) {
         aborting = true;
-        await cancelOnce(signal.reason);
+        void cancelOnce(signal.reason);
         throw createAbortError();
       }
-      const { done, value } = result;
       if (done) break;
       if (value) {
         totalBytes += value.byteLength;
@@ -112,18 +106,32 @@ export async function readBoundedResponseBody(
       }
     }
     return Buffer.concat(chunks);
+  };
+
+  try {
+    if (abortPromise !== undefined) {
+      const loopPromise = runReadLoop();
+      loopPromise.catch(() => {});
+      return await Promise.race([loopPromise, abortPromise]);
+    }
+    return await runReadLoop();
   } catch (err) {
     if (signal?.aborted) {
       aborting = true;
     }
-    await cancelOnce(signal?.reason);
+    if (aborting) {
+      // Do not wait on a potentially pending cancel() promise (e.g. tee() branch) during abort.
+      void cancelOnce(signal?.reason);
+    } else {
+      await cancelOnce(signal?.reason);
+    }
     throw err;
   } finally {
     if (signal !== undefined && onAbort !== undefined) {
       signal.removeEventListener("abort", onAbort);
     }
     if (aborting) {
-      await cancelOnce(signal?.reason);
+      void cancelOnce(signal?.reason);
     }
     try {
       reader.releaseLock();

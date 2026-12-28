@@ -81,6 +81,14 @@
   longer turn a failing configured provider into exit 0. The flag still changes
   only the `providers` array.
 
+- **Malformed `fetch -H` operands are rejected before transport (#601):** a
+  header operand whose name is not an RFC 9110 token or whose value contains
+  CR, LF, NUL, other C0 controls, DEL, or code points above U+00FF now fails as
+  `VALIDATION_ERROR` naming the operand before any request is sent, instead of
+  being silently dropped (`": v"`) or reported as `NETWORK_ERROR`. Well-formed
+  headers, the #462 case-insensitive override, and redirect header stripping
+  are unchanged.
+
 - **Science reroute notices redact configured credentials (#600):** the pinned
   search reroute notices (live arm, cache-served arm, and the "dropped from this
   reroute walk" line) and the `science get` reroute notice now apply the same

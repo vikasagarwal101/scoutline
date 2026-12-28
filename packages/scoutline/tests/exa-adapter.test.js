@@ -1424,3 +1424,212 @@ function requireIdentityHash(adapter, query) {
   };
   return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
+
+// ---------------------------------------------------------------------------
+// Research: not_found adopt vs recreation budget (#670)
+// ---------------------------------------------------------------------------
+
+describe("Exa Research — not_found adopt vs recreation budget (#670)", () => {
+  // Local inline wrapper models peer publishing between poll 404 and lock
+  // read; no shared helper in tests/helpers/ wraps ReplaceableAsyncJobStateFile swaps.
+  function makeExaAdoptScenario({ swapOn = {}, notFoundIds = new Set() } = {}) {
+    const inner = createInMemoryAsyncJobStateFile();
+    const removedIds = [];
+    const pendingSwaps = [];
+    const stateFile = {
+      async read(h) {
+        const s = await inner.read(h);
+        if (pendingSwaps.length > 0 && s !== null) {
+          const nextId = pendingSwaps.shift();
+          const swapped = { ...s, requestId: nextId };
+          await inner.replace(h, swapped);
+          return swapped;
+        }
+        return s;
+      },
+      write: (h, s) => inner.write(h, s),
+      replace: (h, s) => inner.replace(h, s),
+      remove: async (h) => {
+        const cur = await inner.read(h);
+        removedIds.push(cur?.requestId ?? null);
+        return inner.remove(h);
+      },
+    };
+    const posts = [];
+    const gets = [];
+    const noOpTimer = {
+      setTimeout: (cb) => {
+        setImmediate(cb);
+        return 0;
+      },
+      clearTimeout: () => {},
+    };
+    const adapter = createExaDescriptor({
+      researchStateDir: exaTestResearchDir(),
+      researchStateFile: stateFile,
+      transport: {
+        ...noOpTimer,
+        env: { EXA_TIMEOUT: "5000", EXA_RESEARCH_POLL_INTERVAL_MS: "0" },
+        fetch: async (url, init) => {
+          const method = init?.method ?? "GET";
+          const u = String(url);
+          if (method === "POST" && u.includes("/agent/runs")) {
+            const n = posts.length + 1;
+            const id = n === 1 ? "run-A" : `run-C${n}`;
+            posts.push(id);
+            return makeResponse({ json: { id, status: "queued" } });
+          }
+          const id = decodeURIComponent(u.split("/agent/runs/")[1].split("?")[0]);
+          gets.push(id);
+          if (swapOn[id]) pendingSwaps.push(swapOn[id]);
+          if (notFoundIds.has(id)) {
+            return makeResponse({ ok: false, status: 404, body: "nf" });
+          }
+          return makeResponse({
+            json: { id, status: "completed", output: { text: `report-for-${id}`, grounding: [] } },
+          });
+        },
+      },
+    }).create({ env: { EXA_API_KEY: TEST_API_KEY } });
+    return { adapter, inner, posts, gets, removedIds };
+  }
+
+  it("adopt-then-404 creates one replacement run C2 and resolves C2's report", async () => {
+    const s = makeExaAdoptScenario({
+      swapOn: { "run-A": "run-B" },
+      notFoundIds: new Set(["run-A", "run-B"]),
+    });
+    const result = await s.adapter.research.run.invoke({ query: "q" });
+    assert.equal(result.report, "report-for-run-C2");
+    assert.deepEqual(s.posts, ["run-A", "run-C2"]);
+    assert.deepEqual(s.gets, ["run-A", "run-B", "run-C2"]);
+    assert.deepEqual(s.removedIds, ["run-C2"]);
+  });
+
+  it("adopt-then-404 then own-recreated C2 also 404s terminates after one replacement POST", async () => {
+    const s = makeExaAdoptScenario({
+      swapOn: { "run-A": "run-B" },
+      notFoundIds: new Set(["run-A", "run-B", "run-C2"]),
+    });
+    await assert.rejects(
+      () => s.adapter.research.run.invoke({ query: "q" }),
+      (e) =>
+        e instanceof ApiError &&
+        e.statusCode === 500 &&
+        e.retryable === false &&
+        e.message === "Exa request failed",
+    );
+    assert.deepEqual(s.posts, ["run-A", "run-C2"]);
+    assert.deepEqual(s.gets, ["run-A", "run-B", "run-C2"]);
+    assert.deepEqual(s.removedIds, []);
+  });
+
+  it("adopt-then-completed resolves B's report without replacement POST", async () => {
+    const s = makeExaAdoptScenario({
+      swapOn: { "run-A": "run-B" },
+      notFoundIds: new Set(["run-A"]),
+    });
+    const result = await s.adapter.research.run.invoke({ query: "q" });
+    assert.equal(result.report, "report-for-run-B");
+    assert.deepEqual(s.posts, ["run-A"]);
+    assert.deepEqual(s.gets, ["run-A", "run-B"]);
+    assert.deepEqual(s.removedIds, ["run-B"]);
+  });
+
+  it("own-recreate-baseline creates one replacement run C2 and resolves C2's report", async () => {
+    const s = makeExaAdoptScenario({
+      notFoundIds: new Set(["run-A"]),
+    });
+    const result = await s.adapter.research.run.invoke({ query: "q" });
+    assert.equal(result.report, "report-for-run-C2");
+    assert.deepEqual(s.posts, ["run-A", "run-C2"]);
+    assert.deepEqual(s.gets, ["run-A", "run-C2"]);
+    assert.deepEqual(s.removedIds, ["run-C2"]);
+  });
+
+  it("own-recreated run returning 404 terminates after one replacement POST", async () => {
+    const s = makeExaAdoptScenario({
+      notFoundIds: new Set(["run-A", "run-C2"]),
+    });
+    await assert.rejects(
+      () => s.adapter.research.run.invoke({ query: "q" }),
+      (e) =>
+        e instanceof ApiError &&
+        e.statusCode === 500 &&
+        e.retryable === false &&
+        e.message === "Exa request failed",
+    );
+    assert.deepEqual(s.posts, ["run-A", "run-C2"]);
+    assert.deepEqual(s.gets, ["run-A", "run-C2"]);
+  });
+
+  it("post-POST EEXIST adopt during not_found recovery consumes the recreation cap", async () => {
+    const inner = createInMemoryAsyncJobStateFile();
+    const posts = [];
+    const gets = [];
+    let removeStateBeforeNextRead = false;
+    let injectPeerOnNextWrite = false;
+    const stateFile = {
+      async read(h) {
+        if (removeStateBeforeNextRead) {
+          removeStateBeforeNextRead = false;
+          await inner.remove(h);
+        }
+        return inner.read(h);
+      },
+      async write(h, s) {
+        if (injectPeerOnNextWrite) {
+          injectPeerOnNextWrite = false;
+          await inner.write(h, { ...s, requestId: "run-P" });
+          const err = new Error("EEXIST: file already exists");
+          err.code = "EEXIST";
+          throw err;
+        }
+        return inner.write(h, s);
+      },
+      replace: (h, s) => inner.replace(h, s),
+      remove: (h) => inner.remove(h),
+    };
+    const noOpTimer = {
+      setTimeout: (cb) => {
+        setImmediate(cb);
+        return 0;
+      },
+      clearTimeout: () => {},
+    };
+    const adapter = createExaDescriptor({
+      researchStateDir: exaTestResearchDir(),
+      researchStateFile: stateFile,
+      transport: {
+        ...noOpTimer,
+        env: { EXA_TIMEOUT: "5000", EXA_RESEARCH_POLL_INTERVAL_MS: "0" },
+        fetch: async (url, init) => {
+          const method = init?.method ?? "GET";
+          const u = String(url);
+          if (method === "POST" && u.includes("/agent/runs")) {
+            const n = posts.length + 1;
+            const id = n === 1 ? "run-A" : `run-C${n}`;
+            posts.push(id);
+            if (n === 2) injectPeerOnNextWrite = true;
+            return makeResponse({ json: { id, status: "queued" } });
+          }
+          const id = decodeURIComponent(u.split("/agent/runs/")[1].split("?")[0]);
+          gets.push(id);
+          if (id === "run-A") removeStateBeforeNextRead = true;
+          return makeResponse({ ok: false, status: 404, body: "nf" });
+        },
+      },
+    }).create({ env: { EXA_API_KEY: TEST_API_KEY } });
+
+    await assert.rejects(
+      () => adapter.research.run.invoke({ query: "q" }),
+      (e) =>
+        e instanceof ApiError &&
+        e.statusCode === 500 &&
+        e.retryable === false &&
+        e.message === "Exa request failed",
+    );
+    assert.deepEqual(posts, ["run-A", "run-C2"]);
+    assert.deepEqual(gets, ["run-A", "run-P"]);
+  });
+});

@@ -893,7 +893,6 @@ function createLinkupResearchCapability(
             await safeRemoveState(taskId, signal);
             throw new ApiError("Linkup research task not found after recreation", 500);
           }
-          recreatedAfterNotFound = true;
           taskId = await withAsyncFileLock(
             researchStateDir,
             identityHash,
@@ -919,6 +918,7 @@ function createLinkupResearchCapability(
                 }
                 throw new TimeoutError(0, "Research polling aborted");
               }
+              recreatedAfterNotFound = true;
               return createResearchTask(
                 apiKey,
                 request,

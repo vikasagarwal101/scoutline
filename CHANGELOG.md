@@ -39,6 +39,15 @@
   `normalizeJinaError`), keeping their existing `API_ERROR` status codes and
   messages while making a single provider request.
 
+- **Archive metadata that is not valid JSON is not retried (#644):** `archive
+  cdx`, `archive diff --since`, and the availability lookup behind `archive
+  get` now make a single request when an HTTP 200 metadata body fails to
+  parse and report a sanitized `API_ERROR` 502 with `retryable: false`,
+  instead of retrying four times and reporting `NETWORK_ERROR` with
+  connection advice and the raw parser text. Valid responses (including the
+  valid non-array compatibility), HTTP 429/503 and transport-failure retries,
+  the metadata byte ceiling, timeouts, and capture replay are unchanged.
+
 - **Reader cache rejects whitespace-only content (#648):** cached reader
   results whose `content` is whitespace only are now treated as misses in the
   shared decoder without trimming non-blank content; Parallel and DeepSeek

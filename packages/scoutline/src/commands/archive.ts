@@ -19,7 +19,7 @@
 import type { CommandResult, TextOutputMode } from "../command-invocation.js";
 import { invokeCommand } from "../command-invocation.js";
 import type { OutputMode } from "../lib/output.js";
-import { ValidationError, TimeoutError, NetworkError } from "../lib/errors.js";
+import { ApiError, ValidationError, TimeoutError, NetworkError } from "../lib/errors.js";
 import { rejectSmuggledMaxChars } from "../lib/output-budget.js";
 import { normalizeEqualsFormFlags } from "../lib/equals-form.js";
 import { isCalendarOverflow } from "../lib/calendar-overflow.js";
@@ -73,6 +73,18 @@ const WAYBACK_AVAILABILITY_ENDPOINT = "https://archive.org/wayback/available";
 const DEFAULT_ARCHIVE_TIMEOUT_MS = 30000;
 const MAX_ARCHIVE_METADATA_BYTES = 50 * 1024 * 1024;
 
+/**
+ * Wayback metadata that arrived as HTTP 200 but is not valid JSON (#644). The
+ * body is fully read before the parse, so the same request would get the same
+ * bytes: never retried. Module-private on purpose — the backoff wrapper
+ * passes exactly this error through and no other provider error.
+ */
+class MalformedArchiveMetadataError extends ApiError {
+  constructor() {
+    super("Archive provider returned malformed JSON metadata", 502, { retryable: false });
+  }
+}
+
 // The optional smaller ceiling is an internal test seam, never a public option.
 async function readArchiveMetadata(res: Response, testMaxBytes?: number): Promise<unknown> {
   const maxBytes = Number.isSafeInteger(testMaxBytes) && testMaxBytes! > 0
@@ -87,7 +99,14 @@ async function readArchiveMetadata(res: Response, testMaxBytes?: number): Promis
     }
     throw err;
   }
-  return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch (err) {
+    // Only a parse failure is deterministic. Anything else keeps the
+    // wrapper's ordinary retry path.
+    if (err instanceof SyntaxError) throw new MalformedArchiveMetadataError();
+    throw err;
+  }
 }
 
 export interface ArchiveCapture {
@@ -212,7 +231,12 @@ export async function fetchWithArchiveBackoff<T = Response>(
       }
       return res as unknown as T;
     } catch (err: unknown) {
-      if (err instanceof NetworkError || err instanceof TimeoutError || err instanceof ValidationError) {
+      if (
+        err instanceof NetworkError ||
+        err instanceof TimeoutError ||
+        err instanceof ValidationError ||
+        err instanceof MalformedArchiveMetadataError
+      ) {
         throw err;
       }
       if (controller.signal.aborted) {

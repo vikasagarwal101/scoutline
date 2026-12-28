@@ -56,6 +56,14 @@
   valid non-array compatibility), HTTP 429/503 and transport-failure retries,
   the metadata byte ceiling, timeouts, and capture replay are unchanged.
 
+- **`watch feed --format jsonl` writes one newline per record (#667):** the
+  jsonl feed appended its own `"\n"` to every record before handing it to
+  `writeStdout`, which adds the line terminator itself, so the real CLI
+  printed a blank line after every record and the document failed `watch`'s
+  own change-log parser when read back. Stdout now byte-equals the on-disk
+  change log; redaction, the empty-log output, the RSS document, and the
+  fail-closed framing validation are unchanged.
+
 - **Reader cache rejects whitespace-only content (#648):** cached reader
   results whose `content` is whitespace only are now treated as misses in the
   shared decoder without trimming non-blank content; Parallel and DeepSeek

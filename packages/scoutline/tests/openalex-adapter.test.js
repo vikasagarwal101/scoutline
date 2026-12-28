@@ -1499,6 +1499,7 @@ const OPENALEX_WRONG_TYPED_FIELDS = [
     (w) => { w.abstract_inverted_index = { Attention: 5 }; },
   ],
   ["abstract_inverted_index as an array", (w) => { w.abstract_inverted_index = [0, 1]; }],
+  ["abstract_inverted_index as a number", (w) => { w.abstract_inverted_index = 2024; }],
 ];
 
 /** Optional output fields: [label, mutate, mapped key that must stay absent]. */

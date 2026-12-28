@@ -3070,6 +3070,501 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       assert.deepEqual(corruptBackups, []);
     });
   });
+
+  it("cancel at the provider checklist after backup discloses absent config and restore command", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{cancel-at-checklist\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(
+        await fs.readFile(backupPath, "utf8"),
+        corruptBytes,
+        "the .bak backup keeps the exact original corrupt bytes",
+      );
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /config\.json is currently absent/);
+      assert.match(result.stderr, /scoutline is unconfigured/);
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+      assert.ok(
+        result.stderr.includes(`cp '${backupPath}' '${filePath}'`),
+        "stderr gives the exact shell-quoted restore command from the .bak path",
+      );
+    });
+  });
+
+  it("absent-config restore command quotes config paths containing spaces", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const spacedDir = path.join(dir, "My Config");
+      await fs.mkdir(spacedDir, { recursive: true });
+      const filePath = path.join(spacedDir, "config.json");
+      const corruptBytes = "{cancel-with-spaced-path\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      assert.ok(
+        result.stderr.includes(`cp '${backupPath}' '${filePath}'`),
+        "restore command shell-quotes both spaced paths",
+      );
+      assert.ok(
+        !result.stderr.includes(`cp ${backupPath} ${filePath}`),
+        "restore command must not emit unquoted spaced paths",
+      );
+    });
+  });
+
+  it("absent-config restore command escapes single quotes in config paths", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const quotedDir = path.join(dir, "Alice's Config");
+      await fs.mkdir(quotedDir, { recursive: true });
+      const filePath = path.join(quotedDir, "config.json");
+      const corruptBytes = "{cancel-with-quoted-path\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const shellQuoted = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.ok(
+        result.stderr.includes(`cp ${shellQuoted(backupPath)} ${shellQuoted(filePath)}`),
+        "restore command escapes single quotes with POSIX shell quoting",
+      );
+    });
+  });
+
+  it("cancel after the agentRules minimal write discloses the partial config and backup path", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{cancel-after-agent-rules\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(path.join(home, ".claude"), { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          if (/Register scoutline with claude/.test(message)) return false;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      const written = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.deepEqual(written.providers, {});
+      assert.equal(written.agentRules?.claude, false);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /only partial agentRules settings/);
+      assert.match(result.stderr, /not a full provider config/);
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("final write failure after backup discloses the absent config and backup path", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{final-write-fails\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const baseStore = createDefaultConfigStore({ filePath });
+      const store = {
+        ...baseStore,
+        async write() {
+          throw new Error("simulated write failure");
+        },
+      };
+
+      const recorded = createRepairPrompts();
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+        configStore: store,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      assert.match(result.stderr, /Failed to write config: simulated write failure/);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /config\.json is currently absent/);
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("a thrown error inside the fresh flow still discloses the backup and rethrows unchanged", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{flow-throws\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(path.join(home, ".claude"), { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const originalError = new Error("simulated agent write throw");
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const baseStore = createDefaultConfigStore({ filePath });
+      const store = {
+        ...baseStore,
+        async write() {
+          throw originalError;
+        },
+      };
+
+      const recorded = createRepairPrompts();
+      const { deps, stderrChunks } = createInitDeps({
+        descriptors: [],
+        prompts: recorded.prompts,
+        configStore: store,
+        agentRegistrationRoots: { home, configRoot },
+      });
+
+      await assert.rejects(
+        () => handleInitWithHelp([], deps),
+        (error) => error === originalError,
+        "the original error must be rethrown unchanged",
+      );
+      const stderr = stderrChunks.join("");
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      assert.match(stderr, /init did not complete after backing up/);
+      assert.match(stderr, /config\.json is currently absent/);
+      assert.ok(stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("cancel after backup when a concurrent valid config appears discloses it was left untouched", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{concurrent-valid-appears\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const concurrentValue = ["concurrent", "valid", "fixture"].join("-");
+      const concurrentConfig = {
+        version: 1,
+        providers: { zai: { apiKey: concurrentValue, onboarded: true } },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        await fs.writeFile(filePath, JSON.stringify(concurrentConfig, null, 2), "utf8");
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      const live = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.equal(live.providers.zai.apiKey, concurrentValue);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /A populated config\.json now exists/);
+      assert.match(result.stderr, /left untouched/);
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("cancel after backup with an empty agentRules object discloses the minimal config state", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{empty-agent-rules\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const minimalConfig = { version: 1, providers: {}, agentRules: {} };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        await fs.writeFile(filePath, JSON.stringify(minimalConfig, null, 2), "utf8");
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /minimal config with no providers/);
+      assert.ok(
+        !/partial agentRules settings/.test(result.stderr),
+        "an empty agentRules object has no recorded choices and is not partial settings",
+      );
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("cancel after backup with a corrupt live config discloses the undetermined state", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{still-corrupt-after-backup\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const baseStore = createDefaultConfigStore({ filePath });
+      let backedUp = false;
+      const store = {
+        ...baseStore,
+        async backupCorrupt(src, dst) {
+          const ok = await baseStore.backupCorrupt(src, dst);
+          if (ok) backedUp = true;
+          return ok;
+        },
+        async inspect() {
+          if (backedUp) {
+            // Simulate a live config that becomes corrupt/unreadable mid-flow.
+            return {
+              status: "corrupt",
+              filePath,
+              error: new Error("simulated unreadable config"),
+            };
+          }
+          return baseStore.inspect();
+        },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+        configStore: store,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.match(result.stderr, /init did not complete after backing up/);
+      assert.match(result.stderr, /could not be confirmed clean\/unchanged/);
+      assert.ok(result.stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("cancel after backup when inspect throws discloses the undetermined state with backup path", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{inspect-throws-after-backup\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const baseStore = createDefaultConfigStore({ filePath });
+      let inspectCalls = 0;
+      const store = {
+        ...baseStore,
+        async inspect() {
+          inspectCalls += 1;
+          if (inspectCalls > 1) throw new Error("simulated inspect failure");
+          return baseStore.inspect();
+        },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          throw new Error("unexpected confirm after repair: " + message);
+        },
+      });
+      recorded.prompts.checkbox = async () => {
+        throw new Error("cancel at provider checklist");
+      };
+      const { deps, stderrChunks } = createInitDeps({
+        descriptors: [],
+        prompts: recorded.prompts,
+        configStore: store,
+      });
+
+      const status = await handleInitWithHelp([], deps);
+      const stderr = stderrChunks.join("");
+      assert.equal(status, 1);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.match(stderr, /init did not complete after backing up/);
+      assert.match(stderr, /could not be confirmed clean\/unchanged/);
+      assert.ok(stderr.includes(backupPath), "stderr names the .bak path");
+    });
+  });
+
+  it("successful fresh flow after backup emits no post-backup failure disclosure", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{successful-repair\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts();
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 0);
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      const written = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.deepEqual(written.providers, {});
+      assert.ok(
+        !/init did not complete after backing up/.test(result.stderr),
+        "a successful repair must not emit the post-backup failure disclosure",
+      );
+    });
+  });
+
+  it("declining repair creates no backup and emits no post-backup failure disclosure", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{decline-no-disclosure\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return false;
+          throw new Error("unexpected confirm after declining repair: " + message);
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.equal(await fs.readFile(filePath, "utf8"), corruptBytes);
+      const corruptBackups = (await fs.readdir(dir)).filter((e) =>
+        e.startsWith("config.json.corrupt-"),
+      );
+      assert.deepEqual(corruptBackups, []);
+      assert.ok(
+        !/init did not complete after backing up/.test(result.stderr),
+        "declining before backup must not emit the post-backup failure disclosure",
+      );
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

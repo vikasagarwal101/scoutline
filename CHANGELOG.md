@@ -175,6 +175,15 @@
   bytes, and `cache clear` applies the same rule, so the two agree on what
   they count.
 
+- **`init` discloses config state when canceling after a corrupt-config backup (#668):**
+  after the default store moves a corrupt `config.json` aside, a non-zero exit or
+  thrown error from the fresh-onboarding flow now emits a guarded stderr notice
+  naming the preserved `.bak` path and reporting the actual live state from a
+  fresh `inspect()`: absent/unconfigured with the exact `cp <backupPath> <filePath>`
+  restore command, partial `agentRules`-only settings, a populated config left
+  untouched, or an undetermined state when inspection fails. `.bak` deletion,
+  concurrent-config clobbering, and exit codes are unchanged.
+
 - **`init` backs up a corrupt config with the default store (#594):** the
   production config store now performs the
   `<config.json>.corrupt-<timestamp>.bak` rename the repair prompt promises,

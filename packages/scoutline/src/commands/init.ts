@@ -1147,15 +1147,16 @@ async function runFreshFlow(
 /**
  * Offer corrupt-config repair. Surfaces the underlying error, asks for
  * confirmation, and on Yes:
- *   1. Renames the live file to `<filePath>.corrupt-<timestamp>.bak`
- *      (best-effort; a rename failure does NOT block the rewrite —
- *      the user already confirmed).
- *   2. Writes a fresh config via the normal atomic primitive (the
- *      backup line is logged to stderr; the live file is not unlinked
- *      without a backup unless rename fails, in which case we ask
- *      again).
- *   3. Falls through to the fresh-onboarding flow so the user can
- *      rebuild their config interactively.
+ *   1. Moves the live file to `<filePath>.corrupt-<timestamp>.bak`
+ *      (best-effort; the default store hard-links the corrupt bytes to
+ *      the backup path and unlinks the live file under the shared
+ *      config-write lock, so the move happens before the fresh flow).
+ *   2. Falls through to the fresh-onboarding flow so the user can
+ *      rebuild their config interactively; its final write creates a
+ *      fresh valid config atomically.
+ *   3. If the fresh flow exits non-zero or throws after a successful
+ *      backup, discloses the resulting `config.json` state and the
+ *      preserved backup path on stderr (the `.bak` is never deleted).
  *
  * On No (decline), the wizard exits 1 without modifying anything. This
  * keeps init safe: a user who lands here by accident can back out.
@@ -1196,12 +1197,14 @@ async function repairCorruptConfig(
     return 1;
   }
 
-  // Best-effort backup. The ConfigStore interface owns the file path
-  // (real or temp-dir-injected); we delegate the rename to a typed
-  // helper if the store exposes one, otherwise we use the same write
-  // primitive to land the fresh file (the live corrupt bytes are
-  // replaced atomically). The store seam is intentionally narrow so
-  // tests do not need a real fs.rename injection.
+  // Best-effort move-first backup. The ConfigStore interface owns the file
+  // path (real or temp-dir-injected); the optional `backupCorrupt` hook
+  // hard-links the corrupt bytes to `backupPath` and then unlinks the live
+  // file under the shared config-write lock (atomic no-clobber move), so
+  // on return `true` the source is already absent before the fresh flow
+  // starts. A store without the hook falls through to the explicit
+  // no-backup confirmation below. The seam stays narrow so tests do not
+  // need a real fs.rename injection.
   const backupPath = `${filePath}.corrupt-${deps.now()}.bak`;
   const backedUp = await backupCorruptFile(deps, filePath, backupPath);
   if (backedUp) {
@@ -1241,10 +1244,70 @@ async function repairCorruptConfig(
     }
   }
 
-  // Fall through to the fresh flow. The first write replaces the live
-  // (corrupt) bytes atomically; nothing partial reaches disk.
+  // Fall through to the fresh flow. When backedUp is true the corrupt file
+  // was already moved aside by the hard-link+unlink backup step, so a
+  // successful first write creates a fresh valid config atomically; a
+  // cancel/failure leaves config.json absent (or holding only an
+  // agentRules-only minimal config) until the disclosure below reports the
+  // actual state from a fresh inspect and names the preserved backup path.
   deps.writeStderr("Running the fresh-onboarding flow. The corrupt file has been set aside.\n");
-  return runFreshFlow(deps);
+
+  const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+
+  const disclosePostBackupState = async (): Promise<void> => {
+    if (!backedUp) return;
+    try {
+      let stateLine: string;
+      try {
+        const inspection = await deps.configStore.inspect();
+        if (inspection.status === "absent") {
+          stateLine =
+            `config.json is currently absent at ${filePath}; scoutline is unconfigured. ` +
+            `Restore the original file with: cp ${shellQuote(backupPath)} ${shellQuote(filePath)} (or re-run \`scoutline init\`).`;
+        } else if (inspection.status === "valid") {
+          const config = inspection.config;
+          const hasProviders = Object.keys(config.providers ?? {}).length > 0;
+          if (hasProviders) {
+            stateLine =
+              `A populated config.json now exists at ${filePath} (written by this flow or another process); ` +
+              `it was left untouched. The backup remains at ${backupPath}.`;
+          } else if (config.agentRules !== undefined && Object.keys(config.agentRules).length > 0) {
+            stateLine =
+              `config.json currently holds only partial agentRules settings at ${filePath} ` +
+              `(not a full provider config). The backup remains at ${backupPath}.`;
+          } else {
+            stateLine =
+              `config.json currently holds a minimal config with no providers at ${filePath}. ` +
+              `The backup remains at ${backupPath}.`;
+          }
+        } else {
+          stateLine =
+            `config.json state could not be confirmed clean/unchanged at ${filePath}. ` +
+            `The backup remains at ${backupPath}.`;
+        }
+      } catch {
+        stateLine =
+          `config.json state could not be confirmed clean/unchanged at ${filePath}. ` +
+          `The backup remains at ${backupPath}.`;
+      }
+      deps.writeStderr(
+        `scoutline: init did not complete after backing up the corrupt config.\n${stateLine}\n`,
+      );
+    } catch {
+      // Never let disclosure failures mask the flow's result or error.
+    }
+  };
+
+  try {
+    const code = await runFreshFlow(deps);
+    if (code !== 0) {
+      await disclosePostBackupState();
+    }
+    return code;
+  } catch (error) {
+    await disclosePostBackupState();
+    throw error;
+  }
 }
 
 /**

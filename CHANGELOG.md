@@ -164,6 +164,16 @@
   longer turn a failing configured provider into exit 0. The flag still changes
   only the `providers` array.
 
+- **Error envelopes restrict `code` to documented Scoutline error codes (#596):**
+  `formatErrorOutput` now validates error `code` values against the full
+  `ScoutlineErrorCode` union instead of echoing arbitrary unwrapped codes into
+  the public JSON envelope. Unwrapped Node filesystem errors (such as `EISDIR`
+  from a failed registration deploy) map to `FILE_ERROR`, other unwrapped
+  errors (such as `ERR_INVALID_ARG_TYPE` from valueless `call --file`) map to
+  `UNKNOWN_ERROR` without forwarding `help` or `statusCode`, and valid
+  Scoutline codes (including store, cancellation, and configuration codes)
+  pass through unchanged with identical exit codes and redaction.
+
 - **Malformed `fetch -H` operands are rejected before transport (#601):** a
   header operand whose name is not an RFC 9110 token or whose value contains
   CR, LF, NUL, other C0 controls, DEL, or code points above U+00FF now fails as

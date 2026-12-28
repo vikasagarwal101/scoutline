@@ -11,6 +11,13 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, readFile, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import net from "node:net";
+import dns from "node:dns/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   OUTPUT_MODES,
@@ -20,7 +27,17 @@ import {
   success,
   error,
 } from "../dist/lib/output.js";
-import { ZaiError } from "../dist/lib/errors.js";
+import {
+  ScoutlineError,
+  ZaiError,
+  CancellationError,
+  ConfigurationError,
+  UnsupportedCapabilityError,
+  UnsupportedOptionError,
+} from "../dist/lib/errors.js";
+
+const execFileAsync = promisify(execFile);
+const CLI_BIN = fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
 
 describe("OUTPUT_MODES", () => {
   it("exposes the full canonical output mode list", () => {
@@ -256,6 +273,325 @@ describe("formatErrorOutput", () => {
     }
     assert.strictEqual(logCalls, 0);
     assert.strictEqual(errorCalls, 0);
+  });
+});
+
+describe("formatErrorOutput — error code allowlist (#596)", () => {
+  const ALL_SCOUTLINE_ERROR_CODES = [
+    "AUTH_ERROR",
+    "TIMEOUT_ERROR",
+    "NETWORK_ERROR",
+    "VALIDATION_ERROR",
+    "QUOTA_ERROR",
+    "UNSUPPORTED_CAPABILITY",
+    "UNSUPPORTED_OPTION",
+    "API_ERROR",
+    "FILE_ERROR",
+    "UNKNOWN_ERROR",
+    "CONFIGURATION_ERROR",
+    "CODE_EXECUTION_ERROR",
+    "TEST_ISOLATION_VIOLATION",
+    "USER_CANCELLED",
+    "STORE_CAPACITY",
+    "OWNER_BUSY",
+    "OWNER_UNCERTAIN",
+    "EXPECTED_REVISION",
+    "CORRUPT_RECORD",
+    "CORRUPT_CONTENT",
+    "INVALID_REFERENCE",
+    "INVALID_RECORD_INPUT",
+    "UNACKNOWLEDGED_INTERRUPTION",
+    "DELETION_INCOMPLETE",
+  ];
+
+  async function runCli(args, setup) {
+    const root = await mkdtemp(path.join(tmpdir(), "scoutline-596-cli-"));
+    const home = path.join(root, "home");
+    const cfg = path.join(root, "cfg");
+    const cache = path.join(root, "cache");
+    const tmp = path.join(root, "tmp");
+    await Promise.all([
+      mkdir(home, { recursive: true }),
+      mkdir(cfg, { recursive: true }),
+      mkdir(cache, { recursive: true }),
+      mkdir(tmp, { recursive: true }),
+    ]);
+    try {
+      if (setup) {
+        await setup({ root, home, cfg, cache, tmp });
+      }
+      const env = {
+        PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: home,
+        TMPDIR: tmp,
+        LANG: "C.UTF-8",
+        SCOUTLINE_CONFIG_DIR: cfg,
+        SCOUTLINE_CACHE_DIR: cache,
+      };
+      try {
+        const res = await execFileAsync(process.execPath, [CLI_BIN, ...args], { env });
+        return { exitCode: 0, stdout: res.stdout, stderr: res.stderr };
+      } catch (err) {
+        return {
+          exitCode: typeof err.code === "number" ? err.code : 1,
+          stdout: String(err.stdout ?? ""),
+          stderr: String(err.stderr ?? ""),
+        };
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it("maps real Node fs EISDIR (syscall=read, no path) to FILE_ERROR without leaking help/statusCode", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "scoutline-596-eisdir-"));
+    let caught;
+    try {
+      await readFile(dir, "utf8");
+    } catch (err) {
+      caught = err;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    assert.strictEqual(caught.code, "EISDIR");
+    assert.strictEqual(typeof caught.errno, "number");
+    assert.strictEqual(caught.syscall, "read");
+    const parsed = JSON.parse(formatErrorOutput(caught, "data"));
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "FILE_ERROR");
+    assert.match(parsed.error, /EISDIR/);
+    assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+  });
+
+  it("maps real Node fs ENOENT (syscall=open, with path) to FILE_ERROR without leaking help/statusCode", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "scoutline-596-enoent-"));
+    let caught;
+    try {
+      await readFile(path.join(dir, "missing.json"), "utf8");
+    } catch (err) {
+      caught = err;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    assert.strictEqual(caught.code, "ENOENT");
+    const parsed = JSON.parse(formatErrorOutput(caught, "data"));
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "FILE_ERROR");
+    assert.match(parsed.error, /ENOENT/);
+    assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+  });
+
+  it("maps real Node ERR_INVALID_ARG_TYPE to UNKNOWN_ERROR without leaking help/statusCode", async () => {
+    let caught;
+    try {
+      await readFile(true, "utf8");
+    } catch (err) {
+      caught = err;
+    }
+    assert.strictEqual(caught.code, "ERR_INVALID_ARG_TYPE");
+    const parsed = JSON.parse(formatErrorOutput(caught, "data"));
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "UNKNOWN_ERROR");
+    assert.match(parsed.error, /path/);
+    assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+  });
+
+  it("maps real non-fs Node system errors (ECONNREFUSED, ECONNRESET, ENOTFOUND) to UNKNOWN_ERROR", async () => {
+    const closedSrv = net.createServer();
+    let refusedPort;
+    try {
+      await new Promise((resolve) => closedSrv.listen(0, "127.0.0.1", resolve));
+      refusedPort = closedSrv.address().port;
+    } finally {
+      if (closedSrv.listening) {
+        await new Promise((resolve) => closedSrv.close(resolve));
+      }
+    }
+    let refused;
+    let refusedSock;
+    try {
+      await new Promise((resolve, reject) => {
+        refusedSock = net.connect(refusedPort, "127.0.0.1");
+        refusedSock.on("error", reject);
+        refusedSock.on("connect", resolve);
+      });
+    } catch (err) {
+      refused = err;
+    } finally {
+      refusedSock?.destroy();
+    }
+    assert.ok(refused !== undefined, "expected ECONNREFUSED from closed ephemeral port");
+    assert.strictEqual(refused.code, "ECONNREFUSED");
+    assert.strictEqual(JSON.parse(formatErrorOutput(refused, "data")).code, "UNKNOWN_ERROR");
+
+    // ECONNRESET shares syscall="read" and lacks path, just like EISDIR.
+    const srv = net.createServer((sock) => {
+      setTimeout(() => sock.resetAndDestroy(), 10);
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const { port } = srv.address();
+    let reset;
+    try {
+      await new Promise((resolve, reject) => {
+        const sock = net.connect(port, "127.0.0.1");
+        sock.on("error", reject);
+        sock.on("close", resolve);
+      });
+    } catch (err) {
+      reset = err;
+    } finally {
+      srv.close();
+    }
+    assert.strictEqual(reset.code, "ECONNRESET");
+    assert.strictEqual(reset.syscall, "read");
+    assert.strictEqual(JSON.parse(formatErrorOutput(reset, "data")).code, "UNKNOWN_ERROR");
+
+    let notFound;
+    try {
+      await dns.lookup("nonexistent.invalid.scoutline.test");
+    } catch (err) {
+      notFound = err;
+    }
+    if (notFound) {
+      assert.strictEqual(JSON.parse(formatErrorOutput(notFound, "data")).code, "UNKNOWN_ERROR");
+    }
+  });
+
+  it("maps synthetic non-allowlisted codes to UNKNOWN_ERROR and drops bogus statusCode and help", () => {
+    const cases = [
+      { message: "fake errno", code: "EFAKE_NOT_FS", statusCode: 418, help: "ignore me" },
+      { message: "legacy code", code: "CODE", statusCode: 400, help: "ignore me" },
+      new ZaiError("unlisted", "TEST_CODE", 500, "ignore me"),
+      { message: "missing syscall", code: "ENOENT", errno: -2, statusCode: 500, help: "ignore me" },
+      { message: "missing errno", code: "ENOENT", syscall: "open", statusCode: 500, help: "ignore me" },
+      { message: "eisdir without errno/syscall", code: "EISDIR", statusCode: 500, help: "ignore me" },
+      { message: "shaped econnreset on read", code: "ECONNRESET", errno: -104, syscall: "read" },
+      { message: "shaped econnrefused on connect", code: "ECONNREFUSED", errno: -111, syscall: "connect" },
+      { message: "shaped etimedout on connect", code: "ETIMEDOUT", errno: -110, syscall: "connect" },
+      { message: "shaped enotfound on getaddrinfo", code: "ENOTFOUND", errno: -3008, syscall: "getaddrinfo" },
+      { message: "enotfound without errno", code: "ENOTFOUND", syscall: "getaddrinfo" },
+    ];
+    for (const input of cases) {
+      const parsed = JSON.parse(formatErrorOutput(input, "data"));
+      assert.strictEqual(parsed.success, false);
+      assert.strictEqual(parsed.code, "UNKNOWN_ERROR", `expected UNKNOWN_ERROR for ${input.code}`);
+      assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+      assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    }
+  });
+
+  it("preserves every documented ScoutlineErrorCode unchanged with statusCode and redacted help", () => {
+    for (const code of ALL_SCOUTLINE_ERROR_CODES) {
+      const err = new ScoutlineError(`msg for ${code}`, code, {
+        statusCode: 409,
+        help: `help for ${code}`,
+      });
+      const out = formatErrorOutput(err, "data");
+      assert.strictEqual(
+        out,
+        JSON.stringify({
+          success: false,
+          error: `msg for ${code}`,
+          code,
+          help: `help for ${code}`,
+          statusCode: 409,
+        }),
+      );
+      const prettyOut = formatErrorOutput(err, "pretty");
+      assert.strictEqual(
+        prettyOut,
+        JSON.stringify(
+          {
+            success: false,
+            error: `msg for ${code}`,
+            code,
+            help: `help for ${code}`,
+            statusCode: 409,
+          },
+          null,
+          2,
+        ),
+      );
+    }
+  });
+
+  it("preserves USER_CANCELLED, OWNER_BUSY, EXPECTED_REVISION, CONFIGURATION_ERROR, and UNSUPPORTED_* contracts", () => {
+    const cancelled = JSON.parse(formatErrorOutput(new CancellationError("aborted"), "data"));
+    assert.strictEqual(cancelled.code, "USER_CANCELLED");
+    assert.strictEqual(Object.hasOwn(cancelled, "statusCode"), false);
+
+    const ownerBusy = JSON.parse(
+      formatErrorOutput(new ScoutlineError("busy", "OWNER_BUSY", { help: "wait" }), "data"),
+    );
+    assert.strictEqual(ownerBusy.code, "OWNER_BUSY");
+    assert.strictEqual(ownerBusy.help, "wait");
+
+    const expectedRev = JSON.parse(
+      formatErrorOutput(
+        new ScoutlineError("stale", "EXPECTED_REVISION", { statusCode: 409, help: "reload" }),
+        "data",
+      ),
+    );
+    assert.strictEqual(expectedRev.code, "EXPECTED_REVISION");
+    assert.strictEqual(expectedRev.statusCode, 409);
+    assert.strictEqual(expectedRev.help, "reload");
+
+    const configErr = JSON.parse(
+      formatErrorOutput(new ConfigurationError("bad config", "fix config"), "data"),
+    );
+    assert.strictEqual(configErr.code, "CONFIGURATION_ERROR");
+    assert.strictEqual(configErr.help, "fix config");
+
+    const unsupCap = JSON.parse(
+      formatErrorOutput(new UnsupportedCapabilityError("exa", "video"), "data"),
+    );
+    assert.strictEqual(unsupCap.code, "UNSUPPORTED_CAPABILITY");
+    assert.ok(typeof unsupCap.help === "string" && unsupCap.help.length > 0);
+
+    const unsupOpt = JSON.parse(
+      formatErrorOutput(new UnsupportedOptionError("exa", "search", "foo"), "data"),
+    );
+    assert.strictEqual(unsupOpt.code, "UNSUPPORTED_OPTION");
+  });
+
+  it("CLI: init --register claude with CLAUDE.md directory exits 1 with FILE_ERROR", async () => {
+    const res = await runCli(["init", "--register", "claude"], async ({ home }) => {
+      await mkdir(path.join(home, ".claude", "CLAUDE.md"), { recursive: true });
+    });
+    assert.strictEqual(res.exitCode, 1);
+    assert.strictEqual(res.stdout, "");
+    const parsed = JSON.parse(res.stderr);
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "FILE_ERROR");
+    assert.match(parsed.error, /EISDIR/);
+    assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+  });
+
+  it("CLI: valueless call --file exits 1 with UNKNOWN_ERROR", async () => {
+    const res = await runCli(["call", "dummy.tool", "--file"]);
+    assert.strictEqual(res.exitCode, 1);
+    assert.strictEqual(res.stdout, "");
+    const parsed = JSON.parse(res.stderr);
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "UNKNOWN_ERROR");
+    assert.strictEqual(Object.hasOwn(parsed, "help"), false);
+    assert.strictEqual(Object.hasOwn(parsed, "statusCode"), false);
+  });
+
+  it("CLI: config set on corrupt config exits 3 with CONFIGURATION_ERROR control", async () => {
+    const res = await runCli(["config", "set", "fallbackEnabled", "true"], async ({ cfg }) => {
+      await writeFile(path.join(cfg, "config.json"), "{not json", "utf8");
+    });
+    assert.strictEqual(res.exitCode, 3);
+    assert.strictEqual(res.stdout, "");
+    const parsed = JSON.parse(res.stderr);
+    assert.strictEqual(parsed.success, false);
+    assert.strictEqual(parsed.code, "CONFIGURATION_ERROR");
+    assert.ok(typeof parsed.help === "string" && parsed.help.length > 0);
   });
 });
 

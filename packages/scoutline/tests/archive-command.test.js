@@ -16,7 +16,7 @@ import {
 } from "../dist/commands/archive.js";
 import { MAX_BUFFERED_RESPONSE_BYTES } from "../dist/lib/bounded-body.js";
 import { main } from "../dist/index.js";
-import { NetworkError, TimeoutError, ValidationError } from "../dist/lib/errors.js";
+import { ApiError, NetworkError, TimeoutError, ValidationError } from "../dist/lib/errors.js";
 import { useTempConfigDir } from "./helpers/config-dir-pin.js";
 
 useTempConfigDir();
@@ -1633,5 +1633,202 @@ describe("archive --flag=value form (#172 review F6 → #263 central seam)", () 
     const diffSection = ARCHIVE_HELP.split("Options for 'archive diff':")[1].split("Global Options")[0];
     assert.match(diffSection, /--timeout <ms>/);
     assert.match(diffSection, /2147483647/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #644: Wayback metadata that arrives as HTTP 200 but is not valid JSON is a
+// provider failure, not a connection failure. JSON.parse used to leave an
+// untyped SyntaxError inside the backoff wrapper, which retried a body that
+// could never parse (4 requests, 7 s of sleep) and then reported
+// NETWORK_ERROR with connection advice and the raw parser text.
+// ---------------------------------------------------------------------------
+
+describe("archive metadata malformed JSON (#644)", () => {
+  const PAGE = "https://example.com/";
+  const MALFORMED_MESSAGE = "Archive provider returned malformed JSON metadata";
+  /** [label, exact HTTP 200 body]: not JSON, a response cut off mid-object, or no bytes at all. */
+  const MALFORMED = [
+    ["not JSON", "not json"],
+    ["truncated JSON", '{"archived_snapshots":'],
+    ["empty-body", ""],
+  ];
+  /** The three requests that parse Wayback metadata: [name, argv, run with an injected sleep]. */
+  const PATHS = [
+    ["archive cdx", ["cdx", PAGE], (sleep) => executeArchiveCdx(PAGE, {}, { sleep })],
+    [
+      "archive diff --since",
+      ["diff", PAGE, "--since", "2024-01-01"],
+      (sleep) => executeArchiveDiff(PAGE, { since: "2024-01-01" }, { sleep }),
+    ],
+    ["archive get (availability)", ["get", PAGE], (sleep) => executeArchiveGet(PAGE, {}, { sleep })],
+  ];
+
+  /**
+   * Answers every request with `answer`: a response body, or a function
+   * returning the Response (or throwing the transport failure). Records the
+   * requests and every sleep the backoff wrapper asks for.
+   */
+  function transport(t, answer) {
+    const original = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = original;
+    });
+    const requests = [];
+    const sleeps = [];
+    globalThis.fetch = async (input) => {
+      requests.push(String(input));
+      return typeof answer === "function"
+        ? answer()
+        : new Response(answer, { headers: { "content-type": "application/json" } });
+    };
+    return {
+      requests,
+      sleeps,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    };
+  }
+
+  async function runMain(argv) {
+    const { adapter, stdout, stderr } = makeAdapter();
+    const code = await main(["archive", ...argv], {
+      invocation: adapter,
+      env: {},
+      loadScoutlineConfig: () => {
+        throw new Error("Should not be called!");
+      },
+    });
+    return { code, stdout: stdout.join(""), stderr: stderr.join("") };
+  }
+
+  for (const [name, argv, run] of PATHS) {
+    for (const [label, body] of MALFORMED) {
+      it(`${name}: ${label} metadata is one request, no sleep and a sanitized non-retryable error`, async (t) => {
+        const { requests, sleeps, sleep } = transport(t, body);
+        await assert.rejects(run(sleep), (err) => {
+          assert.equal(err.code, "API_ERROR");
+          assert.equal(err.message, MALFORMED_MESSAGE);
+          assert.equal(err.statusCode, 502);
+          assert.equal(err.retryable, false);
+          assert.equal(err.help, undefined);
+          return true;
+        });
+        assert.equal(requests.length, 1, requests.join("\n"));
+        assert.deepEqual(sleeps, []);
+      });
+    }
+
+    it(`${name}: malformed metadata exits 1 as API_ERROR without connection advice or parser text`, async (t) => {
+      const { requests } = transport(t, MALFORMED[0][1]);
+      const { code, stderr } = await runMain(argv);
+      assert.equal(code, 1);
+      // A bare parse on purpose: non-JSON stderr fails this row (#272). The
+      // strict deep-equal is the whole envelope: these four keys and no
+      // `help`, so no connection advice or parser text can ride along.
+      assert.deepEqual(JSON.parse(stderr), {
+        success: false,
+        error: MALFORMED_MESSAGE,
+        code: "API_ERROR",
+        statusCode: 502,
+      });
+      assert.equal(requests.length, 1, requests.join("\n"));
+    });
+  }
+
+  it("archive cdx: valid metadata still exits 0 after one request", async (t) => {
+    const cdx = [
+      ["timestamp", "statuscode", "length", "digest", "original"],
+      ["20230101000000", "200", "12", "abc", PAGE],
+    ];
+    const { requests } = transport(t, JSON.stringify(cdx));
+    const { code, stdout } = await runMain(PATHS[0][1]);
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(stdout).total, 1);
+    assert.equal(requests.length, 1);
+  });
+
+  /** [label, answer, whether the backoff delays are jittered (HTTP 429/503) or exact]. */
+  const RETRIED = [
+    [
+      "a transport failure",
+      () => {
+        throw new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+      },
+      false,
+    ],
+    ["HTTP 503", () => new Response("unavailable", { status: 503 }), true],
+    ["HTTP 429", () => new Response("slow down", { status: 429 }), true],
+  ];
+
+  // Preservation: only the parse failure is classified. What can still
+  // succeed on a retry keeps the 4-attempt policy.
+  for (const [name, , run] of PATHS) {
+    for (const [label, answer, jittered] of RETRIED) {
+      it(`${name}: ${label} keeps the retry policy (4 requests, 3 backoff sleeps, NETWORK_ERROR)`, async (t) => {
+        const { requests, sleeps, sleep } = transport(t, answer);
+        await assert.rejects(run(sleep), (err) => err instanceof NetworkError && err.code === "NETWORK_ERROR");
+        assert.equal(requests.length, 4);
+        sleeps.forEach((ms, i) => {
+          const delay = 1000 * 2 ** i;
+          const jitteredDelay = ms >= 0.8 * delay && ms <= 1.2 * delay;
+          assert.ok(jittered ? jitteredDelay : ms === delay, `sleep ${i + 1}: ${ms}ms`);
+        });
+        assert.equal(sleeps.length, 3);
+      });
+    }
+  }
+
+  // Preservation: the pass-through list admits exactly the malformed-metadata
+  // error. Any other provider-shaped error from a consumer is still retried.
+  it("a generic ApiError from a consumer keeps the base retry path: only the malformed-metadata error passes through", async (t) => {
+    const { requests, sleeps, sleep } = transport(t, "ok");
+    await assert.rejects(
+      () =>
+        fetchWithArchiveBackoff(
+          "https://web.archive.org/cdx/search/cdx?url=x",
+          { sleep, armTimer: () => undefined },
+          async () => {
+            throw new ApiError("boom", 500);
+          },
+        ),
+      (err) => err instanceof NetworkError && err.message === "Archive request failed: boom",
+    );
+    assert.deepEqual([requests.length, sleeps], [4, [1000, 2000, 4000]]);
+  });
+
+  // Preservation: these shapes are VALID JSON, so the parse classification
+  // must leave them exactly as they were.
+  it("valid non-array metadata keeps its compatibility policy: {} and [] read as empty answers, never as malformed", async (t) => {
+    let body = "{}";
+    const { requests, sleeps, sleep } = transport(t, () => new Response(body));
+    for (const next of ["{}", "[]"]) {
+      body = next;
+      assert.deepEqual(await executeArchiveCdx(PAGE, {}, { sleep }), {
+        schemaVersion: 1,
+        url: PAGE,
+        total: 0,
+        captures: [],
+      });
+      await assert.rejects(executeArchiveDiff(PAGE, { since: "2024-01-01" }, { sleep }), {
+        name: "ValidationError",
+        message: `No Wayback capture at or before --since 2024-01-01 for "${PAGE}".`,
+      });
+      await assert.rejects(executeArchiveGet(PAGE, {}, { sleep }), {
+        name: "ValidationError",
+        message: `No archived snapshot found for "${PAGE}".`,
+      });
+    }
+    assert.deepEqual([requests.length, sleeps], [6, []]);
+  });
+
+  it("availability JSON null keeps its base handling: one request and the raw TypeError (a separate lead, outside #644)", async (t) => {
+    // `null` IS valid JSON; the availability consumer's own deref throws
+    // outside the backoff wrapper, so nothing retries. Pinned so the parse
+    // classification cannot change it by accident.
+    const { requests, sleeps, sleep } = transport(t, "null");
+    await assert.rejects(executeArchiveGet(PAGE, {}, { sleep }), TypeError);
+    assert.deepEqual([requests.length, sleeps], [1, []]);
   });
 });

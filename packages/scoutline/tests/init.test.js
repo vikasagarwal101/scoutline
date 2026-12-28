@@ -2853,18 +2853,27 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
   });
 
   it("default store backupCorrupt guards the source path against test-isolation violations", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("requires symlink permissions to escape isolation roots");
+      return;
+    }
     await withTempDir(t, async (dir) => {
       const allowedTmp = path.join(dir, "allowed-tmp");
-      const sourceDir = path.join(dir, "outside-source");
+      const outsideDir = path.join(dir, "outside-source");
       await fs.mkdir(allowedTmp, { recursive: true });
-      await fs.mkdir(sourceDir, { recursive: true });
-      const sourcePath = path.join(sourceDir, "config.json");
+      await fs.mkdir(outsideDir, { recursive: true });
+      const outsideTarget = path.join(outsideDir, "config.json");
       const corruptBytes = "{outside-source\n";
-      await fs.writeFile(sourcePath, corruptBytes, "utf8");
+      await fs.writeFile(outsideTarget, corruptBytes, "utf8");
+      // The source path's directory is inside the allowed root, but the
+      // symlink resolves outside every isolation root: only the source
+      // guard rejects it (the lock's stateDir check would pass).
+      const escapeSource = path.join(allowedTmp, "escape-config.json");
+      await fs.symlink(outsideTarget, escapeSource);
       const backupPath = path.join(allowedTmp, "config.json.corrupt-1700000000000.bak");
 
       const { createDefaultConfigStore } = await import("../dist/commands/init.js");
-      const store = createDefaultConfigStore({ filePath: sourcePath });
+      const store = createDefaultConfigStore({ filePath: escapeSource });
       assert.equal(
         typeof store.backupCorrupt,
         "function",
@@ -2881,16 +2890,22 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       process.env.TEMP = allowedTmp;
       try {
         await assert.rejects(
-          () => store.backupCorrupt(sourcePath, backupPath),
+          () => store.backupCorrupt(escapeSource, backupPath),
           (error) =>
-            error?.code === "TEST_ISOLATION_VIOLATION" ||
-            /Refusing test write/.test(String(error?.message)),
-          "source path outside isolation roots must be rejected",
+            (error?.code === "TEST_ISOLATION_VIOLATION" ||
+              /Refusing test write/.test(String(error?.message))) &&
+            /init:backupCorrupt/.test(String(error?.message ?? "")),
+          "source path outside isolation roots must be rejected by the backupCorrupt guard",
         );
         assert.equal(
-          await fs.readFile(sourcePath, "utf8"),
+          await fs.readFile(outsideTarget, "utf8"),
           corruptBytes,
-          "source file must remain untouched",
+          "symlink target must remain untouched",
+        );
+        assert.equal(
+          (await fs.lstat(escapeSource)).isSymbolicLink(),
+          true,
+          "source symlink must remain in place",
         );
         await assert.rejects(() => fs.stat(backupPath), { code: "ENOENT" });
       } finally {
@@ -2901,10 +2916,12 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       }
 
       // Positive control: both paths inside an allowed temp root still rename.
+      const controlSource = path.join(allowedTmp, "control-config.json");
+      await fs.writeFile(controlSource, corruptBytes, "utf8");
       const controlBackup = path.join(allowedTmp, "control.corrupt-1700000000000.bak");
-      assert.equal(await store.backupCorrupt(sourcePath, controlBackup), true);
+      assert.equal(await store.backupCorrupt(controlSource, controlBackup), true);
       assert.equal(await fs.readFile(controlBackup, "utf8"), corruptBytes);
-      await assert.rejects(() => fs.stat(sourcePath), { code: "ENOENT" });
+      await assert.rejects(() => fs.stat(controlSource), { code: "ENOENT" });
     });
   });
 

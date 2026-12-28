@@ -2907,6 +2907,102 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       await assert.rejects(() => fs.stat(sourcePath), { code: "ENOENT" });
     });
   });
+
+  it("default store stops repair when another process already repaired the config", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      await fs.writeFile(filePath, "{not-json\n", "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const repaired = {
+        version: 1,
+        providers: { zai: { apiKey: "other-terminal-key", onboarded: true } },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: async (message) => {
+          if (/Back up the corrupt config/.test(message)) {
+            // Another terminal finishes its repair while this one waits.
+            await fs.writeFile(filePath, JSON.stringify(repaired, null, 2), "utf8");
+            return true;
+          }
+          return true;
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /no longer corrupt/i);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        0,
+        "aborting on a concurrent repair must not offer a no-backup rewrite",
+      );
+      const live = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.equal(
+        live.providers.zai.apiKey,
+        "other-terminal-key",
+        "the repaired config must stay live",
+      );
+      const corruptBackups = (await fs.readdir(dir)).filter((e) =>
+        e.startsWith("config.json.corrupt-"),
+      );
+      assert.deepEqual(
+        corruptBackups,
+        [],
+        "a now-valid config must not be moved to a corrupt backup",
+      );
+    });
+  });
+
+  it("default store rename failure when the source disappears keeps the explicit no-backup prompt", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      await fs.writeFile(filePath, "{disappear", "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+
+      const recorded = createRepairPrompts({
+        onConfirm: async (message) => {
+          if (/Back up the corrupt config/.test(message)) {
+            // Source vanishes before the default store's rename attempt, so
+            // fs.rename throws ENOENT on the real rename branch.
+            await fs.rm(filePath);
+            return true;
+          }
+          if (/WITHOUT a backup/.test(message)) return false;
+          throw new Error("unexpected confirm: " + message);
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Could not create a backup/);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        1,
+        "the default-store rename failure must still ask before rewriting without a backup",
+      );
+      assert.match(result.stderr, /Declined\. Repair aborted/);
+      await assert.rejects(() => fs.stat(filePath), { code: "ENOENT" });
+      const corruptBackups = (await fs.readdir(dir)).filter((e) =>
+        e.startsWith("config.json.corrupt-"),
+      );
+      assert.deepEqual(corruptBackups, []);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

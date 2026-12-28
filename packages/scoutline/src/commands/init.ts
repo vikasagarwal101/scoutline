@@ -53,6 +53,7 @@
  */
 
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 
 import type {
   ConfigInspection,
@@ -73,6 +74,11 @@ import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { PROVIDER_CAPABILITIES, PROVIDER_IDS } from "../providers/types.js";
 import { AuthError, ApiError, NetworkError } from "../lib/errors.js";
 import { assertTestSafeWrite, isTestIsolationViolation } from "../lib/test-isolation.js";
+import {
+  DEFAULT_LOCK_STALE_MS,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  withAsyncFileLock,
+} from "../lib/async-file-lock.js";
 import {
   JUDGE_ROUTE_MODELS,
   judgeDefaultModel,
@@ -500,9 +506,10 @@ export interface InitConfigStore {
   write(config: ScoutlineConfig, options?: WriteConfigOptions): Promise<void>;
   /**
    * Corrupt-config repair backup hook. The production default store
-   * renames the corrupt live file to `backupPath` via `fs.rename` and
-   * returns `true` on success or `false` when the target already exists
-   * or the rename fails.
+   * rechecks the source under the shared config-write lock, renames the
+   * still-corrupt live file to `backupPath` via `fs.rename`, and returns
+   * `true` on success or `false` when another process already repaired
+   * the config, the target already exists, or the rename fails.
    */
   backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
   mergeAgentRules?(
@@ -541,16 +548,37 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
       assertTestSafeWrite(filePath, "init:backupCorrupt");
       assertTestSafeWrite(backupPath, "init:backupCorrupt");
       try {
-        await fs.stat(backupPath);
-        return false; // target already exists — never clobber an earlier backup
-      } catch (err) {
-        if (isTestIsolationViolation(err)) throw err;
-        const code = (err as NodeJS.ErrnoException | undefined)?.code;
-        if (code !== "ENOENT") return false;
-      }
-      try {
-        await fs.rename(filePath, backupPath);
-        return true;
+        return await withAsyncFileLock(
+          path.dirname(filePath),
+          "config-write",
+          async () => {
+            // Recheck under the shared config-write lock: another process
+            // may have repaired config.json while this terminal waited at
+            // the prompt. Never move a now-valid config aside as corrupt.
+            const inspection = await inspectConfig({ filePath });
+            if (inspection.status === "valid") return false;
+            try {
+              await fs.stat(backupPath);
+              return false; // target already exists — never clobber an earlier backup
+            } catch (err) {
+              if (isTestIsolationViolation(err)) throw err;
+              const code = (err as NodeJS.ErrnoException | undefined)?.code;
+              if (code !== "ENOENT") return false;
+            }
+            try {
+              await fs.rename(filePath, backupPath);
+              return true;
+            } catch (err) {
+              if (isTestIsolationViolation(err)) throw err;
+              return false;
+            }
+          },
+          {
+            timeoutMs: DEFAULT_LOCK_TIMEOUT_MS,
+            staleMs: DEFAULT_LOCK_STALE_MS,
+            timeoutLabel: "Config write",
+          },
+        );
       } catch (err) {
         if (isTestIsolationViolation(err)) throw err;
         return false;
@@ -1164,6 +1192,23 @@ async function repairCorruptConfig(
   if (backedUp) {
     deps.writeStderr(`Backed up corrupt config to ${backupPath}.\n`);
   } else {
+    // Another process may have finished repairing the config while this
+    // terminal waited at the prompt. Re-inspect before offering to
+    // clobber: a now-valid config must stay live and must not be reported
+    // as a rename failure. An absent file still takes the rename-failure
+    // path below (today's behavior when the source disappears).
+    let recheck: ConfigInspection | undefined;
+    try {
+      recheck = await deps.configStore.inspect();
+    } catch {
+      recheck = undefined;
+    }
+    if (recheck?.status === "valid") {
+      deps.writeStderr(
+        "config.json is no longer corrupt (another process may have repaired it); aborting repair.\n",
+      );
+      return 1;
+    }
     // Rename failed — we did not create a backup. Re-ask the user so
     // the live file is never clobbered without explicit consent.
     deps.writeStderr("Could not create a backup (rename failed or unsupported by the store).");

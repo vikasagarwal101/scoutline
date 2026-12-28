@@ -2851,6 +2851,62 @@ describe("init corrupt-config repair: default store backup (#594)", () => {
       assert.equal(await fs.readFile(filePath, "utf8"), corruptBytes);
     });
   });
+
+  it("default store backupCorrupt guards the source path against test-isolation violations", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const allowedTmp = path.join(dir, "allowed-tmp");
+      const sourceDir = path.join(dir, "outside-source");
+      await fs.mkdir(allowedTmp, { recursive: true });
+      await fs.mkdir(sourceDir, { recursive: true });
+      const sourcePath = path.join(sourceDir, "config.json");
+      const corruptBytes = "{outside-source\n";
+      await fs.writeFile(sourcePath, corruptBytes, "utf8");
+      const backupPath = path.join(allowedTmp, "config.json.corrupt-1700000000000.bak");
+
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const store = createDefaultConfigStore({ filePath: sourcePath });
+      assert.equal(
+        typeof store.backupCorrupt,
+        "function",
+        "default store implements backupCorrupt",
+      );
+
+      const savedTmp = {
+        TMPDIR: process.env.TMPDIR,
+        TMP: process.env.TMP,
+        TEMP: process.env.TEMP,
+      };
+      process.env.TMPDIR = allowedTmp;
+      process.env.TMP = allowedTmp;
+      process.env.TEMP = allowedTmp;
+      try {
+        await assert.rejects(
+          () => store.backupCorrupt(sourcePath, backupPath),
+          (error) =>
+            error?.code === "TEST_ISOLATION_VIOLATION" ||
+            /Refusing test write/.test(String(error?.message)),
+          "source path outside isolation roots must be rejected",
+        );
+        assert.equal(
+          await fs.readFile(sourcePath, "utf8"),
+          corruptBytes,
+          "source file must remain untouched",
+        );
+        await assert.rejects(() => fs.stat(backupPath), { code: "ENOENT" });
+      } finally {
+        for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+          if (savedTmp[key] === undefined) delete process.env[key];
+          else process.env[key] = savedTmp[key];
+        }
+      }
+
+      // Positive control: both paths inside an allowed temp root still rename.
+      const controlBackup = path.join(allowedTmp, "control.corrupt-1700000000000.bak");
+      assert.equal(await store.backupCorrupt(sourcePath, controlBackup), true);
+      assert.equal(await fs.readFile(controlBackup, "utf8"), corruptBytes);
+      await assert.rejects(() => fs.stat(sourcePath), { code: "ENOENT" });
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

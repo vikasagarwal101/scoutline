@@ -538,6 +538,7 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
       await writeConfig(config, merged);
     },
     async backupCorrupt(filePath, backupPath) {
+      assertTestSafeWrite(filePath, "init:backupCorrupt");
       assertTestSafeWrite(backupPath, "init:backupCorrupt");
       try {
         await fs.stat(backupPath);

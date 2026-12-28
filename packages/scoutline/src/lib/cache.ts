@@ -672,7 +672,11 @@ async function evictIfNeeded(dir: string): Promise<void> {
           return null;
         try {
           const p = path.join(dir, name);
-          const s = await fs.stat(p);
+          // #628 — same regular-file, no-follow rule as inventorySubdir (#609)
+          // and clearSubdir, so eviction never counts or removes directories
+          // or symlinks.
+          const s = await fs.lstat(p);
+          if (!s.isFile()) return null;
           return { name, size: s.size, mtimeMs: s.mtimeMs };
         } catch {
           return null;
@@ -690,8 +694,13 @@ async function evictIfNeeded(dir: string): Promise<void> {
       if (bytes <= sizeCapBytes * 0.8) break;
       const target = path.join(dir, entry.name);
       assertTestSafeWrite(target, "cache:evict");
-      await fs.unlink(target).catch(() => {});
-      bytes -= entry.size;
+      try {
+        await fs.unlink(target);
+        bytes -= entry.size;
+      } catch (error) {
+        if (isTestIsolationViolation(error)) throw error;
+        // Best-effort per entry: never credit bytes for a failed removal.
+      }
     }
   } catch (error) {
     if (isTestIsolationViolation(error)) throw error;
@@ -989,7 +998,10 @@ async function pruneSubdirByAge(
       }
       const p = path.join(dir, name);
       try {
-        const s = await fs.stat(p);
+        // #628 — same regular-file, no-follow rule as inventorySubdir (#609)
+        // and clearSubdir, so prune counts and removes only what stats counts.
+        const s = await fs.lstat(p);
+        if (!s.isFile()) continue;
         const ageMs = entryAgeMs(JSON.parse(await fs.readFile(p, "utf8")));
         if (ageMs === null || ageMs <= thresholdMs) continue;
         // Instrumentation point: production never passes this; tests use
@@ -1001,13 +1013,15 @@ async function pruneSubdirByAge(
         // drift is a concurrent READ, not a replacement, and must not
         // rescue an expired entry from prune. `atomicReplaceFile`-style
         // writes rename a NEW inode into place, so inode/size still
-        // catches a mid-scan replacement. Best-effort only (D4): the tool
-        // dir is scanned lock-free by design, so a rename landing inside
-        // the residual stat→unlink window can still be deleted — that
-        // window cannot be closed without inventing the lock convention
-        // the tool cache explicitly does not have.
-        const current = await fs.stat(p);
-        if (current.ino !== s.ino || current.size !== s.size) {
+        // catches a mid-scan replacement. lstat + isFile ensures a
+        // mid-window swap to a symlink is rejected even on inode reuse.
+        // Best-effort only (D4): the tool dir is scanned lock-free by
+        // design, so a rename landing inside the residual lstat→unlink
+        // window can still be deleted — that window cannot be closed
+        // without inventing the lock convention the tool cache explicitly
+        // does not have.
+        const current = await fs.lstat(p);
+        if (!current.isFile() || current.ino !== s.ino || current.size !== s.size) {
           continue;
         }
         assertTestSafeWrite(p, "pruneCache:unlink");

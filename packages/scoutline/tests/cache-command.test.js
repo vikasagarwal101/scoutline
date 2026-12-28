@@ -30,6 +30,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   cacheStatsCommand,
@@ -938,6 +939,278 @@ describe("CLI: scoutline cache prune (Ticket 5)", () => {
       assert.ok(/0 B freed/.test(stdout), `zero bytes freed in: ${stdout}`);
     } finally {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #628 — Compiled CLI witnesses for eviction and prune regular-file contract
+// ---------------------------------------------------------------------------
+
+describe("CLI: cache eviction and prune regular-file contract (#628)", () => {
+  const CLI_ENTRY = fileURLToPath(new URL("../bin/scoutline.js", import.meta.url));
+  // Chosen so the serialized v2 Z.AI reader cache entry is ~1,046,468 bytes:
+  // within the 1,048,576-byte (1 MB) cap alone, over cap with a 4,096-byte dir.
+  const SYNTHETIC_CONTENT_LEN = "1046300";
+
+  const SYNTHETIC_ZAI_PRELOAD = `
+    import { appendFileSync } from "node:fs";
+    const READER = "https://api.z.ai/api/mcp/web_reader/mcp";
+    const body = "a".repeat(Number(process.env.SYNTHETIC_CONTENT_LEN));
+    globalThis.fetch = async (input, init = {}) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET") return new Response(null, { status: 405 });
+      if (request.method === "DELETE") return new Response(null, { status: 200 });
+      if (url.origin !== "https://api.z.ai" && url.origin !== "https://open.bigmodel.cn") {
+        throw new Error("Unexpected fetch: " + request.method + " " + url.href);
+      }
+      const text = await request.text();
+      const req = text ? JSON.parse(text) : null;
+      if (req?.id === undefined) return new Response(null, { status: 202 });
+      if (req.id === "scoutline-auth-probe") return Response.json({ code: 200 });
+      if (req.method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            protocolVersion: req.params?.protocolVersion ?? "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "synthetic", version: "1" },
+          },
+        });
+      }
+      if (req.method === "tools/list") {
+        const tools = url.href === READER ? [{
+          name: "webReader",
+          description: "synthetic reader",
+          inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+        }] : [];
+        return Response.json({ jsonrpc: "2.0", id: req.id, result: { tools } });
+      }
+      if (req.method === "tools/call" && url.href === READER) {
+        appendFileSync(process.env.TRAFFIC_LOG, String(req.params?.name) + "\\n");
+        return Response.json({
+          jsonrpc: "2.0",
+          id: req.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ title: "Example", content: body }) }] },
+        });
+      }
+      throw new Error("Unexpected MCP call: " + url.href + " " + req.method);
+    };
+  `;
+
+  async function runIsolatedCli(args, env, preloadPath) {
+    const { execFile } = await import("node:child_process");
+    const nodeArgs = preloadPath ? ["--import", preloadPath, CLI_ENTRY, ...args] : [CLI_ENTRY, ...args];
+    return new Promise((resolve, reject) => {
+      execFile(
+        process.execPath,
+        nodeArgs,
+        { env, maxBuffer: 8 * 1024 * 1024, timeout: 15_000 },
+        (error, stdout, stderr) => {
+          if (error && typeof error.code !== "number") {
+            reject(error);
+            return;
+          }
+          resolve({ code: error ? error.code : 0, stdout, stderr });
+        },
+      );
+    });
+  }
+
+  async function setupReadFixture(prepare) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-628-read-"));
+    const home = path.join(root, "home");
+    const tmp = path.join(root, "tmp");
+    const cfg = path.join(root, "cfg");
+    const artifacts = path.join(root, "artifacts");
+    const cacheRoot = path.join(root, "store");
+    const cacheDir = path.join(cacheRoot, "cache");
+    const outsideDir = path.join(root, "outside");
+    await Promise.all([
+      fs.mkdir(home, { recursive: true }),
+      fs.mkdir(tmp, { recursive: true }),
+      fs.mkdir(cfg, { recursive: true }),
+      fs.mkdir(artifacts, { recursive: true }),
+      fs.mkdir(cacheDir, { recursive: true }),
+      fs.mkdir(outsideDir, { recursive: true }),
+    ]);
+    await fs.writeFile(
+      path.join(cfg, "config.json"),
+      JSON.stringify({ version: 1, providers: { zai: { apiKey: "synthetic-key" } } }),
+    );
+    const preloadPath = path.join(root, "preload.mjs");
+    await fs.writeFile(preloadPath, SYNTHETIC_ZAI_PRELOAD);
+    const trafficLog = path.join(root, "traffic.log");
+    await fs.writeFile(trafficLog, "");
+    const extras = (await prepare?.({ cacheDir, outsideDir })) ?? {};
+    const env = {
+      PATH: process.env.PATH,
+      HOME: home,
+      TMPDIR: tmp,
+      LANG: "C.UTF-8",
+      SCOUTLINE_CONFIG_DIR: cfg,
+      SCOUTLINE_CACHE_DIR: cacheRoot,
+      SCOUTLINE_ARTIFACTS_DIR: artifacts,
+      SCOUTLINE_CACHE_SIZE_MB: "1",
+      Z_AI_API_KEY: "synthetic-key",
+      TRAFFIC_LOG: trafficLog,
+      SYNTHETIC_CONTENT_LEN,
+    };
+    return { root, cacheDir, outsideDir, preloadPath, trafficLog, env, extras };
+  }
+
+  for (const scenario of [
+    {
+      name: "control: read within cap with no foreign entries serves the second run from cache (#628)",
+      prepare: async () => ({}),
+      verify: async () => {},
+    },
+    {
+      name: "read survives a write within cap beside a foreign directory and serves the second run from cache (#628)",
+      prepare: async ({ cacheDir }) => {
+        const strayDir = path.join(cacheDir, "stray-dir");
+        await fs.mkdir(strayDir);
+        await fs.utimes(strayDir, new Date(1000), new Date(1000));
+        return { strayDir };
+      },
+      verify: async ({ strayDir }) => {
+        assert.strictEqual((await fs.lstat(strayDir)).isDirectory(), true, "foreign dir stays intact");
+      },
+    },
+    {
+      name: "read survives a write within cap beside a symlink to a large file (#628)",
+      prepare: async ({ cacheDir, outsideDir }) => {
+        const target = path.join(outsideDir, "large.bin");
+        await fs.writeFile(target, Buffer.alloc(2 * 1024 * 1024, 0x61));
+        const linkPath = path.join(cacheDir, "large-link.json");
+        await fs.symlink(target, linkPath);
+        await fs.lutimes(linkPath, new Date(1000), new Date(1000));
+        return { target, linkPath };
+      },
+      verify: async ({ target, linkPath }) => {
+        assert.strictEqual((await fs.lstat(linkPath)).isSymbolicLink(), true, "symlink stays intact");
+        assert.strictEqual((await fs.stat(target)).size, 2 * 1024 * 1024, "outside target stays intact");
+      },
+    },
+  ]) {
+    it(scenario.name, async () => {
+      const fx = await setupReadFixture(scenario.prepare);
+      try {
+        const args = ["read", "https://example.com/", "--provider", "zai", "--no-fallback"];
+        const first = await runIsolatedCli(args, fx.env, fx.preloadPath);
+        assert.strictEqual(first.code, 0, first.stderr);
+        const second = await runIsolatedCli(args, fx.env, fx.preloadPath);
+        assert.strictEqual(second.code, 0, second.stderr);
+
+        const calls = (await fs.readFile(fx.trafficLog, "utf8")).trim().split("\n").filter(Boolean);
+        assert.strictEqual(calls.length, 1, `expected 1 transport call (cache hit on 2nd read), got ${calls.length}`);
+        await scenario.verify(fx.extras);
+      } finally {
+        await fs.rm(fx.root, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+  }
+
+  it("cache stats and cache prune agree on a symlink to an expired entry (#628)", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-628-prune-link-"));
+    const home = path.join(root, "home");
+    const tmp = path.join(root, "tmp");
+    const cfg = path.join(root, "cfg");
+    const artifacts = path.join(root, "artifacts");
+    const cacheRoot = path.join(root, "store");
+    const cacheDir = path.join(cacheRoot, "cache");
+    const outsideDir = path.join(root, "outside");
+    try {
+      await Promise.all([
+        fs.mkdir(home, { recursive: true }),
+        fs.mkdir(tmp, { recursive: true }),
+        fs.mkdir(cfg, { recursive: true }),
+        fs.mkdir(artifacts, { recursive: true }),
+        fs.mkdir(cacheDir, { recursive: true }),
+        fs.mkdir(outsideDir, { recursive: true }),
+      ]);
+      const raw = JSON.stringify({ ts: 1, data: { ok: true } });
+      const target = path.join(outsideDir, "expired.json");
+      const linkPath = path.join(cacheDir, "expired-link.json");
+      await fs.writeFile(target, raw);
+      await fs.symlink(target, linkPath);
+
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: tmp,
+        LANG: "C.UTF-8",
+        SCOUTLINE_CONFIG_DIR: cfg,
+        SCOUTLINE_CACHE_DIR: cacheRoot,
+        SCOUTLINE_ARTIFACTS_DIR: artifacts,
+      };
+      const statsRes = await runIsolatedCli(["cache", "stats", "--output-format", "data"], env);
+      assert.strictEqual(statsRes.code, 0, statsRes.stderr);
+      const stats = JSON.parse(statsRes.stdout);
+      const pruneRes = await runIsolatedCli(["cache", "prune", "--output-format", "data"], env);
+      assert.strictEqual(pruneRes.code, 0, pruneRes.stderr);
+      const pruned = JSON.parse(pruneRes.stdout);
+
+      assert.strictEqual(stats.responseCache.entries, 0);
+      assert.strictEqual(pruned.prunedResponses, 0);
+      assert.strictEqual(pruned.bytesFreed, 0);
+      assert.strictEqual((await fs.lstat(linkPath)).isSymbolicLink(), true, "symlink stays intact");
+      assert.strictEqual(await fs.readFile(target, "utf8"), raw, "outside target stays intact");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it("control: cache stats and cache prune agree on regular expired and fresh entries (#628)", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-628-prune-ctrl-"));
+    const home = path.join(root, "home");
+    const tmp = path.join(root, "tmp");
+    const cfg = path.join(root, "cfg");
+    const artifacts = path.join(root, "artifacts");
+    const cacheRoot = path.join(root, "store");
+    const cacheDir = path.join(cacheRoot, "cache");
+    try {
+      await Promise.all([
+        fs.mkdir(home, { recursive: true }),
+        fs.mkdir(tmp, { recursive: true }),
+        fs.mkdir(cfg, { recursive: true }),
+        fs.mkdir(artifacts, { recursive: true }),
+        fs.mkdir(cacheDir, { recursive: true }),
+      ]);
+      const expiredRaw = JSON.stringify({ ts: 1, data: { expired: true } });
+      const freshRaw = JSON.stringify({ ts: Date.now(), data: { fresh: true } });
+      const expiredPath = path.join(cacheDir, "expired.json");
+      const freshPath = path.join(cacheDir, "fresh.json");
+      await fs.writeFile(expiredPath, expiredRaw);
+      await fs.writeFile(freshPath, freshRaw);
+
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: tmp,
+        LANG: "C.UTF-8",
+        SCOUTLINE_CONFIG_DIR: cfg,
+        SCOUTLINE_CACHE_DIR: cacheRoot,
+        SCOUTLINE_ARTIFACTS_DIR: artifacts,
+      };
+      const statsRes = await runIsolatedCli(["cache", "stats", "--output-format", "data"], env);
+      assert.strictEqual(statsRes.code, 0, statsRes.stderr);
+      const stats = JSON.parse(statsRes.stdout);
+      const pruneRes = await runIsolatedCli(["cache", "prune", "--output-format", "data"], env);
+      assert.strictEqual(pruneRes.code, 0, pruneRes.stderr);
+      const pruned = JSON.parse(pruneRes.stdout);
+
+      assert.strictEqual(stats.responseCache.entries, 2);
+      assert.strictEqual(stats.responseCache.expired, 1);
+      assert.strictEqual(stats.responseCache.live, 1);
+      assert.strictEqual(pruned.prunedResponses, 1);
+      assert.strictEqual(pruned.bytesFreed, Buffer.byteLength(expiredRaw));
+      await assert.rejects(fs.lstat(expiredPath), { code: "ENOENT" });
+      assert.strictEqual(await fs.readFile(freshPath, "utf8"), freshRaw);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

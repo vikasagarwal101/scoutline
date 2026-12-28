@@ -30,6 +30,14 @@
   Exa per-URL status tags, You `markdown: null`, Tavily `failed_results`, real
   HTTP 429/503 retries, and Spider's aborted-body `TimeoutError` are unchanged.
 
+- **Cache eviction and prune count only regular non-symlink entries (#628):**
+  `evictIfNeeded` and `pruneSubdirByAge` now inspect entries with `fs.lstat` and
+  skip non-regular files, matching `cache stats` and `cache clear` (see #609).
+  Eviction no longer counts foreign directories or symlinks toward the size cap
+  and credits freed bytes only after `unlink` succeeds; prune's pre-unlink
+  revalidation also uses `fs.lstat` plus `isFile()` so a mid-window swap to a
+  symlink is never unlinked.
+
 - **Malformed Jina and DeepSeek reader responses are not retried (#649):**
   `ScoutlineError` now records whether `retryable` was passed explicitly,
   `ZaiError` and `ApiError` accept and forward explicit `retryable`, and

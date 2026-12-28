@@ -45,6 +45,16 @@
   way an ambiguous public name does, instead of resolving to the first one.
   A leaf with exactly one match and a name with none behave as before.
 
+- **Linkup research guards resume-state removal and aborts before creating tasks (#595):**
+  terminal polls (`completed`, `failed`, and second `not_found`) now remove
+  resume state under the identity lock (no-wait, reaping at most one stale
+  lock) only when the persisted `requestId` still matches the finishing task,
+  so a concurrent successor survives and earned terminal outcomes do not wait
+  behind a live lock holder. Initial create and `not_found` recreation callbacks
+  now check the abort signal before and after reading state and (on recreation)
+  after removing stale state, restoring the prior record without overwriting a
+  concurrent successor and issuing no create request after abort.
+
 - **`doctor --available` keeps the exit code (#615):** the exit code now comes
   from the unfiltered probe outcomes, so hiding rows with `--available` can no
   longer turn a failing configured provider into exit 0. The flag still changes

@@ -34,6 +34,8 @@ import {
   computeAsyncJobStateHash,
   createInMemoryAsyncJobStateFile,
 } from "../dist/lib/async-job-state.js";
+import { LockTimeoutError, withAsyncFileLock } from "../dist/lib/async-file-lock.js";
+import { withTempDir } from "./helpers/temp-dir.js";
 import {
   ApiError,
   ConfigurationError,
@@ -705,5 +707,732 @@ describe("Linkup registry and quota mapping", () => {
       const mapping = getCapabilityMapping("linkup", capability);
       assert.equal(mapping, undefined);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Research state ownership and abort guards (#595)
+// ---------------------------------------------------------------------------
+
+describe("Linkup Research state ownership and abort guards (#595)", () => {
+  function identityHashFor(adapter, query, model) {
+    const request = model === undefined ? { query } : { query, model };
+    const identity = adapter.research.run.cacheIdentity(request);
+    return computeAsyncJobStateHash({
+      provider: identity.provider,
+      capability: identity.capability,
+      credentialFingerprint: identity.credentialFingerprint,
+      request: identity.request,
+    });
+  }
+
+  function makeJobState(requestId, identityHash) {
+    return {
+      requestId,
+      identityHash,
+      createdAt: "2026-12-28T00:00:00.000Z",
+      status: "pending",
+    };
+  }
+
+  function immediateTimer(cb) {
+    setImmediate(cb);
+    return 0;
+  }
+
+  it("stale completed poll for task A preserves successor B, returns A report, and next invoke resumes B without POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const pollInFlight = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      const ledger = [];
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "GET" && pathname.endsWith("/research/task-A")) {
+              pollInFlight.resolve();
+              await releasePoll.promise;
+              return jsonRes({
+                status: "completed",
+                output: { answer: "report-A", sources: [] },
+              });
+            }
+            if (method === "GET" && pathname.endsWith("/research/task-B")) {
+              return jsonRes({
+                status: "completed",
+                output: { answer: "report-B", sources: [] },
+              });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "stale completed vs successor";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-A", hash));
+
+      const firstRun = adapter.research.run.invoke({ query });
+      await pollInFlight.promise;
+      await stateFile.replace(hash, makeJobState("task-B", hash));
+      releasePoll.resolve();
+
+      const firstResult = await firstRun;
+      assert.equal(firstResult.report, "report-A");
+      assert.equal((await stateFile.read(hash))?.requestId, "task-B");
+
+      const secondResult = await adapter.research.run.invoke({ query });
+      assert.equal(secondResult.report, "report-B");
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+      assert.equal(await stateFile.read(hash), null);
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("stale failed poll for task A preserves successor B and still throws ApiError", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const pollInFlight = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            if (method === "GET" && pathname.endsWith("/research/task-A")) {
+              pollInFlight.resolve();
+              await releasePoll.promise;
+              return jsonRes({ status: "failed" });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "stale failed vs successor";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-A", hash));
+
+      const run = adapter.research.run.invoke({ query });
+      await pollInFlight.promise;
+      await stateFile.replace(hash, makeJobState("task-B", hash));
+      releasePoll.resolve();
+
+      await assert.rejects(
+        run,
+        (e) => e instanceof ApiError && e.statusCode === 500 && /failed/i.test(e.message),
+      );
+      assert.equal((await stateFile.read(hash))?.requestId, "task-B");
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("stale second not_found poll preserves successor B and still throws ApiError", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const secondPollInFlight = Promise.withResolvers();
+      const releaseSecondPoll = Promise.withResolvers();
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            if (method === "POST") {
+              return jsonRes({ id: "task-A2", status: "pending" });
+            }
+            if (method === "GET" && pathname.endsWith("/research/task-A1")) {
+              return jsonRes({}, 404);
+            }
+            if (method === "GET" && pathname.endsWith("/research/task-A2")) {
+              secondPollInFlight.resolve();
+              await releaseSecondPoll.promise;
+              return jsonRes({}, 404);
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "stale second 404 vs successor";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-A1", hash));
+
+      const run = adapter.research.run.invoke({ query });
+      await secondPollInFlight.promise;
+      await stateFile.replace(hash, makeJobState("task-B", hash));
+      releaseSecondPoll.resolve();
+
+      await assert.rejects(
+        run,
+        (e) =>
+          e instanceof ApiError &&
+          e.statusCode === 500 &&
+          /not found after recreation/i.test(e.message),
+      );
+      assert.equal((await stateFile.read(hash))?.requestId, "task-B");
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("completed poll for task A does not wait behind a live lock holder and preserves successor B", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const pollInFlight = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      const waits = [];
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: (cb, ms) => {
+            if (ms <= 500) waits.push(ms);
+            return setTimeout(cb, ms);
+          },
+          clearTimeout,
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            if (method === "GET" && pathname.endsWith("/research/task-A")) {
+              pollInFlight.resolve();
+              await releasePoll.promise;
+              return jsonRes({
+                status: "completed",
+                output: { answer: "report-A", sources: [] },
+              });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "completed under live lock";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-A", hash));
+
+      const held = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const run = adapter.research.run.invoke({ query });
+      await pollInFlight.promise;
+      const holder = withAsyncFileLock(
+        dir,
+        hash,
+        async () => {
+          await stateFile.replace(hash, makeJobState("task-B", hash));
+          held.resolve();
+          await release.promise;
+        },
+        { timeoutMs: 5000, staleMs: 600000, timeoutLabel: "synthetic holder" },
+      );
+
+      await held.promise;
+      try {
+        releasePoll.resolve();
+        const result = await run;
+        assert.equal(result.report, "report-A");
+        assert.deepEqual(waits, []);
+        assert.equal((await stateFile.read(hash))?.requestId, "task-B");
+      } finally {
+        releasePoll.resolve();
+        release.resolve();
+        await holder;
+      }
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort after recreation state removal skips POST and restores prior state", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const backing = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const ledger = [];
+      let removeCalls = 0;
+      const stateFile = {
+        read: (h) => backing.read(h),
+        write: (h, s) => backing.write(h, s),
+        remove: async (h) => {
+          removeCalls += 1;
+          await backing.remove(h);
+          controller.abort();
+        },
+      };
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "GET" && pathname.endsWith("/research/task-old")) {
+              return jsonRes({}, 404);
+            }
+            if (method === "POST") {
+              return jsonRes({ id: "task-new", status: "pending" });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort after recreation remove";
+      const hash = identityHashFor(adapter, query);
+      await backing.write(hash, makeJobState("task-old", hash));
+
+      await assert.rejects(
+        adapter.research.run.invoke({ query }, controller.signal),
+        (e) => e instanceof TimeoutError,
+      );
+      assert.equal(removeCalls, 1);
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+      assert.equal((await backing.read(hash))?.requestId, "task-old");
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort after recreation state removal does not overwrite a concurrent successor", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const backing = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const ledger = [];
+      let removeCalls = 0;
+      const stateFile = {
+        read: (h) => backing.read(h),
+        write: (h, s) => backing.write(h, s),
+        remove: async (h) => {
+          removeCalls += 1;
+          await backing.remove(h);
+          await backing.write(h, makeJobState("task-B", h));
+          controller.abort();
+        },
+      };
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "GET" && pathname.endsWith("/research/task-old")) {
+              return jsonRes({}, 404);
+            }
+            if (method === "POST") {
+              return jsonRes({ id: "task-new", status: "pending" });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort after remove eexist";
+      const hash = identityHashFor(adapter, query);
+      await backing.write(hash, makeJobState("task-old", hash));
+
+      await assert.rejects(
+        adapter.research.run.invoke({ query }, controller.signal),
+        (e) => e instanceof TimeoutError,
+      );
+      assert.equal(removeCalls, 1);
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+      assert.equal((await backing.read(hash))?.requestId, "task-B");
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort between recreation lock read and removal skips remove and POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const backing = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const ledger = [];
+      let readCount = 0;
+      let removeCalls = 0;
+      const stateFile = {
+        read: async (h) => {
+          readCount += 1;
+          const saved = await backing.read(h);
+          if (readCount === 2) controller.abort();
+          return saved;
+        },
+        write: (h, s) => backing.write(h, s),
+        remove: async (h) => {
+          removeCalls += 1;
+          await backing.remove(h);
+        },
+      };
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "GET" && pathname.endsWith("/research/task-old")) {
+              return jsonRes({}, 404);
+            }
+            if (method === "POST") {
+              return jsonRes({ id: "task-new", status: "pending" });
+            }
+            throw new Error(`unexpected ${method} ${pathname}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort after recreation read";
+      const hash = identityHashFor(adapter, query);
+      await backing.write(hash, makeJobState("task-old", hash));
+
+      await assert.rejects(
+        adapter.research.run.invoke({ query }, controller.signal),
+        (e) => e instanceof TimeoutError,
+      );
+      assert.equal(readCount, 2);
+      assert.equal(removeCalls, 0);
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+      assert.equal((await backing.read(hash))?.requestId, "task-old");
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort during initial create lock read skips POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const backing = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const ledger = [];
+      let readCount = 0;
+      const stateFile = {
+        read: async (h) => {
+          readCount += 1;
+          const saved = await backing.read(h);
+          if (readCount === 2) controller.abort();
+          return saved;
+        },
+        write: (h, s) => backing.write(h, s),
+        remove: (h) => backing.remove(h),
+      };
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            ledger.push([method, new URL(url).pathname]);
+            return jsonRes({ id: "task-new", status: "pending" });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort initial create read";
+      const hash = identityHashFor(adapter, query);
+
+      await assert.rejects(
+        adapter.research.run.invoke({ query }, controller.signal),
+        (e) => e instanceof TimeoutError,
+      );
+      assert.equal(readCount, 2);
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+      assert.equal(await backing.read(hash), null);
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort while waiting for initial create lock rejects and skips POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const waiting = Promise.withResolvers();
+      const ledger = [];
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: (cb, ms) => {
+            if (ms <= 500) waiting.resolve();
+            return setTimeout(cb, ms);
+          },
+          clearTimeout,
+          fetch: async (url, init) => {
+            ledger.push([init?.method ?? "GET", new URL(url).pathname]);
+            return jsonRes({ id: "task-new", status: "pending" });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort initial lock wait";
+      const hash = identityHashFor(adapter, query);
+      const held = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const holder = withAsyncFileLock(
+        dir,
+        hash,
+        async () => {
+          held.resolve();
+          await release.promise;
+        },
+        { timeoutMs: 5000, staleMs: 600000, timeoutLabel: "synthetic holder" },
+      );
+
+      await held.promise;
+      try {
+        const run = adapter.research.run.invoke({ query }, controller.signal);
+        await waiting.promise;
+        controller.abort();
+        await assert.rejects(run, LockTimeoutError);
+        assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+        assert.equal(await stateFile.read(hash), null);
+      } finally {
+        release.resolve();
+        await holder;
+      }
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("abort while waiting for recreation lock rejects, retains prior state, and skips POST", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const controller = new AbortController();
+      const pollStarted = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      const waiting = Promise.withResolvers();
+      const ledger = [];
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: (cb, ms) => {
+            if (ms <= 500 && ledger.some(([m]) => m === "GET")) waiting.resolve();
+            return setTimeout(cb, ms);
+          },
+          clearTimeout,
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "GET" && pathname.endsWith("/research/task-old")) {
+              pollStarted.resolve();
+              await releasePoll.promise;
+              return jsonRes({}, 404);
+            }
+            return jsonRes({ id: "task-new", status: "pending" });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "abort recreation lock wait";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-old", hash));
+
+      const held = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const run = adapter.research.run.invoke({ query }, controller.signal);
+      await pollStarted.promise;
+      const holder = withAsyncFileLock(
+        dir,
+        hash,
+        async () => {
+          held.resolve();
+          await release.promise;
+        },
+        { timeoutMs: 5000, staleMs: 600000, timeoutLabel: "synthetic holder" },
+      );
+      await held.promise;
+      try {
+        releasePoll.resolve();
+        await waiting.promise;
+        controller.abort();
+        await assert.rejects(run, LockTimeoutError);
+        assert.equal(ledger.filter(([m]) => m === "POST").length, 0);
+        assert.equal((await stateFile.read(hash))?.requestId, "task-old");
+      } finally {
+        releasePoll.resolve();
+        release.resolve();
+        await holder;
+      }
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("pre-aborted invoke makes no POST or GET requests", async (t) => {
+    await withTempDir(t, async (dir) => {
+      for (const seeded of [false, true]) {
+        const stateFile = createInMemoryAsyncJobStateFile();
+        const ledger = [];
+        const adapter = createLinkupDescriptor({
+          researchStateDir: dir,
+          researchStateFile: stateFile,
+          transport: {
+            setTimeout: immediateTimer,
+            clearTimeout: () => {},
+            fetch: async (url, init) => {
+              ledger.push([init?.method ?? "GET", new URL(url).pathname]);
+              return jsonRes({ id: "task-x", status: "pending" });
+            },
+          },
+        }).create({ env: { LINKUP_API_KEY: "k" } });
+        const query = `pre-aborted-${seeded}`;
+        const hash = identityHashFor(adapter, query);
+        if (seeded) await stateFile.write(hash, makeJobState("task-seed", hash));
+        const controller = new AbortController();
+        controller.abort();
+        await assert.rejects(
+          adapter.research.run.invoke({ query }, controller.signal),
+          seeded ? TimeoutError : LockTimeoutError,
+        );
+        assert.deepEqual(ledger, []);
+      }
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("terminal completed poll without successor removes state and returns report", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const ledger = [];
+      let polls = 0;
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "POST") return jsonRes({ id: "job-1", status: "pending" });
+            polls += 1;
+            if (polls === 1) return jsonRes({ status: "pending" });
+            return jsonRes({ status: "completed", output: { answer: "clean-ok", sources: [] } });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "clean no successor";
+      const hash = identityHashFor(adapter, query);
+      const result = await adapter.research.run.invoke({ query });
+      assert.equal(result.report, "clean-ok");
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 1);
+      assert.equal(ledger.filter(([m]) => m === "GET").length, 2);
+      assert.equal(await stateFile.read(hash), null);
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("terminal failed poll without successor removes state and throws ApiError", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (_url, init) => {
+            if ((init?.method ?? "GET") === "POST") {
+              return jsonRes({ id: "job-fail", status: "pending" });
+            }
+            return jsonRes({ status: "failed", error: "secret" });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "failed no successor";
+      const hash = identityHashFor(adapter, query);
+      await assert.rejects(
+        adapter.research.run.invoke({ query }),
+        (e) => e instanceof ApiError && e.statusCode === 500 && !e.message.includes("secret"),
+      );
+      assert.equal(await stateFile.read(hash), null);
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("not_found once without abort recreates task and completes with empty state", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const ledger = [];
+      let posts = 0;
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            const method = init?.method ?? "GET";
+            const pathname = new URL(url).pathname;
+            ledger.push([method, pathname]);
+            if (method === "POST") {
+              posts += 1;
+              return jsonRes({ id: `job-${posts}`, status: "pending" });
+            }
+            if (pathname.endsWith("/job-1")) return jsonRes({}, 404);
+            return jsonRes({
+              status: "completed",
+              output: { answer: "recreated-ok", sources: [] },
+            });
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "not found once control";
+      const hash = identityHashFor(adapter, query);
+      const result = await adapter.research.run.invoke({ query });
+      assert.equal(result.report, "recreated-ok");
+      assert.equal(ledger.filter(([m]) => m === "POST").length, 2);
+      assert.equal(ledger.filter(([m]) => m === "GET").length, 2);
+      assert.equal(await stateFile.read(hash), null);
+    }, { prefix: "linkup-595-" });
+  });
+
+  it("stale completed poll leaves empty state untouched", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const stateFile = createInMemoryAsyncJobStateFile();
+      const adapter = createLinkupDescriptor({
+        researchStateDir: dir,
+        researchStateFile: stateFile,
+        transport: {
+          setTimeout: immediateTimer,
+          clearTimeout: () => {},
+          fetch: async (url, init) => {
+            if ((init?.method ?? "GET") === "GET" && new URL(url).pathname.endsWith("/research/task-A")) {
+              return jsonRes({
+                status: "completed",
+                output: { answer: "report-empty", sources: [] },
+              });
+            }
+            throw new Error(`unexpected ${init?.method} ${url}`);
+          },
+        },
+      }).create({ env: { LINKUP_API_KEY: "k" } });
+
+      const query = "stale completed empty state";
+      const hash = identityHashFor(adapter, query);
+      await stateFile.write(hash, makeJobState("task-A", hash));
+      const origRead = stateFile.read.bind(stateFile);
+      let cleared = false;
+      stateFile.read = async (h) => {
+        const val = await origRead(h);
+        if (!cleared) {
+          cleared = true;
+          await stateFile.remove(h);
+        }
+        return val;
+      };
+      const result = await adapter.research.run.invoke({ query });
+      assert.equal(result.report, "report-empty");
+      assert.equal(await stateFile.read(hash), null);
+    }, { prefix: "linkup-595-" });
   });
 });

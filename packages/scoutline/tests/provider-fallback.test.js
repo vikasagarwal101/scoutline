@@ -1199,6 +1199,108 @@ describe("executeWithFallback — notice semantics", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Switch notice names the candidate that will run (#608)
+// ---------------------------------------------------------------------------
+
+describe("executeWithFallback — switch notice names the candidate that will run", () => {
+  const eligible = (id) =>
+    makeDescriptor(id, { capabilities: ["search"], configured: true, adapterHandle: "search" });
+  const unconfigured = (id) =>
+    makeDescriptor(id, { capabilities: ["search"], configured: false, adapterHandle: "search" });
+  const incapable = (id) =>
+    makeDescriptor(id, { capabilities: ["reader"], configured: true, adapterHandle: "reader" });
+  const tavilyErr = new ApiError("tavily down", 500);
+  // `run` drops the captured lines when the executor throws, so rows that
+  // expect a rethrow settle here instead.
+  const settle = async (descriptors, options = {}) => {
+    const cap = captureStderr();
+    const outcome = await executeWithFallback(
+      {
+        capabilityId: "search",
+        commandLabel: "search",
+        effectiveProvider: "tavily",
+        descriptors,
+        env: {},
+        fallbackEnabled: true,
+        writeStderr: cap.writeStderr,
+      },
+      options.attempt ??
+        (async (d) => {
+          if (d.id === "tavily") throw tavilyErr;
+          return `ok-${d.id}`;
+        }),
+    ).then(
+      (result) => ({ result }),
+      (error) => ({ error }),
+    );
+    return { ...outcome, lines: cap.lines };
+  };
+
+  it("names the next eligible candidate, not the unconfigured entry after the failed one", async () => {
+    const { lines, result } = await settle([
+      eligible("tavily"),
+      unconfigured("zai"),
+      eligible("exa"),
+    ]);
+    assert.deepStrictEqual(lines, [
+      "⚠ tavily failed (API_ERROR) for search — trying exa",
+      "⚠ zai is not configured — skipping",
+      "✓ search completed via exa (fallback)",
+    ]);
+    assert.deepStrictEqual(result, { result: "ok-exa", provider: "exa", fellBack: true });
+  });
+
+  it("prints no switch notice when no remaining candidate is eligible", async () => {
+    const { lines, error } = await settle([eligible("tavily"), unconfigured("zai")]);
+    assert.deepStrictEqual(lines, [
+      "⚠ zai is not configured — skipping",
+      "⚠ tavily failed (API_ERROR) — no further candidates",
+    ]);
+    assert.strictEqual(error, tavilyErr, "exhaustion must re-throw the effective's own error");
+  });
+
+  it("names the next eligible candidate after a chain of ineligible entries", async () => {
+    const { lines, result } = await settle([
+      eligible("tavily"),
+      unconfigured("zai"),
+      incapable("brave"),
+      eligible("exa"),
+    ]);
+    assert.deepStrictEqual(lines, [
+      "⚠ tavily failed (API_ERROR) for search — trying exa",
+      "⚠ zai is not configured — skipping",
+      "⚠ brave does not support 'search' — skipping",
+      "✓ search completed via exa (fallback)",
+    ]);
+    assert.deepStrictEqual(result, { result: "ok-exa", provider: "exa", fellBack: true });
+  });
+
+  it("still names the next plan entry when it is eligible", async () => {
+    const { lines, result } = await settle([eligible("tavily"), eligible("exa")]);
+    assert.deepStrictEqual(lines, [
+      "⚠ tavily failed (API_ERROR) for search — trying exa",
+      "✓ search completed via exa (fallback)",
+    ]);
+    assert.deepStrictEqual(result, { result: "ok-exa", provider: "exa", fellBack: true });
+  });
+
+  it("still emits no switch notice for a validation or unknown error", async () => {
+    for (const thrown of [new ValidationError("bad query"), new Error("plain")]) {
+      const { lines, error } = await settle(
+        [eligible("tavily"), unconfigured("zai"), eligible("exa")],
+        {
+          attempt: async () => {
+            throw thrown;
+          },
+        },
+      );
+      assert.strictEqual(error, thrown, `${thrown.constructor.name} must be re-thrown unchanged`);
+      assert.deepStrictEqual(lines, [], `${thrown.constructor.name} must emit no notice`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Internal guards
 // ---------------------------------------------------------------------------
 

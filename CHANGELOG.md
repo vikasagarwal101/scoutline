@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Fallback switch notices name a provider that will run (#608):** when a
+  candidate fails and the plan entries after it are skipped as unconfigured or
+  incapable, the `— trying <provider>` notice now names the next eligible
+  candidate, or is not printed when none remains.
+
 - **MiniMax and Z.AI vision URL prefetches bound and cancel response streams (#640):**
   `fetchHttpImageAsDataUri` and `fetchUrlToTempPath` now stream response bodies
   through `readBoundedResponseBody` (which accepts an optional `AbortSignal`,

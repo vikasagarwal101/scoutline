@@ -371,12 +371,13 @@ describe("getErrorExitCode", () => {
 
 describe("formatErrorOutput", () => {
   it("formats ZaiError with the documented public shape", () => {
-    const err = new ZaiError("Test", "CODE", 400, "Help");
+    const err = new ZaiError("Test", "API_ERROR", 400, "Help");
     const parsed = JSON.parse(formatErrorOutput(err, "data"));
     assert.strictEqual(parsed.success, false);
     assert.strictEqual(parsed.error, "Test");
-    assert.strictEqual(parsed.code, "CODE");
+    assert.strictEqual(parsed.code, "API_ERROR");
     assert.strictEqual(parsed.help, "Help");
+    assert.strictEqual(parsed.statusCode, 400);
   });
 
   it("formats generic Error as UNKNOWN_ERROR without a stack", () => {

@@ -24,7 +24,12 @@ test('compiled watch purge retries a retired ID without touching new targets', a
     const original = fs.rm;
     fs.rm = async (p, options) => {
       if (process.env.FAIL_PURGE === '1' && path.basename(String(p)) === 'snapshots') {
-        const error = new Error('synthetic purge failure'); error.code = 'EACCES'; throw error;
+        const error = new Error('synthetic purge failure');
+        error.code = 'EACCES';
+        error.errno = -13;
+        error.syscall = 'unlink';
+        error.path = String(p);
+        throw error;
       }
       return original(p, options);
     };
@@ -47,7 +52,8 @@ test('compiled watch purge retries a retired ID without touching new targets', a
   assert.equal(run(['run', old.id]).status, 0);
   const failed = run(['remove', old.id, '--purge'], { FAIL_PURGE: '1' });
   assert.equal(failed.status, 1);
-  assert.equal(failed.data.code, 'EACCES');
+  assert.equal(failed.data.code, 'FILE_ERROR');
+  assert.match(failed.data.error, /synthetic purge failure/);
   let registry = JSON.parse(await readFile(path.join(watch, 'targets.json')));
   assert.deepEqual(registry.pendingPurges.map((row) => row.id), [old.id]);
   assert.ok(registry.retiredIds.includes(old.id));

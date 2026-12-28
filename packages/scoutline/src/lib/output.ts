@@ -13,7 +13,144 @@
  * `invokeCommand` and the Node Adapter.
  */
 
+import type { ScoutlineErrorCode } from "./errors.js";
 import { redactCredentialString, configuredSecrets } from "./redact.js";
+
+/**
+ * Exhaustive runtime allowlist of every `ScoutlineErrorCode` member.
+ * Keeping this paired with the `import type` and compile-time `Exclude`
+ * check enforces completeness with zero runtime dependency cycle on
+ * `./errors.js`.
+ */
+const SCOUTLINE_ERROR_CODES = [
+  "AUTH_ERROR",
+  "TIMEOUT_ERROR",
+  "NETWORK_ERROR",
+  "VALIDATION_ERROR",
+  "QUOTA_ERROR",
+  "UNSUPPORTED_CAPABILITY",
+  "UNSUPPORTED_OPTION",
+  "API_ERROR",
+  "FILE_ERROR",
+  "UNKNOWN_ERROR",
+  "CONFIGURATION_ERROR",
+  "CODE_EXECUTION_ERROR",
+  "TEST_ISOLATION_VIOLATION",
+  "USER_CANCELLED",
+  "STORE_CAPACITY",
+  "OWNER_BUSY",
+  "OWNER_UNCERTAIN",
+  "EXPECTED_REVISION",
+  "CORRUPT_RECORD",
+  "CORRUPT_CONTENT",
+  "INVALID_REFERENCE",
+  "INVALID_RECORD_INPUT",
+  "UNACKNOWLEDGED_INTERRUPTION",
+  "DELETION_INCOMPLETE",
+] as const satisfies readonly ScoutlineErrorCode[];
+
+const _ALL_ERROR_CODES_COVERED: Exclude<
+  ScoutlineErrorCode,
+  (typeof SCOUTLINE_ERROR_CODES)[number]
+> extends never
+  ? true
+  : never = true;
+void _ALL_ERROR_CODES_COVERED;
+
+const SCOUTLINE_ERROR_CODE_SET: ReadonlySet<string> = new Set(SCOUTLINE_ERROR_CODES);
+
+const FS_ONLY_SYSCALLS: ReadonlySet<string> = new Set([
+  "open",
+  "stat",
+  "lstat",
+  "fstat",
+  "statfs",
+  "access",
+  "chmod",
+  "fchmod",
+  "lchmod",
+  "chown",
+  "fchown",
+  "lchown",
+  "unlink",
+  "rmdir",
+  "rm",
+  "rename",
+  "copyfile",
+  "link",
+  "symlink",
+  "readlink",
+  "realpath",
+  "scandir",
+  "opendir",
+  "readdir",
+  "mkdir",
+  "mkdtemp",
+  "truncate",
+  "ftruncate",
+  "fsync",
+  "fdatasync",
+  "utime",
+  "futime",
+  "lutime",
+  "append",
+  "watch",
+  "cp",
+]);
+
+const SHARED_FD_SYSCALLS: ReadonlySet<string> = new Set([
+  "read",
+  "write",
+  "readv",
+  "writev",
+  "close",
+  "sendfile",
+]);
+
+const FS_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ENOENT",
+  "EISDIR",
+  "ENOTDIR",
+  "EACCES",
+  "EPERM",
+  "EEXIST",
+  "EBUSY",
+  "EMFILE",
+  "ENFILE",
+  "ENOSPC",
+  "EROFS",
+  "EXDEV",
+  "ELOOP",
+  "ENAMETOOLONG",
+  "ENOTEMPTY",
+  "EFBIG",
+  "EINVAL",
+  "EIO",
+  "ESPIPE",
+  "EBADF",
+  "EDQUOT",
+  "ETXTBSY",
+  "ENXIO",
+  "EFAULT",
+]);
+
+function isFilesystemSystemError(err: {
+  code: unknown;
+  errno?: unknown;
+  syscall?: unknown;
+}): boolean {
+  if (
+    typeof err.code !== "string" ||
+    typeof err.errno !== "number" ||
+    typeof err.syscall !== "string"
+  ) {
+    return false;
+  }
+  if (!FS_ERROR_CODES.has(err.code)) {
+    return false;
+  }
+  return FS_ONLY_SYSCALLS.has(err.syscall) || SHARED_FD_SYSCALLS.has(err.syscall);
+}
 
 export const OUTPUT_MODES = [
   "data",
@@ -95,12 +232,17 @@ export function formatSuccessOutput<T>(
 
 /**
  * Pure error formatter. Inspects the value through duck typing so this
- * Module does not have to import from `./errors.js` (avoids a circular
- * dependency with the error hierarchy).
+ * Module has no runtime import from `./errors.js` (type-only import for
+ * `ScoutlineErrorCode` avoids any circular runtime dependency).
  *
- * Recognises a ScoutlineError-shaped object (one carrying `message` and
- * `code`) and surfaces `help` and `statusCode` when present. Plain
- * `Error` instances and unknown values fall through to `UNKNOWN_ERROR`.
+ * Recognises a ScoutlineError-shaped object (one carrying `message` and a
+ * `code` inside the documented `ScoutlineErrorCode` allowlist) and surfaces
+ * `help` and `statusCode` when present. Non-allowlisted `code` values are
+ * remapped instead of leaked verbatim: Node filesystem `SystemError`s
+ * (numeric `errno`, filesystem `syscall`, and a filesystem `code` disjoint
+ * from network errnos) map to `FILE_ERROR`, and all other unwrapped errors
+ * fall through to `UNKNOWN_ERROR` without forwarding `help` or `statusCode`.
+ * Plain `Error` instances and unknown values fall through to `UNKNOWN_ERROR`.
  * `pretty` mode indents; all other modes emit compact JSON.
  *
  * The public envelope contains only the documented fields — `success`,
@@ -128,20 +270,32 @@ export function formatErrorOutput(value: unknown, mode: OutputMode, secrets?: st
     const err = value as {
       message: unknown;
       code: unknown;
+      errno?: unknown;
+      syscall?: unknown;
       help?: unknown;
       statusCode?: unknown;
     };
     const rawError = typeof err.message === "string" ? err.message : String(err.message);
-    payload = {
-      success: false,
-      error: redactCredentialString(rawError, resolvedSecrets),
-      code: typeof err.code === "string" ? err.code : "UNKNOWN_ERROR",
-    };
-    if (typeof err.help === "string" && err.help.length > 0) {
-      payload.help = redactCredentialString(err.help, resolvedSecrets);
-    }
-    if (typeof err.statusCode === "number") {
-      payload.statusCode = err.statusCode;
+    const isAllowedCode =
+      typeof err.code === "string" && SCOUTLINE_ERROR_CODE_SET.has(err.code);
+    if (isAllowedCode) {
+      payload = {
+        success: false,
+        error: redactCredentialString(rawError, resolvedSecrets),
+        code: err.code,
+      };
+      if (typeof err.help === "string" && err.help.length > 0) {
+        payload.help = redactCredentialString(err.help, resolvedSecrets);
+      }
+      if (typeof err.statusCode === "number") {
+        payload.statusCode = err.statusCode;
+      }
+    } else {
+      payload = {
+        success: false,
+        error: redactCredentialString(rawError, resolvedSecrets),
+        code: isFilesystemSystemError(err) ? "FILE_ERROR" : "UNKNOWN_ERROR",
+      };
     }
   } else if (value instanceof Error) {
     payload = {

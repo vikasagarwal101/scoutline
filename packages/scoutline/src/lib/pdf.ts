@@ -606,8 +606,14 @@ function findObjectHeaderOffset(
       continue;
     }
     if (fileStr.startsWith(header, i)) {
+      const before = i > 0 ? fileStr[i - 1] : undefined;
       const after = fileStr[i + header.length];
-      if (after === undefined || /[\s\r\n<>%]/.test(after)) return i;
+      if (
+        (before === undefined || /[\x00\t\n\f\r ()<>\[\]{}\/%]/.test(before)) &&
+        (after === undefined || /[\s\r\n<>%]/.test(after))
+      ) {
+        return i;
+      }
     }
     i++;
   }

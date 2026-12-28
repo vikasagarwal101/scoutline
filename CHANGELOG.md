@@ -33,6 +33,14 @@
   before caching; and Z.AI's `parseZaiReader` rejects whitespace-only content
   with `API_ERROR` 502 on both fresh fetches and legacy cache entries.
 
+- **PDF indirect `/Length` resolution matches complete object headers (#630):**
+  `findObjectHeaderOffset` now requires a PDF token boundary before the
+  `N G obj` header, so `5 0 obj` no longer matches inside longer object numbers
+  like `15 0 obj`. Streams whose indirect length previously resolved the wrong
+  object (or fell back at embedded `endstream`/`endobj` bytes) now extract
+  their full text; comment, string, hex-string, and stream-body lookalike
+  guards are unchanged.
+
 - **Help does not refresh provider quota (#639):** `doctor` and `quota` help
   invocations no longer make quota requests or write shared quota state.
 

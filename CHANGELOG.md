@@ -61,6 +61,14 @@
   bytes, and `cache clear` applies the same rule, so the two agree on what
   they count.
 
+- **`init` backs up a corrupt config with the default store (#594):** the
+  production config store now performs the
+  `<config.json>.corrupt-<timestamp>.bak` rename the repair prompt promises,
+  preserving the exact original corrupt bytes, refusing to overwrite an
+  existing timestamped backup, and avoiding the misleading second
+  "WITHOUT a backup?" question when the backup succeeds; declining repair and
+  genuinely failed renames keep their existing behavior.
+
 ## [0.27.2] - 2026-12-09
 
 ### Fixed

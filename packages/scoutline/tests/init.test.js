@@ -2517,6 +2517,343 @@ describe("init corrupt-config repair: backup + rewrite (T3b)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// #594 — corrupt-config repair with the PRODUCTION default store
+// ---------------------------------------------------------------------------
+
+describe("init corrupt-config repair: default store backup (#594)", () => {
+  const FIXED_NOW = 1_700_000_000_000;
+
+  /**
+   * Message-driven prompt double: answers every confirm with `onConfirm`
+   * (default true) so the same script terminates cleanly on both base
+   * (which asks the extra "WITHOUT a backup?" question) and head.
+   */
+  function createRepairPrompts({ onConfirm } = {}) {
+    const confirms = [];
+    return {
+      confirms,
+      prompts: {
+        async checkbox() {
+          return [];
+        },
+        async select() {
+          return undefined;
+        },
+        async confirm(message, defaultYes) {
+          confirms.push({ message, defaultYes });
+          return onConfirm ? onConfirm(message, defaultYes) : true;
+        },
+        async password(message) {
+          throw new Error("unexpected password prompt: " + message);
+        },
+        async input(message) {
+          throw new Error("unexpected input prompt: " + message);
+        },
+      },
+    };
+  }
+
+  async function runInitMain({
+    filePath,
+    home,
+    configRoot,
+    prompts,
+    configStore,
+    now = () => FIXED_NOW,
+  }) {
+    const stdout = [];
+    const stderr = [];
+    const invocation = {
+      stdoutIsTTY: true,
+      stdinIsTTY: true,
+      environmentOutputMode: "data",
+      readStdin: async () => "",
+      writeStdout: (v) => stdout.push(v),
+      writeStderr: (v) => stderr.push(v),
+      runQuietly: async (op) => op(),
+      setExitCode: () => {},
+    };
+    const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+    const status = await main(["init"], {
+      invocation,
+      env: {},
+      now,
+      providerDescriptors: [],
+      initPrompts: prompts,
+      initConfigStore: configStore ?? createDefaultConfigStore({ filePath }),
+      loadScoutlineConfig: async () => ({ version: 1, providers: {} }),
+      agentRegistrationRoots: { home, configRoot },
+    });
+    return { status, stdout: stdout.join(""), stderr: stderr.join("") };
+  }
+
+  it("default store accepting repair renames corrupt bytes to .corrupt-<ts>.bak and asks no second question", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{not-json\n";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts();
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 0);
+      assert.equal(
+        recorded.confirms.filter((c) => /Back up the corrupt config/.test(c.message)).length,
+        1,
+        "the backup consent prompt is asked exactly once",
+      );
+      assert.deepEqual(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)),
+        [],
+        "no second no-backup question when the default store backs up the file",
+      );
+      assert.ok(
+        !/WITHOUT a backup/.test(result.stderr),
+        "the explicit no-backup prompt must not be printed",
+      );
+      assert.ok(
+        !/Could not create a backup/.test(result.stderr),
+        "the default store must not report a failed backup",
+      );
+      assert.match(result.stderr, /Backed up corrupt config to /);
+      assert.match(result.stderr, /The corrupt file has been set aside/);
+
+      assert.equal(
+        await fs.readFile(backupPath, "utf8"),
+        corruptBytes,
+        "the .corrupt-<timestamp>.bak holds the exact original corrupt bytes",
+      );
+      const written = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.deepEqual(written.providers, {}, "the fresh flow rewrites a valid live config");
+    });
+  });
+
+  it("default store keeps a pre-existing .bak distinct and corrupt bytes survive a later write", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{broken-config";
+      const priorBak = `${JSON.stringify({ version: 1, providers: { zai: { apiKey: "old-key" } } }, null, 2)}\n`;
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      await fs.writeFile(`${filePath}.bak`, priorBak, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+
+      const recorded = createRepairPrompts();
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+      assert.equal(result.status, 0);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        0,
+      );
+      assert.equal(await fs.readFile(backupPath, "utf8"), corruptBytes);
+      assert.equal(
+        await fs.readFile(`${filePath}.bak`, "utf8"),
+        priorBak,
+        "pre-existing rotating .bak is not conflated with the corrupt backup",
+      );
+
+      // A later write rotates .bak again; corrupt bytes stay safe in .corrupt-<ts>.bak.
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      await createDefaultConfigStore({ filePath }).write(
+        { version: 1, providers: {} },
+        { allowEmpty: true },
+      );
+      assert.equal(
+        await fs.readFile(backupPath, "utf8"),
+        corruptBytes,
+        "corrupt bytes survive a subsequent writeConfig rotation of .bak",
+      );
+      assert.notEqual(
+        await fs.readFile(`${filePath}.bak`, "utf8"),
+        corruptBytes,
+        "the single-generation .bak rotates away while the corrupt backup remains",
+      );
+    });
+  });
+
+  it("default store declining repair exits 1 and leaves the corrupt file untouched", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{decline-me";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return false;
+          throw new Error("unexpected confirm after declining repair: " + message);
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /corrupt/i);
+      assert.match(result.stderr, /Declined repair/);
+      assert.equal(recorded.confirms.length, 1);
+      assert.equal(await fs.readFile(filePath, "utf8"), corruptBytes);
+      const corruptBackups = (await fs.readdir(dir)).filter((e) =>
+        e.startsWith("config.json.corrupt-"),
+      );
+      assert.deepEqual(corruptBackups, [], "declining must not create a backup file");
+    });
+  });
+
+  it("a failed rename keeps the explicit no-backup question and declining leaves the file untouched", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{rename-fails";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const failingStore = {
+        ...createDefaultConfigStore({ filePath }),
+        async backupCorrupt() {
+          return false;
+        },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          if (/WITHOUT a backup/.test(message)) return false;
+          throw new Error("unexpected confirm: " + message);
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+        configStore: failingStore,
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Could not create a backup/);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        1,
+        "a failed rename must still ask before rewriting without a backup",
+      );
+      assert.match(result.stderr, /Declined\. Repair aborted/);
+      assert.equal(await fs.readFile(filePath, "utf8"), corruptBytes);
+    });
+  });
+
+  it("a failed rename accepting the explicit no-backup rewrite runs the fresh flow", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{rename-fails-accept";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+      const { createDefaultConfigStore } = await import("../dist/commands/init.js");
+      const failingStore = {
+        ...createDefaultConfigStore({ filePath }),
+        async backupCorrupt() {
+          return false;
+        },
+      };
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          if (/WITHOUT a backup/.test(message)) return true;
+          return true;
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+        configStore: failingStore,
+      });
+
+      assert.equal(result.status, 0);
+      assert.match(result.stderr, /Could not create a backup/);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        1,
+      );
+      const written = JSON.parse(await fs.readFile(filePath, "utf8"));
+      assert.deepEqual(written.providers, {});
+      const corruptBackups = (await fs.readdir(dir)).filter((e) =>
+        e.startsWith("config.json.corrupt-"),
+      );
+      assert.deepEqual(corruptBackups, [], "failed rename creates no backup file");
+    });
+  });
+
+  it("default store never overwrites an existing .corrupt-<ts>.bak target", async (t) => {
+    await withTempDir(t, async (dir) => {
+      const filePath = path.join(dir, "config.json");
+      const corruptBytes = "{new-corrupt";
+      const backupPath = `${filePath}.corrupt-${FIXED_NOW}.bak`;
+      const existingBackup = "{earlier-backup";
+      await fs.writeFile(filePath, corruptBytes, "utf8");
+      await fs.writeFile(backupPath, existingBackup, "utf8");
+      const home = path.join(dir, "home");
+      await fs.mkdir(home, { recursive: true });
+      const configRoot = path.join(dir, "config-root");
+
+      const recorded = createRepairPrompts({
+        onConfirm: (message) => {
+          if (/Back up the corrupt config/.test(message)) return true;
+          if (/WITHOUT a backup/.test(message)) return false;
+          throw new Error("unexpected confirm: " + message);
+        },
+      });
+      const result = await runInitMain({
+        filePath,
+        home,
+        configRoot,
+        prompts: recorded.prompts,
+      });
+
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Could not create a backup/);
+      assert.equal(
+        recorded.confirms.filter((c) => /WITHOUT a backup/.test(c.message)).length,
+        1,
+        "an existing backup target makes the backup fail and asks before clobbering",
+      );
+      assert.equal(
+        await fs.readFile(backupPath, "utf8"),
+        existingBackup,
+        "the existing backup target must be left untouched",
+      );
+      assert.equal(await fs.readFile(filePath, "utf8"), corruptBytes);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // T3b — Stale-env-after-import warning
 // ---------------------------------------------------------------------------
 

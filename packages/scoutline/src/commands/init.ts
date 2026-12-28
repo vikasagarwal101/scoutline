@@ -52,6 +52,8 @@
  *     `fallbackEnabled` flag and per-Provider records.
  */
 
+import * as fs from "node:fs/promises";
+
 import type {
   ConfigInspection,
   ProviderConfig,
@@ -70,6 +72,7 @@ import type { DiagnosticOptions, DiagnosticsCapability } from "../capabilities/d
 import type { ProviderDescriptor, ProviderId } from "../providers/types.js";
 import { PROVIDER_CAPABILITIES, PROVIDER_IDS } from "../providers/types.js";
 import { AuthError, ApiError, NetworkError } from "../lib/errors.js";
+import { assertTestSafeWrite, isTestIsolationViolation } from "../lib/test-isolation.js";
 import {
   JUDGE_ROUTE_MODELS,
   judgeDefaultModel,
@@ -495,6 +498,13 @@ export interface InitPrompts {
 export interface InitConfigStore {
   inspect(): Promise<ConfigInspection>;
   write(config: ScoutlineConfig, options?: WriteConfigOptions): Promise<void>;
+  /**
+   * Corrupt-config repair backup hook. The production default store
+   * renames the corrupt live file to `backupPath` via `fs.rename` and
+   * returns `true` on success or `false` when the target already exists
+   * or the rename fails.
+   */
+  backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
   mergeAgentRules?(
     tools: readonly string[],
     options?: WriteConfigOptions,
@@ -508,10 +518,10 @@ export interface InitConfigStore {
 }
 
 /**
- * Wrap the real `inspectConfig` / `writeConfig` pair as an
- * {@link InitConfigStore}. The default options object is captured per-call
- * so the wizard can pass a temp `filePath` / atomic options through
- * unchanged in tests.
+ * Wrap the real `inspectConfig` / `writeConfig` pair plus the corrupt-file
+ * backup rename as an {@link InitConfigStore}. The default options object
+ * is captured per-call so the wizard can pass a temp `filePath` / atomic
+ * options through unchanged in tests.
  */
 export function createDefaultConfigStore(options: WriteConfigOptions = {}): InitConfigStore {
   return {
@@ -526,6 +536,24 @@ export function createDefaultConfigStore(options: WriteConfigOptions = {}): Init
         ? { ...options, ...writeOptions, atomic: { ...options.atomic, ...writeOptions.atomic } }
         : options;
       await writeConfig(config, merged);
+    },
+    async backupCorrupt(filePath, backupPath) {
+      assertTestSafeWrite(backupPath, "init:backupCorrupt");
+      try {
+        await fs.stat(backupPath);
+        return false; // target already exists — never clobber an earlier backup
+      } catch (err) {
+        if (isTestIsolationViolation(err)) throw err;
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "ENOENT") return false;
+      }
+      try {
+        await fs.rename(filePath, backupPath);
+        return true;
+      } catch (err) {
+        if (isTestIsolationViolation(err)) throw err;
+        return false;
+      }
     },
     async mergeAgentRules(tools, writeOptions) {
       const merged = writeOptions
@@ -1160,23 +1188,23 @@ async function repairCorruptConfig(
 
 /**
  * Try to rename the corrupt file to the backup path. Returns `true` on
- * success. The implementation prefers a store-supplied rename hook
- * (tests can inject a fake); in production the real store delegates to
- * `fs.rename`. A thrown rename is swallowed and reported as `false` so
- * the caller can re-ask the user.
+ * success. The implementation uses the optional store-supplied
+ * `backupCorrupt` hook (the production default store implements it via
+ * `fs.rename`; tests can inject a fake). A thrown rename is swallowed and
+ * reported as `false` so the caller can re-ask the user, except a
+ * test-isolation violation, which is always rethrown.
  */
 async function backupCorruptFile(
   deps: InitDependencies,
   filePath: string,
   backupPath: string,
 ): Promise<boolean> {
-  const store = deps.configStore as InitConfigStore & {
-    backupCorrupt?(filePath: string, backupPath: string): Promise<boolean>;
-  };
+  const store = deps.configStore;
   if (typeof store.backupCorrupt === "function") {
     try {
       return await store.backupCorrupt(filePath, backupPath);
-    } catch {
+    } catch (error) {
+      if (isTestIsolationViolation(error)) throw error;
       return false;
     }
   }

@@ -38,6 +38,15 @@
   revalidation also uses `fs.lstat` plus `isFile()` so a mid-window swap to a
   symlink is never unlinked.
 
+- **Non-JSON HTTP 200 science supplier responses are not retried (#665):**
+  `boundedScienceGet` now maps JSON parse failures (`SyntaxError`, including
+  BOM-prefixed non-JSON bodies and `res.json()` rejections) to
+  `ApiError("<Supplier> returned a malformed response", 500, { retryable: false })`
+  so science commands and diagnostics probes fail after 1 request instead of
+  retrying once. Non-parse stream/network errors, timeouts, HTTP 429/5xx
+  responses, and `format: "text"` responses keep their existing retry and
+  return behavior.
+
 - **Malformed Jina and DeepSeek reader responses are not retried (#649):**
   `ScoutlineError` now records whether `retryable` was passed explicitly,
   `ZaiError` and `ApiError` accept and forward explicit `retryable`, and

@@ -650,11 +650,11 @@ endobj
       { label: "comment", leading: "% 5 0 obj 999999\n" },
       {
         label: "literal string",
-        leading: "9 0 obj\n<< /Title (5 0 obj 999999) >>\nendobj\n",
+        leading: "9 0 obj\n(5 0 obj 999999)\nendobj\n",
       },
       {
         label: "hex string",
-        leading: "9 0 obj\n<< /Title <5 0 obj 999999> >>\nendobj\n",
+        leading: "9 0 obj\n<5 0 obj 999999>\nendobj\n",
       },
       {
         label: "stream body",

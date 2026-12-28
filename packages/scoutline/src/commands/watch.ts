@@ -998,8 +998,10 @@ async function executeWatchFeed(input: {
         crlfDelay: Infinity,
       });
       for await (const line of emit) {
-        const redacted = redactSecrets(line, input.secrets);
-        input.invocation.writeStdout(redacted + "\n");
+        // #667: `writeStdout` owns the line terminator (the Node adapter
+        // writes `value + "\n"`); a second one here double-spaced every
+        // record in the real CLI and failed the log's own parser.
+        input.invocation.writeStdout(redactSecrets(line, input.secrets) as string);
       }
       await emit.close();
     }

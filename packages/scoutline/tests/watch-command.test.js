@@ -56,10 +56,23 @@ function makeAdapter() {
   return { adapter, stdout, stderr };
 }
 
+/**
+ * #667 production twin of `makeAdapter`: the Node adapter's `writeStdout`
+ * writes `value + "\n"` (it owns the line terminator), which the verbatim
+ * mock hid — the jsonl feed's double newline only reproduces here.
+ */
+function makeLineAdapter() {
+  const made = makeAdapter();
+  return {
+    ...made,
+    adapter: { ...made.adapter, writeStdout: (v) => made.stdout.push(v + "\n") },
+  };
+}
+
 /** One main() run against the suite-scoped watch root (per-test tmp subdir). */
-function makeRunner(watchRoot, now) {
+function makeRunner(watchRoot, now, make = makeAdapter) {
   return async (argv) => {
-    const { adapter, stdout, stderr } = makeAdapter();
+    const { adapter, stdout, stderr } = make();
     const code = await main(argv, {
       invocation: adapter,
       env: { SCOUTLINE_WATCH_DIR: watchRoot },
@@ -802,8 +815,8 @@ describe("scoutline watch command (T4)", () => {
         randomBytes: FROZEN_HEX,
       });
 
-    const feed = (dir) => async (argv) => {
-      const { adapter, stdout, stderr } = makeAdapter();
+    const feed = (dir, make = makeAdapter) => async (argv) => {
+      const { adapter, stdout, stderr } = make();
       const code = await main(argv, {
         invocation: adapter,
         env: { SCOUTLINE_WATCH_DIR: dir },
@@ -835,7 +848,7 @@ describe("scoutline watch command (T4)", () => {
         await appendChangeLog(dir, target.id, { at: FROZEN_NOW + 120000, kind: "no-change", exit: 0, gen: 3 });
         await appendChangeLog(dir, target.id, { at: FROZEN_NOW + 180000, kind: "error", exit: 2, gen: null });
 
-        const r = await feed(dir)(["watch", "feed", target.id]);
+        const r = await feed(dir, makeLineAdapter)(["watch", "feed", target.id]);
         assert.equal(r.code, 0);
         const file = await fs.readFile(path.join(dir, target.id, WATCH_CHANGELOG_FILENAME), "utf8");
         assert.equal(r.stdout, file);
@@ -851,7 +864,7 @@ describe("scoutline watch command (T4)", () => {
       try {
         const target = await seedTarget(dir);
         await appendChangeLog(dir, target.id, { at: FROZEN_NOW, kind: "baseline", exit: 0, gen: 1 });
-        const r = await feed(dir)(["watch", "feed", target.id, "--format", "jsonl"]);
+        const r = await feed(dir, makeLineAdapter)(["watch", "feed", target.id, "--format", "jsonl"]);
         assert.equal(r.code, 0);
         assert.equal(
           r.stdout,
@@ -1119,7 +1132,7 @@ describe("scoutline watch command (T4)", () => {
           "  <description>Change history for example-docs</description>",
           "</channel></rss>",
         ].join("\n"));
-        const jsonl = await feed(dir)(["watch", "feed", target.id]);
+        const jsonl = await feed(dir, makeLineAdapter)(["watch", "feed", target.id]);
         assert.equal(jsonl.code, 0);
         assert.equal(jsonl.stdout, "");
       } finally {
@@ -1210,7 +1223,7 @@ describe("scoutline watch command (T4)", () => {
           finalUrl: "https://example.com/redirect?token=sekrit-token-value",
         });
         const feedWithSecret = (d) => async (argv) => {
-          const { adapter, stdout, stderr } = makeAdapter();
+          const { adapter, stdout, stderr } = makeLineAdapter();
           const code = await main(argv, {
             invocation: adapter,
             env: { SCOUTLINE_WATCH_DIR: d, Z_AI_API_KEY: "sekrit-token-value" },
@@ -1295,7 +1308,7 @@ describe("scoutline watch command (T4)", () => {
       try {
         const target = await seedTarget(dir);
         await appendChangeLog(dir, target.id, { at: FROZEN_NOW, kind: "baseline", exit: 0, gen: 1 });
-        const r = await feed(dir)(["watch", "feed", target.id, "--format", "jsonl"]);
+        const r = await feed(dir, makeLineAdapter)(["watch", "feed", target.id, "--format", "jsonl"]);
         assert.equal(r.code, 0);
         const lines = r.stdout.split("\n");
         assert.equal(lines[lines.length - 1], "", "document ends with one newline");
@@ -1339,7 +1352,7 @@ describe("scoutline watch command (T4)", () => {
 // ---------------------------------------------------------------------------
 
 describe("watch review round 3", () => {
-    const feed = (dir) => makeRunner(dir);
+    const feed = (dir) => makeRunner(dir, undefined, makeLineAdapter);
 
     it("feed --format jsonl rejects a blank line in the log (fail-closed, not silently dropped)", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "scoutline-watch-r3a-"));
@@ -1419,7 +1432,13 @@ describe("watch review round 3", () => {
             }
             const r = await feed(dir)(["watch", "feed", target.id, "--format", "jsonl"]);
             assert.equal(r.code, 0, r.stderr);
-            assert.equal(r.stdout.split("\n").filter((l) => l !== "").length, 8000);
+            const lines = r.stdout.split("\n");
+            assert.equal(lines.filter((l) => l !== "").length, 8000);
+            // #667 framing at scale: the non-blank count alone hid a blank
+            // line after every record. 8000 terminated lines split into 8001
+            // elements, and the only empty one follows the final newline.
+            assert.equal(lines.length, 8001, "8000 lines, each terminated once");
+            assert.equal(lines.slice(0, -1).filter((l) => l.trim() === "").length, 0, "zero blank lines");
         } finally {
             await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
         }
@@ -1579,7 +1598,7 @@ describe("watch state validation (#606)", () => {
                     pendingPurges: [TARGET_RETIRED],
                 }),
             );
-            const run = makeRunner(dir);
+            const run = makeRunner(dir, undefined, makeLineAdapter);
             const list = await run(["watch", "list"]);
             assert.equal(list.code, 0, list.stderr);
             assert.equal(JSON.parse(list.stdout).total, 2);

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `history note` rejects a `--title` before the first `--url` or a second
+  title for the same row before writing the note (#602).
+
 ## [0.27.3] - 2026-12-28
 
 ### Fixed

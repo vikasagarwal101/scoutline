@@ -4849,30 +4849,34 @@ async function handleHistoryNote(
   // value of a repeated flag, so collect pairs from the raw stream —
   // a note's skeleton is ordered rows, not a last-wins map.
   const rows: { url: string; title: string }[] = [];
+  let pendingTitle: { url: string; title: string } | undefined;
   for (let i = 1; i < args.length; i++) {
     if (args[i] === "--url") {
       const url = args[i + 1];
       if (url === undefined || url.length === 0 || url.startsWith("-")) {
         throw new ValidationError("--url requires a value.", "Pass the row url after --url.");
       }
-      // Title: the NEXT --title between this --url and the next --url
-      // (the pairing grammar); absent → the url is its own title (the
-      // buildReadSkeleton self-containment idiom).
-      let title = url;
-      for (let j = i + 2; j < args.length && args[j] !== "--url"; j++) {
-        if (args[j] === "--title") {
-          const value = args[j + 1];
-          if (value === undefined || value.length === 0 || value.startsWith("-")) {
-            throw new ValidationError(
-              "--title requires a value.",
-              "Pass the row title after --title.",
-            );
-          }
-          title = value;
-          break;
-        }
+      // Only the most recent URL may receive a title. Until then it titles itself.
+      pendingTitle = { url, title: url };
+      rows.push(pendingTitle);
+      i++;
+    } else if (args[i] === "--title") {
+      const value = args[i + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        throw new ValidationError(
+          "--title requires a value.",
+          "Pass the row title after --title.",
+        );
       }
-      rows.push({ url, title });
+      if (!pendingTitle) {
+        throw new ValidationError(
+          "--title requires a preceding --url without a title.",
+          "Pass at most one --title after each --url.",
+        );
+      }
+      pendingTitle.title = value;
+      pendingTitle = undefined;
+      i++;
     }
   }
   // Read skeletons are EXACTLY one row (the T3 validator tooth). A

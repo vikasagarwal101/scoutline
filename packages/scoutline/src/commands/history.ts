@@ -886,14 +886,15 @@ Options:
           read).
   --title <title>
           Title for the preceding --url row; defaults to the url
-          itself. Belongs to the nearest preceding --url.
+          itself. Pass at most one --title per --url, after that --url.
   --tags <a,b,c>
           Comma-separated tags stored on the entry.
 
 Exit codes:
   0  Note recorded
   1  Missing/invalid --capability, missing text, a valueless --url or
-     --title, a read note without exactly one --url (VALIDATION_ERROR)
+     --title, an orphan or duplicate --title, or a read note without
+     exactly one --url (VALIDATION_ERROR)
 
 Examples:
   scoutline history note --capability search "compared rust vs go" \\

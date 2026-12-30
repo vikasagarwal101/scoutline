@@ -258,6 +258,28 @@ describe("T4: history note — the explicit write (main-driven)", () => {
 });
 
 describe("T4: arg validation (existing history subcommand conventions)", () => {
+  for (const [name, args] of [
+    ["orphan title", ["--title", "Early", "--url", "https://example.com"]],
+    ["duplicate title", ["--url", "https://example.com", "--title", "First", "--title", "Second"]],
+  ]) {
+    it(`rejects ${name} before writing the note`, async () => {
+      const artifactsDir = makeTempDir("scoutline-note-title-");
+      const { adapter, stderr } = makeAdapter();
+      try {
+        const status = await main(
+          ["history", "note", "--capability", "search", "topic", ...args],
+          noteDeps(adapter, { env: { SCOUTLINE_ARTIFACTS_DIR: artifactsDir } }),
+        );
+        assert.strictEqual(status, 1);
+        const envelope = JSON.parse(stderr.find((line) => line.trim().startsWith("{")) ?? "{}");
+        assert.strictEqual(envelope.error?.code ?? envelope.code, "VALIDATION_ERROR");
+        assert.ok(!existsSync(join(artifactsDir, "index.json")));
+      } finally {
+        rmSync(artifactsDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("missing --capability → VALIDATION_ERROR exit 1", async () => {
     const { adapter, stderr } = makeAdapter();
     const status = await main(
